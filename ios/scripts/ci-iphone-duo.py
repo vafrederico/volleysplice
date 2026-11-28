@@ -408,6 +408,37 @@ def wait_for_ready_marker(marker_path: Path, timeout: float = 35.0, poll_interva
     raise TimeoutError(f"Timed out after {timeout:.0f}s waiting for app ready marker {marker_path.name}")
 
 
+def parse_simctl_launch_pid(stdout: str, bundle_id: str = BUNDLE_ID) -> int:
+    pattern = rf"(?m)^{re.escape(bundle_id)}:\s*(\d+)\s*$"
+    match = re.search(pattern, stdout)
+    if not match:
+        raise RuntimeError(f"Unable to parse launched PID for {bundle_id} from simctl output: {stdout.strip()!r}")
+    return int(match.group(1))
+
+
+def verify_app_process_alive(pid: int, env: dict[str, str], expected_name: str = "VolleySplice") -> None:
+    proc = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], env=env, check=False, capture_output=True, text=True)
+    comm = proc.stdout.strip()
+    if proc.returncode != 0 or not comm or expected_name not in Path(comm).name:
+        raise RuntimeError(f"App process {pid} is no longer running {expected_name} (ps exit {proc.returncode}, comm={comm!r})")
+
+
+def verify_xctest_passed(log_text: str, test_identifier: str) -> None:
+    """Require the selected XCTest case to have actually passed (not skipped or missing)."""
+    parts = test_identifier.split("/")
+    if len(parts) < 2:
+        raise ValueError(f"Unexpected test identifier format: {test_identifier}")
+    suite, method = parts[-2], parts[-1]
+    pattern = re.compile(
+        rf"Test Case '-\[(?:[^\]\s]+\.)?{re.escape(suite)} {re.escape(method)}\]' (passed|skipped|failed)"
+    )
+    outcomes = pattern.findall(log_text)
+    if not outcomes:
+        raise ValueError(f"Selected test {test_identifier} did not report a result in xctest log")
+    if "skipped" in outcomes or "failed" in outcomes or "passed" not in outcomes:
+        raise ValueError(f"Selected test {test_identifier} did not pass (outcomes: {', '.join(outcomes)})")
+
+
 def launch_and_wait_ready(
     udid: str,
     launch_args: list[str],
@@ -416,16 +447,23 @@ def launch_and_wait_ready(
     marker_name: str,
     timeout: float = 35.0,
     settle_seconds: float = 1.2,
-) -> str:
+) -> tuple[str, int]:
     tmp_dir = app_container / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     marker_path = tmp_dir / marker_name
     marker_path.unlink(missing_ok=True)
     subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run_cmd(["xcrun", "simctl", "launch", udid, BUNDLE_ID, *launch_args, f"--parity-ready-marker={marker_name}"], env=env)
+    launched = run_cmd(
+        ["xcrun", "simctl", "launch", udid, BUNDLE_ID, *launch_args, f"--parity-ready-marker={marker_name}"],
+        env=env,
+        capture=True,
+    )
+    if launched.stdout.strip():
+        print(launched.stdout.strip(), flush=True)
+    pid = parse_simctl_launch_pid(launched.stdout, BUNDLE_ID)
     state = wait_for_ready_marker(marker_path, timeout=timeout)
     time.sleep(settle_seconds)
-    return state
+    return state, pid
 
 
 def duoctl_set_posture(
@@ -473,7 +511,7 @@ def capture_screen(
     app_container: Path,
     marker_name: str,
 ) -> dict:
-    launch_and_wait_ready(udid, launch_args, env, app_container, marker_name)
+    _, pid = launch_and_wait_ready(udid, launch_args, env, app_container, marker_name)
     state = duoctl_state(duoctl, udid, env, attempts=4)
     target_screen = expected_screen_for_hinge(hinge)
     changed = False
@@ -487,7 +525,9 @@ def capture_screen(
         changed = True
     if changed:
         time.sleep(1.2)
+    verify_app_process_alive(pid, env)
     run_duoctl(duoctl, udid, ["screenshot", str(output_png)], env, attempts=4, retry_delay=1.5)
+    verify_app_process_alive(pid, env)
     return validate_png(output_png)
 
 
@@ -598,12 +638,19 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 test_log = logs_dir / f"{phase_id}-xctest.log"
                 with test_log.open("w", encoding="utf-8") as handle:
                     proc = subprocess.run(test_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+                test_log_text = test_log.read_text(encoding="utf-8", errors="replace")
                 if proc.returncode == 0:
-                    phase_entry["test_status"] = "passed"
+                    try:
+                        verify_xctest_passed(test_log_text, phase["test"])
+                        phase_entry["test_status"] = "passed"
+                    except ValueError as error:
+                        phase_entry["test_status"] = "failed"
+                        failures.append(f"UI test did not pass in {phase_id}: {error}")
+                        print(test_log_text[-4000:], file=sys.stderr)
                 else:
                     phase_entry["test_status"] = "failed"
                     failures.append(f"UI test failed in {phase_id}: {phase['test']}")
-                    print(test_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                    print(test_log_text[-4000:], file=sys.stderr)
 
                 for screen_name, launch_args in phase["screens"]:
                     out_png = args.output_dir / f"{phase_id}-{screen_name}.png"
@@ -627,7 +674,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         print("\n=== Phase: Live Fold -> Unfold -> Refold ===", flush=True)
         try:
             duoctl_set_posture(duoctl, udid, "close", "portrait", env, app_container=app_container)
-            launch_and_wait_ready(
+            _, live_pid = launch_and_wait_ready(
                 udid,
                 ["--parity-editor", "--parity-skip-tour", "--parity-stage=editor"],
                 env,
@@ -636,17 +683,24 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 settle_seconds=1.5,
             )
             steps = [
-                ("live-01-folded-editor.png", "Live 1 · Folded (start)", None),
-                ("live-02-unfolded-editor.png", "Live 2 · Unfolded (same process)", "open"),
-                ("live-03-refolded-editor.png", "Live 3 · Refolded (same process)", "close"),
+                ("live-01-folded-editor.png", "Live 1 · Folded (start)", None, "cover"),
+                ("live-02-unfolded-editor.png", "Live 2 · Unfolded (same process)", "open", "inner"),
+                ("live-03-refolded-editor.png", "Live 3 · Refolded (same process)", "close", "cover"),
             ]
             captured = []
-            for filename, label, action in steps:
+            for filename, label, action, expected_screen in steps:
                 if action is not None:
                     run_duoctl(duoctl, udid, [action], env, attempts=5, retry_delay=2.0)
                     time.sleep(2.5)
+                verify_app_process_alive(live_pid, env)
+                step_state = duoctl_state(duoctl, udid, env, attempts=4)
+                if step_state.get("activeScreen") != expected_screen:
+                    raise RuntimeError(
+                        f"Expected activeScreen={expected_screen!r} for {filename}, got {step_state.get('activeScreen')!r}"
+                    )
                 out_png = args.output_dir / filename
                 run_duoctl(duoctl, udid, ["screenshot", str(out_png)], env, attempts=4, retry_delay=1.5)
+                verify_app_process_alive(live_pid, env)
                 meta = validate_png(out_png)
                 meta["label"] = label
                 captured.append(meta)
