@@ -34,6 +34,25 @@ import Foundation
         }
         #endif
     }
+    nonisolated static var readyMarkerName: String? {
+        #if DEBUG
+        let prefix = "--parity-ready-marker="
+        guard let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        let raw = String(arg.dropFirst(prefix.count))
+        let safe = raw.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }
+        return safe.isEmpty ? nil : safe
+        #else
+        return nil
+        #endif
+    }
+    private static func writeReadyMarkerIfRequested(_ state: String) async {
+        #if DEBUG
+        guard let name = readyMarkerName else { return }
+        try? await Task.sleep(for: .milliseconds(500))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? Data((state + "\n").utf8).write(to: url, options: .atomic)
+        #endif
+    }
     static func openIfRequested(_ model: WorkspaceModel) async {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
@@ -42,7 +61,11 @@ import Foundation
         #else
         let requested = arguments.contains("--device-ui-fixture")
         #endif
-        guard !opened, requested else { return }
+        guard !opened else { return }
+        guard requested else {
+            await writeReadyMarkerIfRequested("setup")
+            return
+        }
         opened = true
         do {
             guard let bundledSource = Bundle.main.url(forResource: "ios-editor-fixture", withExtension: "mp4") else {
@@ -99,7 +122,11 @@ import Foundation
                 try await model.queue.enqueue(ProcessingJob(id: id, kind: .videoExport, projectId: project.id,
                     sourceName: project.sourceName, sourceFingerprint: "sampled-sha256-v1:synthetic-queue"), snapshot: project)
             }
-        } catch { model.error = "Synthetic editor fixture failed: \(error.localizedDescription)" }
+            await writeReadyMarkerIfRequested("editor")
+        } catch {
+            model.error = "Synthetic editor fixture failed: \(error.localizedDescription)"
+            await writeReadyMarkerIfRequested("error")
+        }
         #endif
     }
 

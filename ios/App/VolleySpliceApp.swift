@@ -12,9 +12,12 @@ struct VolleySpliceApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            PhoneTestViewport {
-                WorkspaceView(model: model)
-                .interfaceScaled(isWindow: true)
+            ZStack {
+                Color(red: 0.973, green: 0.969, blue: 0.933).ignoresSafeArea()
+                PhoneTestViewport {
+                    WorkspaceView(model: model)
+                    .interfaceScaled(isWindow: true)
+                }
             }
                 .preferredColorScheme(.light)
                 .onAppear { setIdle(scenePhase); model.queue.sceneChanged(scenePhase) }

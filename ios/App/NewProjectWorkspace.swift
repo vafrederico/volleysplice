@@ -28,7 +28,8 @@ struct VolleySpliceBrand: View {
             if !compact {
                 (Text("volley").foregroundColor(Color(red: 5 / 255, green: 43 / 255, blue: 80 / 255)) +
                  Text("splice").foregroundColor(Color(red: 8 / 255, green: 117 / 255, blue: 245 / 255)))
-                    .font(.system(size: 20, weight: .black)).italic().tracking(-0.75).lineLimit(1)
+                    .font(.system(size: 20, weight: .black)).italic().tracking(-0.75).lineLimit(1).minimumScaleFactor(0.85)
+                    .layoutPriority(1)
             }
         }.accessibilityElement(children: .ignore).accessibilityLabel("VolleySplice")
     }
