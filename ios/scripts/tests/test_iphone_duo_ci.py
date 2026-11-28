@@ -165,6 +165,41 @@ class IPhoneDuoCITests(unittest.TestCase):
         self.assertGreater(comp_size, 0)
         self.assertEqual(raw[local_off:local_off + 4], b"PK\x03\x04")
 
+    def test_wait_for_ready_marker_and_duoctl_posture_skips_redundant_hinge(self):
+        from unittest import mock
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ready.txt"
+            marker.write_text("editor\n", encoding="utf-8")
+            self.assertEqual(CI_DUO.wait_for_ready_marker(marker, timeout=1.0), "editor")
+            marker.write_text("error\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                CI_DUO.wait_for_ready_marker(marker, timeout=1.0)
+            missing = Path(tmp) / "missing.txt"
+            with self.assertRaises(TimeoutError):
+                CI_DUO.wait_for_ready_marker(missing, timeout=0.05, poll_interval=0.01)
+
+        calls = []
+        responses = [
+            subprocess.CompletedProcess([], 1, stdout="", stderr="duoctl: no display is active"),
+            subprocess.CompletedProcess([], 0, stdout='{"activeScreen": "cover", "orientation": "portrait"}', stderr=""),
+            subprocess.CompletedProcess([], 0, stdout='{"activeScreen": "cover", "orientation": "landscape"}', stderr=""),
+            subprocess.CompletedProcess([], 0, stdout='{"activeScreen": "cover", "orientation": "landscape"}', stderr=""),
+        ]
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            return responses.pop(0)
+        launched = []
+        with mock.patch.object(CI_DUO.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(CI_DUO.time, "sleep"), \
+             mock.patch.object(CI_DUO, "launch_and_wait_ready", side_effect=lambda *a, **kw: launched.append(a) or "setup"):
+            state = CI_DUO.duoctl_set_posture(Path("/bin/duoctl"), "UDID-1", "close", "landscape", {}, app_container=Path("/tmp/app"))
+        self.assertEqual(state["orientation"], "landscape")
+        self.assertEqual(len(launched), 1)
+        # Should have retried state, skipped redundant 'close', and called 'rotate landscape'.
+        subcmds = [c[3:] for c in calls]
+        self.assertEqual(subcmds, [["state"], ["state"], ["rotate", "landscape"], ["state"]])
+
 
 if __name__ == "__main__":
     unittest.main()

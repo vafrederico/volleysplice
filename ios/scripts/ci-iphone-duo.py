@@ -354,24 +354,140 @@ def run_cmd(cmd: list[str], env: dict[str, str], check: bool = True, capture: bo
     )
 
 
-def duoctl_set_posture(duoctl: Path, udid: str, hinge: str, orientation: str, env: dict[str, str]) -> dict:
-    run_cmd([str(duoctl), "-d", udid, hinge], env=env)
-    time.sleep(0.8)
-    run_cmd([str(duoctl), "-d", udid, "rotate", orientation], env=env)
-    time.sleep(0.8)
-    state_out = run_cmd([str(duoctl), "-d", udid, "state"], env=env, capture=True).stdout.strip()
-    print("duoctl state:", state_out, flush=True)
+def expected_screen_for_hinge(hinge: str) -> str | None:
+    if hinge in ("close", "closed"):
+        return "cover"
+    if hinge in ("open", "flat"):
+        return "inner"
+    return None
+
+
+def run_duoctl(
+    duoctl: Path,
+    udid: str,
+    subcmd: list[str],
+    env: dict[str, str],
+    attempts: int = 5,
+    retry_delay: float = 2.0,
+) -> str:
+    cmd = [str(duoctl), "-d", udid, *subcmd]
+    last_error: subprocess.CalledProcessError | None = None
+    for attempt in range(1, attempts + 1):
+        print("+", " ".join(cmd), flush=True)
+        proc = subprocess.run(cmd, env=env, check=False, capture_output=True, text=True)
+        if proc.stdout.strip():
+            print(proc.stdout.strip(), flush=True)
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+        err_text = (proc.stderr or proc.stdout).strip()
+        print(f"duoctl attempt {attempt}/{attempts} failed (exit {proc.returncode}): {err_text}", file=sys.stderr, flush=True)
+        last_error = subprocess.CalledProcessError(proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr)
+        if attempt < attempts:
+            time.sleep(retry_delay)
+    assert last_error is not None
+    raise last_error
+
+
+def duoctl_state(duoctl: Path, udid: str, env: dict[str, str], attempts: int = 5) -> dict:
+    state_out = run_duoctl(duoctl, udid, ["state"], env, attempts=attempts)
     try:
         return json.loads(state_out)
     except json.JSONDecodeError:
         return {"raw": state_out}
 
 
-def capture_screen(duoctl: Path, udid: str, launch_args: list[str], output_png: Path, env: dict[str, str], settle_seconds: float = 2.5) -> dict:
+def wait_for_ready_marker(marker_path: Path, timeout: float = 35.0, poll_interval: float = 0.4) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if marker_path.is_file():
+            content = marker_path.read_text(encoding="utf-8", errors="replace").strip()
+            if content == "error":
+                raise RuntimeError(f"App reported synthetic fixture error in {marker_path.name}")
+            return content
+        time.sleep(poll_interval)
+    raise TimeoutError(f"Timed out after {timeout:.0f}s waiting for app ready marker {marker_path.name}")
+
+
+def launch_and_wait_ready(
+    udid: str,
+    launch_args: list[str],
+    env: dict[str, str],
+    app_container: Path,
+    marker_name: str,
+    timeout: float = 35.0,
+    settle_seconds: float = 1.2,
+) -> str:
+    tmp_dir = app_container / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    marker_path = tmp_dir / marker_name
+    marker_path.unlink(missing_ok=True)
     subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run_cmd(["xcrun", "simctl", "launch", udid, BUNDLE_ID, *launch_args], env=env)
+    run_cmd(["xcrun", "simctl", "launch", udid, BUNDLE_ID, *launch_args, f"--parity-ready-marker={marker_name}"], env=env)
+    state = wait_for_ready_marker(marker_path, timeout=timeout)
     time.sleep(settle_seconds)
-    run_cmd([str(duoctl), "-d", udid, "screenshot", str(output_png)], env=env)
+    return state
+
+
+def duoctl_set_posture(
+    duoctl: Path,
+    udid: str,
+    hinge: str,
+    orientation: str,
+    env: dict[str, str],
+    app_container: Path | None = None,
+) -> dict:
+    try:
+        current = duoctl_state(duoctl, udid, env, attempts=3)
+    except subprocess.CalledProcessError:
+        current = {}
+    target_screen = expected_screen_for_hinge(hinge)
+    if target_screen is None or current.get("activeScreen") != target_screen:
+        run_duoctl(duoctl, udid, [hinge], env, attempts=5, retry_delay=2.0)
+        time.sleep(1.2)
+        current = duoctl_state(duoctl, udid, env, attempts=5)
+    if current.get("orientation") != orientation:
+        if app_container is not None:
+            # Cover-screen SpringBoard refuses landscape; ensure VolleySplice is foreground before rotating.
+            launch_and_wait_ready(
+                udid,
+                ["--parity-skip-tour"],
+                env,
+                app_container,
+                f"posture-{hinge}-{orientation}-{int(time.time() * 1000)}.txt",
+                settle_seconds=0.8,
+            )
+        run_duoctl(duoctl, udid, ["rotate", orientation], env, attempts=5, retry_delay=2.0)
+        time.sleep(1.0)
+        current = duoctl_state(duoctl, udid, env, attempts=5)
+    return current
+
+
+def capture_screen(
+    duoctl: Path,
+    udid: str,
+    hinge: str,
+    orientation: str,
+    launch_args: list[str],
+    output_png: Path,
+    env: dict[str, str],
+    app_container: Path,
+    marker_name: str,
+) -> dict:
+    launch_and_wait_ready(udid, launch_args, env, app_container, marker_name)
+    state = duoctl_state(duoctl, udid, env, attempts=4)
+    target_screen = expected_screen_for_hinge(hinge)
+    changed = False
+    if target_screen is not None and state.get("activeScreen") != target_screen:
+        run_duoctl(duoctl, udid, [hinge], env, attempts=5, retry_delay=2.0)
+        time.sleep(1.0)
+        state = duoctl_state(duoctl, udid, env, attempts=4)
+        changed = True
+    if state.get("orientation") != orientation:
+        run_duoctl(duoctl, udid, ["rotate", orientation], env, attempts=5, retry_delay=2.0)
+        changed = True
+    if changed:
+        time.sleep(1.2)
+    run_duoctl(duoctl, udid, ["screenshot", str(output_png)], env, attempts=4, retry_delay=1.5)
     return validate_png(output_png)
 
 
@@ -413,9 +529,6 @@ def run_pipeline(args: argparse.Namespace) -> int:
     failures: list[str] = []
 
     try:
-        run_cmd(["xcrun", "simctl", "boot", udid], env=env)
-        run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"], env=env)
-
         build_cmd = [
             "xcodebuild",
             "-project", str(args.ios_source / "VolleySplice.xcodeproj"),
@@ -428,6 +541,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "ARCHS=arm64",
             "ONLY_ACTIVE_ARCH=YES",
             "CODE_SIGNING_ALLOWED=NO",
+            "SWIFT_OPTIMIZATION_LEVEL=-Onone",
             f"VOLLEYCUT_IOS_OPENCV_FRAMEWORK_ROOT={args.opencv_root}",
             "build-for-testing",
         ]
@@ -441,66 +555,86 @@ def run_pipeline(args: argparse.Namespace) -> int:
         app_bundle = derived_data / "Build/Products/Debug-iphonesimulator/VolleySplice.app"
         if not app_bundle.is_dir():
             raise ValueError(f"Built app not found at {app_bundle}")
+
+        run_cmd(["xcrun", "simctl", "boot", udid], env=env)
+        run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"], env=env)
         run_cmd(["xcrun", "simctl", "install", udid, str(app_bundle)], env=env)
+        app_container = Path(
+            run_cmd(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], env=env, capture=True).stdout.strip()
+        )
+        print(f"App data container: {app_container}", flush=True)
 
         for phase in POSTURE_PHASES:
             phase_id = phase["id"]
             print(f"\n=== Phase: {phase['title']} ===", flush=True)
-            state = duoctl_set_posture(duoctl, udid, phase["hinge"], phase["orientation"], env)
             phase_entry = {
                 "id": phase_id,
                 "title": phase["title"],
-                "duoctl_state": state,
+                "duoctl_state": {},
                 "test": phase["test"],
-                "test_status": "passed",
+                "test_status": "failed",
                 "screenshots": [],
             }
+            try:
+                state = duoctl_set_posture(
+                    duoctl, udid, phase["hinge"], phase["orientation"], env, app_container=app_container
+                )
+                phase_entry["duoctl_state"] = state
 
-            result_bundle = logs_dir / f"{phase_id}.xcresult"
-            shutil.rmtree(result_bundle, ignore_errors=True)
-            test_cmd = [
-                "xcodebuild",
-                "-project", str(args.ios_source / "VolleySplice.xcodeproj"),
-                "-scheme", "VolleySplice",
-                "-configuration", "Debug",
-                "-destination", f"id={udid}",
-                "-derivedDataPath", str(derived_data),
-                "-parallel-testing-enabled", "NO",
-                "-resultBundlePath", str(result_bundle),
-                f"-only-testing:{phase['test']}",
-                "test-without-building",
-            ]
-            test_log = logs_dir / f"{phase_id}-xctest.log"
-            with test_log.open("w", encoding="utf-8") as handle:
-                proc = subprocess.run(test_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT)
-            if proc.returncode != 0:
-                phase_entry["test_status"] = "failed"
-                failures.append(f"UI test failed in {phase_id}: {phase['test']}")
-                print(test_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                result_bundle = logs_dir / f"{phase_id}.xcresult"
+                shutil.rmtree(result_bundle, ignore_errors=True)
+                test_cmd = [
+                    "xcodebuild",
+                    "-project", str(args.ios_source / "VolleySplice.xcodeproj"),
+                    "-scheme", "VolleySplice",
+                    "-configuration", "Debug",
+                    "-destination", f"id={udid}",
+                    "-derivedDataPath", str(derived_data),
+                    "-parallel-testing-enabled", "NO",
+                    "-resultBundlePath", str(result_bundle),
+                    f"-only-testing:{phase['test']}",
+                    "test-without-building",
+                ]
+                test_log = logs_dir / f"{phase_id}-xctest.log"
+                with test_log.open("w", encoding="utf-8") as handle:
+                    proc = subprocess.run(test_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+                if proc.returncode == 0:
+                    phase_entry["test_status"] = "passed"
+                else:
+                    phase_entry["test_status"] = "failed"
+                    failures.append(f"UI test failed in {phase_id}: {phase['test']}")
+                    print(test_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
 
-            # Re-assert posture in case XCTest reset anything before host screenshots.
-            duoctl_set_posture(duoctl, udid, phase["hinge"], phase["orientation"], env)
-            for screen_name, launch_args in phase["screens"]:
-                out_png = args.output_dir / f"{phase_id}-{screen_name}.png"
-                try:
-                    meta = capture_screen(duoctl, udid, launch_args, out_png, env)
-                    meta["label"] = f"{phase_id} · {screen_name}"
-                    phase_entry["screenshots"].append(meta)
-                except Exception as error:
-                    failures.append(f"Screenshot failed for {phase_id}-{screen_name}: {error}")
-                    print(f"ERROR capturing {phase_id}-{screen_name}: {error}", file=sys.stderr)
+                for screen_name, launch_args in phase["screens"]:
+                    out_png = args.output_dir / f"{phase_id}-{screen_name}.png"
+                    marker = f"ready-{phase_id}-{screen_name}-{int(time.time() * 1000)}.txt"
+                    try:
+                        meta = capture_screen(
+                            duoctl, udid, phase["hinge"], phase["orientation"],
+                            launch_args, out_png, env, app_container, marker,
+                        )
+                        meta["label"] = f"{phase_id} · {screen_name}"
+                        phase_entry["screenshots"].append(meta)
+                    except Exception as error:
+                        failures.append(f"Screenshot failed for {phase_id}-{screen_name}: {error}")
+                        print(f"ERROR capturing {phase_id}-{screen_name}: {error}", file=sys.stderr)
+            except Exception as error:
+                failures.append(f"Phase {phase_id} failed: {error}")
+                print(f"ERROR in phase {phase_id}: {error}", file=sys.stderr)
             report["phases"].append(phase_entry)
 
         # Live single-process fold -> unfold -> refold check on the Editor screen.
         print("\n=== Phase: Live Fold -> Unfold -> Refold ===", flush=True)
         try:
-            duoctl_set_posture(duoctl, udid, "close", "portrait", env)
-            subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            run_cmd(
-                ["xcrun", "simctl", "launch", udid, BUNDLE_ID, "--parity-editor", "--parity-skip-tour", "--parity-stage=editor"],
-                env=env,
+            duoctl_set_posture(duoctl, udid, "close", "portrait", env, app_container=app_container)
+            launch_and_wait_ready(
+                udid,
+                ["--parity-editor", "--parity-skip-tour", "--parity-stage=editor"],
+                env,
+                app_container,
+                f"ready-live-editor-{int(time.time() * 1000)}.txt",
+                settle_seconds=1.5,
             )
-            time.sleep(2.5)
             steps = [
                 ("live-01-folded-editor.png", "Live 1 · Folded (start)", None),
                 ("live-02-unfolded-editor.png", "Live 2 · Unfolded (same process)", "open"),
@@ -509,10 +643,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
             captured = []
             for filename, label, action in steps:
                 if action is not None:
-                    run_cmd([str(duoctl), "-d", udid, action], env=env)
+                    run_duoctl(duoctl, udid, [action], env, attempts=5, retry_delay=2.0)
                     time.sleep(2.5)
                 out_png = args.output_dir / filename
-                run_cmd([str(duoctl), "-d", udid, "screenshot", str(out_png)], env=env)
+                run_duoctl(duoctl, udid, ["screenshot", str(out_png)], env, attempts=4, retry_delay=1.5)
                 meta = validate_png(out_png)
                 meta["label"] = label
                 captured.append(meta)
@@ -543,12 +677,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             if proc.returncode != 0:
                 failures.append("Hosted VolleySpliceTests reported failures")
     finally:
+        report["failures"] = failures
+        (args.output_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (args.output_dir / "index.html").write_text(build_gallery_html(report), encoding="utf-8")
         subprocess.run(["xcrun", "simctl", "shutdown", udid], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(["xcrun", "simctl", "delete", udid], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    report["failures"] = failures
-    (args.output_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    (args.output_dir / "index.html").write_text(build_gallery_html(report), encoding="utf-8")
     if failures:
         print("\niPhone Duo CI failures:\n- " + "\n- ".join(failures), file=sys.stderr)
         return 1
