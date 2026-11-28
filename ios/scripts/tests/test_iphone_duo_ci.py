@@ -192,13 +192,76 @@ class IPhoneDuoCITests(unittest.TestCase):
         launched = []
         with mock.patch.object(CI_DUO.subprocess, "run", side_effect=fake_run), \
              mock.patch.object(CI_DUO.time, "sleep"), \
-             mock.patch.object(CI_DUO, "launch_and_wait_ready", side_effect=lambda *a, **kw: launched.append(a) or "setup"):
+             mock.patch.object(CI_DUO, "launch_and_wait_ready", side_effect=lambda *a, **kw: launched.append(a) or ("setup", 42289)):
             state = CI_DUO.duoctl_set_posture(Path("/bin/duoctl"), "UDID-1", "close", "landscape", {}, app_container=Path("/tmp/app"))
         self.assertEqual(state["orientation"], "landscape")
         self.assertEqual(len(launched), 1)
         # Should have retried state, skipped redundant 'close', and called 'rotate landscape'.
         subcmds = [c[3:] for c in calls]
         self.assertEqual(subcmds, [["state"], ["state"], ["rotate", "landscape"], ["state"]])
+
+    def test_verify_xctest_passed_rejects_skipped_or_missing_test(self):
+        target = "VolleySpliceUITests/IPhoneDuoUITests/testFoldedPortraitUsesPhoneInterface"
+        passed_log = "Test Case '-[VolleySpliceUITests.IPhoneDuoUITests testFoldedPortraitUsesPhoneInterface]' passed (75.690 seconds).\n"
+        CI_DUO.verify_xctest_passed(passed_log, target)
+        skipped_log = "Test Case '-[VolleySpliceUITests.IPhoneDuoUITests testFoldedPortraitUsesPhoneInterface]' skipped (1.120 seconds).\n"
+        with self.assertRaises(ValueError):
+            CI_DUO.verify_xctest_passed(skipped_log, target)
+        with self.assertRaises(ValueError):
+            CI_DUO.verify_xctest_passed("** TEST EXECUTE SUCCEEDED **\n", target)
+
+    def test_parse_launch_pid_and_verify_app_process_alive(self):
+        from unittest import mock
+        import subprocess
+        self.assertEqual(CI_DUO.parse_simctl_launch_pid("com.volleysplice.VolleySplice: 42289\n"), 42289)
+        with self.assertRaises(RuntimeError):
+            CI_DUO.parse_simctl_launch_pid("unexpected output\n")
+        ok = subprocess.CompletedProcess([], 0, stdout="/path/to/VolleySplice.app/VolleySplice\n", stderr="")
+        dead = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        wrong = subprocess.CompletedProcess([], 0, stdout="/usr/bin/sleep\n", stderr="")
+        with mock.patch.object(CI_DUO.subprocess, "run", return_value=ok):
+            CI_DUO.verify_app_process_alive(42289, {})
+        with mock.patch.object(CI_DUO.subprocess, "run", return_value=dead):
+            with self.assertRaises(RuntimeError):
+                CI_DUO.verify_app_process_alive(42289, {})
+        with mock.patch.object(CI_DUO.subprocess, "run", return_value=wrong):
+            with self.assertRaises(RuntimeError):
+                CI_DUO.verify_app_process_alive(42289, {})
+        # If the app exits during duoctl screenshot, capture_screen must reject the PNG.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / "shot.png"
+            out_png.write_bytes(make_png(4, 4, (240, 240, 230, 255)))
+            liveness = [None, RuntimeError("App process 42289 is no longer running VolleySplice")]
+            with mock.patch.object(CI_DUO, "launch_and_wait_ready", return_value=("editor", 42289)), \
+                 mock.patch.object(CI_DUO, "duoctl_state", return_value={"activeScreen": "cover", "orientation": "portrait"}), \
+                 mock.patch.object(CI_DUO, "run_duoctl", return_value=str(out_png)), \
+                 mock.patch.object(CI_DUO, "verify_app_process_alive", side_effect=lambda *_a, **_kw: (_ for _ in ()).throw(liveness.pop(0)) if liveness[0] else liveness.pop(0)):
+                with self.assertRaises(RuntimeError):
+                    CI_DUO.capture_screen(
+                        Path("/bin/duoctl"), "UDID-1", "close", "portrait", ["--parity-editor"],
+                        out_png, {}, Path(tmp), "ready.txt",
+                    )
+
+    def test_verify_bindings_tree_checks_license_and_rejects_unlisted_files(self):
+        import shutil
+        bindings_src = SCRIPTS.parent / "Dependencies/ONNXRuntime/Bindings"
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "Bindings"
+            shutil.copytree(bindings_src, copy)
+            manifest = copy / "manifest.json"
+            PREPARE_ORT.verify_bindings_tree(copy, manifest, require_license=True)
+            # Extra unlisted file inside objectivec/ must be rejected.
+            extra = copy / "objectivec/extra_unlisted.mm"
+            extra.write_text("// stray\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                PREPARE_ORT.verify_bindings_tree(copy, manifest, require_license=True)
+            extra.unlink()
+            # Modified LICENSE must be rejected when require_license=True.
+            (copy / "LICENSE").write_text("tampered\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                PREPARE_ORT.verify_bindings_tree(copy, manifest, require_license=True)
+            # Staged directory omits LICENSE and still validates exact objectivec/ match.
+            PREPARE_ORT.verify_bindings_tree(copy, manifest, require_license=False)
 
 
 if __name__ == "__main__":

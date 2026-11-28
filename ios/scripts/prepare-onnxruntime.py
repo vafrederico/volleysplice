@@ -39,16 +39,36 @@ def verify(path: Path, expected: str | tuple[str, ...]) -> str:
     return actual
 
 
-def verify_bindings_tree(bindings_root: Path, manifest_path: Path) -> None:
+def verify_bindings_tree(bindings_root: Path, manifest_path: Path, *, require_license: bool = True) -> None:
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     if manifest.get('version') != VERSION or manifest.get('source_archive_sha256') != BINDINGS_SHA256:
         raise ValueError('Unexpected vendored ONNX Runtime bindings manifest metadata')
     files = manifest.get('files', {})
     if not files:
         raise ValueError('Vendored ONNX Runtime bindings manifest is empty')
-    for rel, expected in files.items():
-        if not rel.startswith('objectivec/'):
-            continue
+    if require_license:
+        license_sha = files.get('LICENSE')
+        if not license_sha:
+            raise ValueError('Vendored ONNX Runtime bindings manifest is missing LICENSE entry')
+        license_path = bindings_root / 'LICENSE'
+        if not license_path.is_file():
+            raise ValueError('Missing vendored ONNX Runtime LICENSE file')
+        verify(license_path, license_sha)
+    expected_objc = {rel: digest for rel, digest in files.items() if rel.startswith('objectivec/')}
+    if not expected_objc:
+        raise ValueError('Vendored ONNX Runtime bindings manifest has no objectivec entries')
+    objc_dir = bindings_root / 'objectivec'
+    if not objc_dir.is_dir():
+        raise ValueError(f'Missing objectivec directory under {bindings_root}')
+    actual_objc = {
+        path.relative_to(bindings_root).as_posix()
+        for path in objc_dir.rglob('*')
+        if path.is_file()
+    }
+    unexpected = sorted(actual_objc - set(expected_objc))
+    if unexpected:
+        raise ValueError(f'Unexpected file(s) in ONNX Runtime objectivec tree: {", ".join(unexpected)}')
+    for rel, expected in expected_objc.items():
         target = bindings_root / rel
         if not target.is_file():
             raise ValueError(f'Missing vendored ONNX Runtime binding file: {rel}')
@@ -60,9 +80,9 @@ def stage_vendored_bindings(package: Path, staged: Path) -> None:
     manifest_path = vendored / 'manifest.json'
     if not manifest_path.is_file():
         raise ValueError(f'Missing vendored ONNX Runtime bindings manifest at {manifest_path}')
-    verify_bindings_tree(vendored, manifest_path)
+    verify_bindings_tree(vendored, manifest_path, require_license=True)
     shutil.copytree(vendored / 'objectivec', staged / 'objectivec')
-    verify_bindings_tree(staged, manifest_path)
+    verify_bindings_tree(staged, manifest_path, require_license=False)
 
 
 def curl_bytes(url: str, byte_range: tuple[int, int] | None = None) -> bytes:
@@ -151,7 +171,7 @@ def main() -> None:
         if (artifacts / 'bindings.zip').is_file():
             verify(artifacts / 'bindings.zip', BINDINGS_SHA256)
         else:
-            verify_bindings_tree(artifacts, package / 'Bindings/manifest.json')
+            verify_bindings_tree(artifacts, package / 'Bindings/manifest.json', require_license=False)
         print(f'ONNX Runtime {VERSION} is already staged')
         return
     with tempfile.TemporaryDirectory(dir=package) as work:

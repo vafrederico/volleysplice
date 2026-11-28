@@ -5,6 +5,8 @@ project="$VOLLEYCUT_IOS_REMOTE_PROJECT_ROOT"
 derived="$project/build/device"
 mkdir -p "$project/artifacts"
 : "${VOLLEYCUT_IOS_OPENCV_FRAMEWORK_ROOT:?Set VOLLEYCUT_IOS_OPENCV_FRAMEWORK_ROOT to the OpenCV framework directory}"
+/usr/bin/python3 "$project/scripts/prepare-onnxruntime.py"
+/usr/bin/python3 "$project/scripts/generate-project.py" --local-onnxruntime
 if [[ "${1:-}" == "--unsigned" ]]; then
   xcodebuild -project "$project/VolleySplice.xcodeproj" -scheme VolleySplice \
     -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' \
