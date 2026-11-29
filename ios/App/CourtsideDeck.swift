@@ -17,6 +17,9 @@ struct CourtsideWorkspaceBar<ProjectItems: View>: View {
     let onCleanup: () -> Void, onClips: () -> Void, onServes: () -> Void
     let onSettings: () -> Void, onDelete: () -> Void
     @ViewBuilder var projectItems: () -> ProjectItems
+    #if DEBUG
+    @Environment(\.debugViewportMetrics) private var debugViewportMetrics
+    #endif
     private var wrapped: Bool { portrait && width < 600 }
     var body: some View {
         VStack(spacing: 2) {
@@ -77,8 +80,18 @@ struct CourtsideWorkspaceBar<ProjectItems: View>: View {
         }.padding(3).frame(width: 198).background(CourtsidePalette.control.opacity(0.25), in: Capsule())
     }
     private var settings: some View {
-        Button(action: onSettings) { Image(systemName: "gearshape").font(.system(size: 22)).frame(width: 44, height: 44) }
-            .buttonStyle(.plain).accessibilityLabel("Editor settings").accessibilityIdentifier("editorSettings").guidedTourTarget("editor-settings")
+        let debugValue: String = {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--parity-editor"), let metrics = debugViewportMetrics {
+                return metrics
+            }
+            #endif
+            return ""
+        }()
+        return Button(action: onSettings) { Image(systemName: "gearshape").font(.system(size: 22)).frame(width: 44, height: 44) }
+            .buttonStyle(.plain).accessibilityLabel("Editor settings").accessibilityIdentifier("editorSettings")
+            .accessibilityValue(debugValue)
+            .guidedTourTarget("editor-settings")
     }
     private var metrics: some View {
         ScrollView(.horizontal, showsIndicators: false) {

@@ -193,12 +193,26 @@ class IPhoneDuoCITests(unittest.TestCase):
         with mock.patch.object(CI_DUO.subprocess, "run", side_effect=fake_run), \
              mock.patch.object(CI_DUO.time, "sleep"), \
              mock.patch.object(CI_DUO, "launch_and_wait_ready", side_effect=lambda *a, **kw: launched.append(a) or ("setup", 42289)):
-            state = CI_DUO.duoctl_set_posture(Path("/bin/duoctl"), "UDID-1", "close", "landscape", {}, app_container=Path("/tmp/app"))
+            state = CI_DUO.duoctl_set_posture(Path("/bin/duoctl"), "UDID-1", "close", "landscape", {})
         self.assertEqual(state["orientation"], "landscape")
         self.assertEqual(len(launched), 1)
         # Should have retried state, skipped redundant 'close', and called 'rotate landscape'.
         subcmds = [c[3:] for c in calls]
         self.assertEqual(subcmds, [["state"], ["state"], ["rotate", "landscape"], ["state"]])
+
+        # launch_and_wait_ready must resolve the app container fresh after launch and read Library/Caches.
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh_container = Path(tmp) / "new-container-uuid"
+            caches = fresh_container / "Library/Caches"
+            caches.mkdir(parents=True)
+            (caches / "ready-test.txt").write_text("editor\n", encoding="utf-8")
+            with mock.patch.object(CI_DUO.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")), \
+                 mock.patch.object(CI_DUO, "run_cmd", return_value=subprocess.CompletedProcess([], 0, stdout="com.volleysplice.VolleySplice: 51234\n", stderr="")), \
+                 mock.patch.object(CI_DUO, "get_app_container", return_value=fresh_container) as mock_container, \
+                 mock.patch.object(CI_DUO.time, "sleep"):
+                ready_state, ready_pid = CI_DUO.launch_and_wait_ready("UDID-1", ["--parity-editor"], {}, "ready-test.txt")
+            self.assertEqual((ready_state, ready_pid), ("editor", 51234))
+            mock_container.assert_called_once()
 
     def test_verify_xctest_passed_rejects_skipped_or_missing_test(self):
         target = "VolleySpliceUITests/IPhoneDuoUITests/testFoldedPortraitUsesPhoneInterface"
@@ -239,7 +253,7 @@ class IPhoneDuoCITests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     CI_DUO.capture_screen(
                         Path("/bin/duoctl"), "UDID-1", "close", "portrait", ["--parity-editor"],
-                        out_png, {}, Path(tmp), "ready.txt",
+                        out_png, {}, "ready.txt",
                     )
 
     def test_verify_bindings_tree_checks_license_and_rejects_unlisted_files(self):
