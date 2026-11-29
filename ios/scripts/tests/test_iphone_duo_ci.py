@@ -255,6 +255,31 @@ class IPhoneDuoCITests(unittest.TestCase):
                         Path("/bin/duoctl"), "UDID-1", "close", "portrait", ["--parity-editor"],
                         out_png, {}, "ready.txt",
                     )
+                self.assertFalse(out_png.exists(), "Rejected PNG must be deleted so it is not uploaded")
+
+    def test_transient_xctest_terminate_error_and_pre_terminate(self):
+        from unittest import mock
+        import subprocess
+        err_log = (
+            "IPhoneDuoUITests.swift:13: error: -[VolleySpliceUITests.IPhoneDuoUITests "
+            "testUnfoldedLandscapeUsesIPadInterface] : Failed to terminate com.volleysplice.VolleySplice:23749: "
+            "Failed to terminate com.volleysplice.VolleySplice:0\n"
+        )
+        self.assertTrue(CI_DUO.is_transient_xctest_terminate_error(err_log))
+        self.assertFalse(CI_DUO.is_transient_xctest_terminate_error("XCTAssertEqual failed: (\"75%\") is not equal to (\"100%\")\n"))
+        self.assertFalse(CI_DUO.is_transient_xctest_terminate_error("Test Case ... skipped (0.5s)\n"))
+
+        with mock.patch.object(CI_DUO.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as m_run, \
+             mock.patch.object(CI_DUO.time, "sleep") as m_sleep:
+            CI_DUO.terminate_app_if_running("UDID-1", {}, settle_seconds=0.8)
+        m_run.assert_called_once()
+        m_sleep.assert_called_once_with(0.8)
+
+        with mock.patch.object(CI_DUO.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as m_run, \
+             mock.patch.object(CI_DUO.time, "sleep") as m_sleep:
+            CI_DUO.terminate_app_if_running("UDID-1", {}, settle_seconds=0.8)
+        m_run.assert_called_once()
+        m_sleep.assert_not_called()
 
     def test_verify_bindings_tree_checks_license_and_rejects_unlisted_files(self):
         import shutil
