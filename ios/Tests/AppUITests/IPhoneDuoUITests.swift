@@ -6,17 +6,26 @@ import XCTest
 final class IPhoneDuoUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
-    @MainActor private func launchFixture(stage: String, openSettings: Bool = false) -> XCUIApplication {
+    @MainActor private func launchFixture(stage: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["--parity-editor", "--parity-skip-tour", "--parity-stage=\(stage)"]
-        if openSettings { app.launchArguments.append("--parity-settings") }
         app.launch()
-        if !openSettings {
-            XCTAssertTrue(app.buttons["editorSettings"].waitForExistence(timeout: 30), app.debugDescription)
-        } else {
-            XCTAssertTrue(app.navigationBars["Editor settings"].waitForExistence(timeout: 30), app.debugDescription)
-        }
+        XCTAssertTrue(app.buttons["editorSettings"].waitForExistence(timeout: 30), app.debugDescription)
         return app
+    }
+
+    @MainActor private func selectStage(_ stage: String, in app: XCUIApplication) {
+        let tab = app.buttons["workspace-\(stage)-tab"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 15), app.debugDescription)
+        tab.tap()
+    }
+
+    @MainActor private func openSettingsAndAssertScale(_ expected: String, in app: XCUIApplication) {
+        let button = app.buttons["editorSettings"]
+        XCTAssertTrue(button.waitForExistence(timeout: 15), app.debugDescription)
+        button.tap()
+        XCTAssertTrue(app.navigationBars["Editor settings"].waitForExistence(timeout: 30), app.debugDescription)
+        assertScalePercent(expected, app: app)
     }
 
     @MainActor private func capture(_ name: String, app: XCUIApplication) {
@@ -28,7 +37,8 @@ final class IPhoneDuoUITests: XCTestCase {
 
     @MainActor private func assertScalePercent(_ expected: String, app: XCUIApplication) {
         let percent = app.staticTexts["uiScalePercent"]
-        for _ in 0..<4 where !percent.exists {
+        for _ in 0..<4 {
+            if percent.exists { break }
             if app.collectionViews.firstMatch.exists { app.collectionViews.firstMatch.swipeUp() }
             else if app.tables.firstMatch.exists { app.tables.firstMatch.swipeUp() }
             else { app.swipeUp() }
@@ -53,117 +63,107 @@ final class IPhoneDuoUITests: XCTestCase {
     }
 
     @MainActor func testFoldedPortraitUsesPhoneInterface() throws {
-        let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let (viewport, desc) = viewportSize(of: rallies)
+        // Keep a single app launch per posture test: on iOS 27.2 beta rotated Duo displays,
+        // repeated XCUIApplication.terminate() calls can time out in testmanagerd after PID exit.
+        let app = launchFixture(stage: "rallies")
+        let (viewport, desc) = viewportSize(of: app)
         try XCTSkipUnless(viewport.width < 560 && viewport.height > viewport.width,
                           "Folded portrait phone viewport required; got \(desc)")
-        XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
-        XCTAssertFalse(rallies.descendants(matching: .any)["deckVideoDivider"].exists)
-        XCTAssertFalse(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
-        capture("folded-portrait-rallies", app: rallies)
-        rallies.terminate()
+        XCTAssertTrue(app.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.descendants(matching: .any)["deckVideoDivider"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
+        capture("folded-portrait-rallies", app: app)
 
-        let editor = launchFixture(stage: "editor"); defer { editor.terminate() }
-        let summary = editor.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 15), editor.debugDescription)
+        selectStage("editor", in: app)
+        let summary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(summary.value as? String, "Compact workspace")
-        XCTAssertFalse(editor.descendants(matching: .any)["eventsSidebar"].exists)
-        XCTAssertFalse(editor.descendants(matching: .any)["awardedCount"].exists)
-        XCTAssertFalse(editor.descendants(matching: .any)["markerCount"].exists)
-        XCTAssertFalse(editor.buttons["nudgeStartEarlier"].exists)
-        capture("folded-portrait-editor", app: editor)
-        editor.terminate()
+        XCTAssertFalse(app.descendants(matching: .any)["eventsSidebar"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["awardedCount"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["markerCount"].exists)
+        XCTAssertFalse(app.buttons["nudgeStartEarlier"].exists)
+        capture("folded-portrait-editor", app: app)
 
-        let settings = launchFixture(stage: "editor", openSettings: true); defer { settings.terminate() }
-        assertScalePercent("100%", app: settings)
+        openSettingsAndAssertScale("100%", in: app)
     }
 
     @MainActor func testFoldedLandscapeUsesPhoneLandscapeInterface() throws {
-        let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let (viewport, desc) = viewportSize(of: rallies)
+        let app = launchFixture(stage: "rallies")
+        let (viewport, desc) = viewportSize(of: app)
         try XCTSkipUnless(viewport.width > viewport.height && viewport.height < 560,
                           "Folded landscape phone viewport required; got \(desc)")
-        XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
-        XCTAssertFalse(rallies.descendants(matching: .any)["deckVideoDivider"].exists)
-        XCTAssertFalse(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
-        capture("folded-landscape-rallies", app: rallies)
-        rallies.terminate()
+        XCTAssertTrue(app.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.descendants(matching: .any)["deckVideoDivider"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
+        capture("folded-landscape-rallies", app: app)
 
-        let editor = launchFixture(stage: "editor"); defer { editor.terminate() }
-        let summary = editor.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 15), editor.debugDescription)
+        selectStage("editor", in: app)
+        let summary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(summary.value as? String, "Wide workspace")
-        XCTAssertTrue(editor.descendants(matching: .any)["eventsSidebar"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["rallySidebar"].exists)
-        XCTAssertFalse(editor.sliders["sourceSeek"].exists, "Phone landscape keeps the inline resize bar instead of sourceSeek")
-        XCTAssertFalse(editor.descendants(matching: .any)["awardedCount"].exists)
-        XCTAssertFalse(editor.descendants(matching: .any)["markerCount"].exists)
-        capture("folded-landscape-editor", app: editor)
-        editor.terminate()
+        XCTAssertTrue(app.descendants(matching: .any)["eventsSidebar"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["rallySidebar"].exists)
+        XCTAssertFalse(app.sliders["sourceSeek"].exists, "Phone landscape keeps the inline resize bar instead of sourceSeek")
+        XCTAssertFalse(app.descendants(matching: .any)["awardedCount"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["markerCount"].exists)
+        capture("folded-landscape-editor", app: app)
 
-        let settings = launchFixture(stage: "editor", openSettings: true); defer { settings.terminate() }
-        assertScalePercent("75%", app: settings)
+        openSettingsAndAssertScale("75%", in: app)
     }
 
     @MainActor func testUnfoldedLandscapeUsesIPadInterface() throws {
-        let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let (viewport, desc) = viewportSize(of: rallies)
+        let app = launchFixture(stage: "rallies")
+        let (viewport, desc) = viewportSize(of: app)
         try XCTSkipUnless(viewport.width >= 840 && viewport.height >= 560,
                           "Unfolded landscape / iPad viewport required; got \(desc)")
-        XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
-        XCTAssertTrue(rallies.descendants(matching: .any)["deckVideoDivider"].waitForExistence(timeout: 10), rallies.debugDescription)
-        XCTAssertTrue(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists, rallies.debugDescription)
-        XCTAssertFalse(rallies.descendants(matching: .any)["deckEditingTools"].exists)
-        capture("unfolded-landscape-rallies", app: rallies)
-        rallies.terminate()
+        XCTAssertTrue(app.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["deckVideoDivider"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["deckEditingToolsDisclosure"].exists, app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any)["deckEditingTools"].exists)
+        capture("unfolded-landscape-rallies", app: app)
 
-        let editor = launchFixture(stage: "editor"); defer { editor.terminate() }
-        let summary = editor.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 15), editor.debugDescription)
+        selectStage("editor", in: app)
+        let summary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(summary.value as? String, "Wide workspace")
-        XCTAssertTrue(editor.descendants(matching: .any)["eventsSidebar"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["rallySidebar"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["resizeLeftSidebar"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["resizeRightSidebar"].exists)
-        XCTAssertTrue(editor.sliders["sourceSeek"].exists, "Unfolded iPhone Duo uses iPad transport with sourceSeek")
-        XCTAssertTrue(editor.descendants(matching: .any)["awardedCount"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["markerCount"].exists)
-        capture("unfolded-landscape-editor", app: editor)
-        editor.terminate()
+        XCTAssertTrue(app.descendants(matching: .any)["eventsSidebar"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["rallySidebar"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["resizeLeftSidebar"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["resizeRightSidebar"].exists)
+        XCTAssertTrue(app.sliders["sourceSeek"].exists, "Unfolded iPhone Duo uses iPad transport with sourceSeek")
+        XCTAssertTrue(app.descendants(matching: .any)["awardedCount"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["markerCount"].exists)
+        capture("unfolded-landscape-editor", app: app)
 
-        let export = launchFixture(stage: "export"); defer { export.terminate() }
-        let exportSummary = export.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
-        XCTAssertTrue(exportSummary.waitForExistence(timeout: 15), export.debugDescription)
+        selectStage("export", in: app)
+        let exportSummary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(exportSummary.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(exportSummary.value as? String, "Wide workspace")
-        let video = export.buttons["exportVideo"]
-        let project = export.buttons["exportProject"]
-        XCTAssertTrue(video.waitForExistence(timeout: 15), export.debugDescription)
-        XCTAssertTrue(project.exists, export.debugDescription)
-        XCTAssertTrue(export.buttons["exportChapters"].exists, export.debugDescription)
+        let video = app.buttons["exportVideo"]
+        let project = app.buttons["exportProject"]
+        XCTAssertTrue(video.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(project.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["exportChapters"].exists, app.debugDescription)
         XCTAssertLessThan(video.frame.midX, project.frame.midX,
                           "Unfolded iPhone Duo export uses multi-column iPad layout (video=\(video.frame), project=\(project.frame))")
-        capture("unfolded-landscape-export", app: export)
-        export.terminate()
+        capture("unfolded-landscape-export", app: app)
 
-        let settings = launchFixture(stage: "editor", openSettings: true); defer { settings.terminate() }
-        assertScalePercent("100%", app: settings)
+        openSettingsAndAssertScale("100%", in: app)
     }
 
     @MainActor func testUnfoldedPortraitUsesIPadPortraitInterface() throws {
-        let editor = launchFixture(stage: "editor"); defer { editor.terminate() }
-        let (viewport, desc) = viewportSize(of: editor)
+        let app = launchFixture(stage: "editor")
+        let (viewport, desc) = viewportSize(of: app)
         try XCTSkipUnless(viewport.height > viewport.width && viewport.width >= 560 && viewport.width < 840,
                           "Unfolded portrait tablet viewport required; got \(desc)")
-        let summary = editor.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 15), editor.debugDescription)
+        let summary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(summary.value as? String, "Compact workspace")
-        XCTAssertTrue(editor.descendants(matching: .any)["awardedCount"].exists)
-        XCTAssertTrue(editor.descendants(matching: .any)["markerCount"].exists)
-        XCTAssertTrue(editor.buttons["nudgeStartEarlier"].exists)
-        capture("unfolded-portrait-editor", app: editor)
-        editor.terminate()
+        XCTAssertTrue(app.descendants(matching: .any)["awardedCount"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["markerCount"].exists)
+        XCTAssertTrue(app.buttons["nudgeStartEarlier"].exists)
+        capture("unfolded-portrait-editor", app: app)
 
-        let settings = launchFixture(stage: "editor", openSettings: true); defer { settings.terminate() }
-        assertScalePercent("100%", app: settings)
+        openSettingsAndAssertScale("100%", in: app)
     }
 }

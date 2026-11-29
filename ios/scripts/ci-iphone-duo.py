@@ -439,6 +439,24 @@ def verify_xctest_passed(log_text: str, test_identifier: str) -> None:
         raise ValueError(f"Selected test {test_identifier} did not pass (outcomes: {', '.join(outcomes)})")
 
 
+def is_transient_xctest_terminate_error(log_text: str, bundle_id: str = BUNDLE_ID) -> bool:
+    """Detect iOS 27.2 beta testmanagerd terminate timeouts (never matches test assertion failures)."""
+    return f"Failed to terminate {bundle_id}:" in log_text
+
+
+def terminate_app_if_running(udid: str, env: dict[str, str], settle_seconds: float = 0.8) -> None:
+    """Stop any running app instance via simctl so XCTest launches from a clean state."""
+    proc = subprocess.run(
+        ["xcrun", "simctl", "terminate", udid, BUNDLE_ID],
+        env=env,
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if proc.returncode == 0 and settle_seconds > 0:
+        time.sleep(settle_seconds)
+
+
 def get_app_container(udid: str, env: dict[str, str]) -> Path:
     """Resolve the live app data container fresh (xcodebuild reinstalls change its UUID)."""
     return Path(
@@ -533,8 +551,12 @@ def capture_screen(
         time.sleep(1.2)
     verify_app_process_alive(pid, env)
     run_duoctl(duoctl, udid, ["screenshot", str(output_png)], env, attempts=4, retry_delay=1.5)
-    verify_app_process_alive(pid, env)
-    return validate_png(output_png)
+    try:
+        verify_app_process_alive(pid, env)
+        return validate_png(output_png)
+    except Exception:
+        output_png.unlink(missing_ok=True)
+        raise
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
@@ -622,7 +644,6 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 phase_entry["duoctl_state"] = state
 
                 result_bundle = logs_dir / f"{phase_id}.xcresult"
-                shutil.rmtree(result_bundle, ignore_errors=True)
                 test_cmd = [
                     "xcodebuild",
                     "-project", str(args.ios_source / "VolleySplice.xcodeproj"),
@@ -636,10 +657,22 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     "test-without-building",
                 ]
                 test_log = logs_dir / f"{phase_id}-xctest.log"
-                with test_log.open("w", encoding="utf-8") as handle:
-                    proc = subprocess.run(test_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT)
-                test_log_text = test_log.read_text(encoding="utf-8", errors="replace")
-                if proc.returncode == 0:
+                proc = None
+                test_log_text = ""
+                for attempt in range(1, 3):
+                    terminate_app_if_running(udid, env)
+                    shutil.rmtree(result_bundle, ignore_errors=True)
+                    with test_log.open("w", encoding="utf-8") as handle:
+                        proc = subprocess.run(test_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+                    test_log_text = test_log.read_text(encoding="utf-8", errors="replace")
+                    if proc.returncode == 0 or attempt == 2 or not is_transient_xctest_terminate_error(test_log_text):
+                        break
+                    print(
+                        f"Retrying {phase['test']} after transient XCTest terminate timeout (attempt {attempt}/2)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                if proc is not None and proc.returncode == 0:
                     try:
                         verify_xctest_passed(test_log_text, phase["test"])
                         phase_entry["test_status"] = "passed"
@@ -699,8 +732,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     )
                 out_png = args.output_dir / filename
                 run_duoctl(duoctl, udid, ["screenshot", str(out_png)], env, attempts=4, retry_delay=1.5)
-                verify_app_process_alive(live_pid, env)
-                meta = validate_png(out_png)
+                try:
+                    verify_app_process_alive(live_pid, env)
+                    meta = validate_png(out_png)
+                except Exception:
+                    out_png.unlink(missing_ok=True)
+                    raise
                 meta["label"] = label
                 captured.append(meta)
             report["live_transition"]["screenshots"] = captured
@@ -712,6 +749,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
         if args.run_hosted_tests:
             print("\n=== Phase: Hosted VolleySpliceTests ===", flush=True)
+            terminate_app_if_running(udid, env)
             hosted_log = logs_dir / "hosted-tests.log"
             hosted_cmd = [
                 "xcodebuild",
