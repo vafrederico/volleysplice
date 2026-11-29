@@ -439,19 +439,21 @@ def verify_xctest_passed(log_text: str, test_identifier: str) -> None:
         raise ValueError(f"Selected test {test_identifier} did not pass (outcomes: {', '.join(outcomes)})")
 
 
+def get_app_container(udid: str, env: dict[str, str]) -> Path:
+    """Resolve the live app data container fresh (xcodebuild reinstalls change its UUID)."""
+    return Path(
+        run_cmd(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], env=env, capture=True).stdout.strip()
+    )
+
+
 def launch_and_wait_ready(
     udid: str,
     launch_args: list[str],
     env: dict[str, str],
-    app_container: Path,
     marker_name: str,
     timeout: float = 35.0,
     settle_seconds: float = 1.2,
 ) -> tuple[str, int]:
-    tmp_dir = app_container / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    marker_path = tmp_dir / marker_name
-    marker_path.unlink(missing_ok=True)
     subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], env=env, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     launched = run_cmd(
         ["xcrun", "simctl", "launch", udid, BUNDLE_ID, *launch_args, f"--parity-ready-marker={marker_name}"],
@@ -461,7 +463,13 @@ def launch_and_wait_ready(
     if launched.stdout.strip():
         print(launched.stdout.strip(), flush=True)
     pid = parse_simctl_launch_pid(launched.stdout, BUNDLE_ID)
-    state = wait_for_ready_marker(marker_path, timeout=timeout)
+    container = get_app_container(udid, env)
+    marker_path = container / "Library/Caches" / marker_name
+    try:
+        state = wait_for_ready_marker(marker_path, timeout=timeout)
+    except TimeoutError as error:
+        entries = sorted(p.name for p in marker_path.parent.iterdir()) if marker_path.parent.is_dir() else []
+        raise TimeoutError(f"{error} (container={container}, caches={entries[:12]})") from error
     time.sleep(settle_seconds)
     return state, pid
 
@@ -472,7 +480,7 @@ def duoctl_set_posture(
     hinge: str,
     orientation: str,
     env: dict[str, str],
-    app_container: Path | None = None,
+    ensure_app_foreground: bool = True,
 ) -> dict:
     try:
         current = duoctl_state(duoctl, udid, env, attempts=3)
@@ -484,13 +492,12 @@ def duoctl_set_posture(
         time.sleep(1.2)
         current = duoctl_state(duoctl, udid, env, attempts=5)
     if current.get("orientation") != orientation:
-        if app_container is not None:
+        if ensure_app_foreground:
             # Cover-screen SpringBoard refuses landscape; ensure VolleySplice is foreground before rotating.
             launch_and_wait_ready(
                 udid,
                 ["--parity-skip-tour"],
                 env,
-                app_container,
                 f"posture-{hinge}-{orientation}-{int(time.time() * 1000)}.txt",
                 settle_seconds=0.8,
             )
@@ -508,10 +515,9 @@ def capture_screen(
     launch_args: list[str],
     output_png: Path,
     env: dict[str, str],
-    app_container: Path,
     marker_name: str,
 ) -> dict:
-    _, pid = launch_and_wait_ready(udid, launch_args, env, app_container, marker_name)
+    _, pid = launch_and_wait_ready(udid, launch_args, env, marker_name)
     state = duoctl_state(duoctl, udid, env, attempts=4)
     target_screen = expected_screen_for_hinge(hinge)
     changed = False
@@ -599,10 +605,6 @@ def run_pipeline(args: argparse.Namespace) -> int:
         run_cmd(["xcrun", "simctl", "boot", udid], env=env)
         run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"], env=env)
         run_cmd(["xcrun", "simctl", "install", udid, str(app_bundle)], env=env)
-        app_container = Path(
-            run_cmd(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], env=env, capture=True).stdout.strip()
-        )
-        print(f"App data container: {app_container}", flush=True)
 
         for phase in POSTURE_PHASES:
             phase_id = phase["id"]
@@ -616,9 +618,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 "screenshots": [],
             }
             try:
-                state = duoctl_set_posture(
-                    duoctl, udid, phase["hinge"], phase["orientation"], env, app_container=app_container
-                )
+                state = duoctl_set_posture(duoctl, udid, phase["hinge"], phase["orientation"], env)
                 phase_entry["duoctl_state"] = state
 
                 result_bundle = logs_dir / f"{phase_id}.xcresult"
@@ -658,7 +658,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     try:
                         meta = capture_screen(
                             duoctl, udid, phase["hinge"], phase["orientation"],
-                            launch_args, out_png, env, app_container, marker,
+                            launch_args, out_png, env, marker,
                         )
                         meta["label"] = f"{phase_id} · {screen_name}"
                         phase_entry["screenshots"].append(meta)
@@ -673,12 +673,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
         # Live single-process fold -> unfold -> refold check on the Editor screen.
         print("\n=== Phase: Live Fold -> Unfold -> Refold ===", flush=True)
         try:
-            duoctl_set_posture(duoctl, udid, "close", "portrait", env, app_container=app_container)
+            duoctl_set_posture(duoctl, udid, "close", "portrait", env)
             _, live_pid = launch_and_wait_ready(
                 udid,
                 ["--parity-editor", "--parity-skip-tour", "--parity-stage=editor"],
                 env,
-                app_container,
                 f"ready-live-editor-{int(time.time() * 1000)}.txt",
                 settle_seconds=1.5,
             )

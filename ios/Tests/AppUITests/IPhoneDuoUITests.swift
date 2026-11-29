@@ -37,11 +37,26 @@ final class IPhoneDuoUITests: XCTestCase {
         XCTAssertEqual(percent.label, expected, app.debugDescription)
     }
 
+    /// On rotated foldable displays (e.g. iPhone Duo inner screen in rot90),
+    /// XCUIApplication.frame can report the unrotated panel bounds (669x951)
+    /// while the live UIKit window is landscape (951x669). Prefer the app's
+    /// reported UIKit window dimensions when present.
+    @MainActor private func viewportSize(of app: XCUIApplication) -> (size: CGSize, description: String) {
+        let raw = (app.buttons["editorSettings"].value as? String) ?? ""
+        if let first = raw.split(separator: "|").first {
+            let parts = first.split(separator: "x")
+            if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]), w > 0, h > 0 {
+                return (CGSize(width: w, height: h), "window=\(raw), appFrame=\(Int(app.frame.width))x\(Int(app.frame.height))")
+            }
+        }
+        return (app.frame.size, "appFrame=\(Int(app.frame.width))x\(Int(app.frame.height))")
+    }
+
     @MainActor func testFoldedPortraitUsesPhoneInterface() throws {
         let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let frame = rallies.frame
-        try XCTSkipUnless(frame.width < 560 && frame.height > frame.width,
-                          "Folded portrait phone viewport required; got \(Int(frame.width))x\(Int(frame.height))")
+        let (viewport, desc) = viewportSize(of: rallies)
+        try XCTSkipUnless(viewport.width < 560 && viewport.height > viewport.width,
+                          "Folded portrait phone viewport required; got \(desc)")
         XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
         XCTAssertFalse(rallies.descendants(matching: .any)["deckVideoDivider"].exists)
         XCTAssertFalse(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
@@ -65,9 +80,9 @@ final class IPhoneDuoUITests: XCTestCase {
 
     @MainActor func testFoldedLandscapeUsesPhoneLandscapeInterface() throws {
         let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let frame = rallies.frame
-        try XCTSkipUnless(frame.width > frame.height && frame.height < 560,
-                          "Folded landscape phone viewport required; got \(Int(frame.width))x\(Int(frame.height))")
+        let (viewport, desc) = viewportSize(of: rallies)
+        try XCTSkipUnless(viewport.width > viewport.height && viewport.height < 560,
+                          "Folded landscape phone viewport required; got \(desc)")
         XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
         XCTAssertFalse(rallies.descendants(matching: .any)["deckVideoDivider"].exists)
         XCTAssertFalse(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists)
@@ -92,9 +107,9 @@ final class IPhoneDuoUITests: XCTestCase {
 
     @MainActor func testUnfoldedLandscapeUsesIPadInterface() throws {
         let rallies = launchFixture(stage: "rallies"); defer { rallies.terminate() }
-        let frame = rallies.frame
-        try XCTSkipUnless(frame.width >= 840 && frame.height >= 560,
-                          "Unfolded landscape / iPad viewport required; got \(Int(frame.width))x\(Int(frame.height))")
+        let (viewport, desc) = viewportSize(of: rallies)
+        try XCTSkipUnless(viewport.width >= 840 && viewport.height >= 560,
+                          "Unfolded landscape / iPad viewport required; got \(desc)")
         XCTAssertTrue(rallies.staticTexts["deckReviewCount"].waitForExistence(timeout: 15))
         XCTAssertTrue(rallies.descendants(matching: .any)["deckVideoDivider"].waitForExistence(timeout: 10), rallies.debugDescription)
         XCTAssertTrue(rallies.descendants(matching: .any)["deckEditingToolsDisclosure"].exists, rallies.debugDescription)
@@ -117,12 +132,20 @@ final class IPhoneDuoUITests: XCTestCase {
         editor.terminate()
 
         let export = launchFixture(stage: "export"); defer { export.terminate() }
+        let exportSummary = export.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
+        XCTAssertTrue(exportSummary.waitForExistence(timeout: 15), export.debugDescription)
+        XCTAssertEqual(exportSummary.value as? String, "Wide workspace")
         let video = export.buttons["exportVideo"]
         let project = export.buttons["exportProject"]
         XCTAssertTrue(video.waitForExistence(timeout: 15), export.debugDescription)
         XCTAssertTrue(project.exists, export.debugDescription)
         XCTAssertTrue(export.buttons["exportChapters"].exists, export.debugDescription)
-        XCTAssertLessThan(video.frame.midX, project.frame.midX, "Unfolded iPhone Duo export uses multi-column iPad layout")
+        if export.frame.width >= export.frame.height {
+            XCTAssertLessThan(video.frame.midX, project.frame.midX, "Unfolded iPhone Duo export uses multi-column iPad layout")
+        } else {
+            XCTAssertGreaterThan(abs(video.frame.midY - project.frame.midY), 150,
+                                 "Unfolded iPhone Duo export uses multi-column iPad layout (rot90 panel coordinates)")
+        }
         capture("unfolded-landscape-export", app: export)
         export.terminate()
 
@@ -132,9 +155,9 @@ final class IPhoneDuoUITests: XCTestCase {
 
     @MainActor func testUnfoldedPortraitUsesIPadPortraitInterface() throws {
         let editor = launchFixture(stage: "editor"); defer { editor.terminate() }
-        let frame = editor.frame
-        try XCTSkipUnless(frame.height > frame.width && frame.width >= 560 && frame.width < 840,
-                          "Unfolded portrait tablet viewport required; got \(Int(frame.width))x\(Int(frame.height))")
+        let (viewport, desc) = viewportSize(of: editor)
+        try XCTSkipUnless(viewport.height > viewport.width && viewport.width >= 560 && viewport.width < 840,
+                          "Unfolded portrait tablet viewport required; got \(desc)")
         let summary = editor.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 15), editor.debugDescription)
         XCTAssertEqual(summary.value as? String, "Compact workspace")

@@ -3,6 +3,9 @@ import UIKit
 
 private struct InterfaceScaleKey: EnvironmentKey { static let defaultValue = 1.0 }
 private struct InterfaceDefaultScaleKey: EnvironmentKey { static let defaultValue = 1.0 }
+#if DEBUG
+private struct DebugViewportMetricsKey: EnvironmentKey { static let defaultValue: String? = nil }
+#endif
 extension EnvironmentValues {
     var interfaceDefaultScale: Double {
         get { self[InterfaceDefaultScaleKey.self] }
@@ -11,6 +14,22 @@ extension EnvironmentValues {
     var interfaceScale: Double {
         get { self[InterfaceScaleKey.self] }
         set { self[InterfaceScaleKey.self] = newValue }
+    }
+    #if DEBUG
+    var debugViewportMetrics: String? {
+        get { self[DebugViewportMetricsKey.self] }
+        set { self[DebugViewportMetricsKey.self] = newValue }
+    }
+    #endif
+}
+
+private extension View {
+    @ViewBuilder func debugViewportMetricsEnvironment(_ value: String?) -> some View {
+        #if DEBUG
+        environment(\.debugViewportMetrics, value)
+        #else
+        self
+        #endif
     }
 }
 
@@ -26,6 +45,9 @@ private struct InterfaceScaleModifier: ViewModifier {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.phoneTestLayout) private var phoneTest
+    #if DEBUG
+    @Environment(\.debugViewportMetrics) private var inheritedViewportMetrics
+    #endif
     func body(content: Content) -> some View {
         GeometryReader { geometry in
             // Keyboard avoidance changes the content height, not the window's
@@ -52,10 +74,21 @@ private struct InterfaceScaleModifier: ViewModifier {
             let scale = InterfaceScale.resolved(preference, custom: custom, automatic: automatic)
             let width = isWindow ? geometry.size.width : min(geometry.size.width, phoneTest?.contentWidth ?? geometry.size.width)
             let height = isWindow ? geometry.size.height : min(geometry.size.height, phoneTest?.contentHeight ?? geometry.size.height)
+            let viewportSummary: String? = {
+                #if DEBUG
+                if !isWindow { return inheritedViewportMetrics }
+                let h = horizontalSizeClass == .regular ? "R" : "C"
+                let v = verticalSizeClass == .regular ? "R" : "C"
+                return "\(Int(logicalWidth.rounded()))x\(Int(logicalHeight.rounded()))|\(phoneInterface ? "phone" : "pad")|\(h)x\(v)|\(Int((scale * 100).rounded()))%"
+                #else
+                return nil
+                #endif
+            }()
             content
                 .environment(\.compactPhoneEditor, phoneInterface)
                 .environment(\.interfaceDefaultScale, automatic)
                 .environment(\.interfaceScale, scale)
+                .debugViewportMetricsEnvironment(viewportSummary)
                 .frame(width: width / scale, height: height / scale)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: width, height: height, alignment: .topLeading)

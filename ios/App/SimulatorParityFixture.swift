@@ -49,7 +49,9 @@ import Foundation
         #if DEBUG
         guard let name = readyMarkerName else { return }
         try? await Task.sleep(for: .milliseconds(500))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+        let url = caches.appendingPathComponent(name)
         try? Data((state + "\n").utf8).write(to: url, options: .atomic)
         #endif
     }
