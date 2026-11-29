@@ -224,7 +224,8 @@ struct EditorWorkspace: View {
         // a safe-area-sized root, which can retain a stale origin on rotation.
         .padding(.leading, -landscapeInsets.leading)
         .padding(.trailing, -landscapeInsets.trailing)
-        .background(EditorPalette.paper.ignoresSafeArea())
+        .background((stage == .rallies ? CourtsidePalette.ground : EditorPalette.paper).ignoresSafeArea())
+        .preference(key: WindowCanvasColorKey.self, value: stage == .rallies ? CourtsidePalette.ground : EditorPalette.paper)
         .safeAreaInset(edge: .top) {
             if let notice = PortableReviewPreferences.notice(draft) {
                 Text(notice).font(.caption).padding(8).frame(maxWidth: .infinity)
@@ -632,7 +633,7 @@ struct EditorWorkspace: View {
     @ViewBuilder private func transport<Resize: View>(desktop: Bool, phoneLandscape: Bool, @ViewBuilder resize: () -> Resize) -> some View {
         if desktop {
         HStack(spacing: 8) {
-            Text("\(time(playheadMs)) / \(time(project.durationMs))").font(isPhone ? .system(size: 10, design: .monospaced) : .system(.caption, design: .monospaced)).lineLimit(1).accessibilityIdentifier("playheadTime")
+            Text("\(time(playheadMs)) / \(time(project.durationMs))").font(isPhone ? .system(size: 10, design: .monospaced) : .system(.caption, design: .monospaced)).lineLimit(1).fixedSize().accessibilityIdentifier("playheadTime")
             if phoneLandscape { resize().frame(minWidth: 40, maxWidth: .infinity) }
             else {
                 SourceSeekSlider(value: Double(playheadMs), range: Double(bounds.startMs)...Double(max(bounds.startMs + 1, bounds.endMs))) { seek(Int64($0)) }
@@ -641,9 +642,9 @@ struct EditorWorkspace: View {
             Picker("Speed", selection: Binding(get: { draft.playbackRate }, set: { value in
                 edit { $0.playbackRate = value }; if playing { player.rate = Float(value) }
             })) { ForEach(EditorPlaybackPolicy.options(for: draft.playbackRate), id: \.self) { Text(PortableReviewPreferences.playbackRateLabel($0)).tag($0) } }
-                .pickerStyle(.menu).font(isPhone ? .system(size: 11) : .body).controlSize(isPhone ? .mini : .regular).accessibilityIdentifier("playbackRate")
+                .pickerStyle(.menu).font(isPhone ? .system(size: 11) : .body).controlSize(isPhone ? .mini : .regular).fixedSize().accessibilityIdentifier("playbackRate")
             Button(playing ? "Pause" : "Play", action: togglePlay)
-                .buttonStyle(EditorActionButtonStyle(background: EditorPalette.green, foreground: .white)).disabled(player.currentItem == nil).accessibilityIdentifier("playPause")
+                .buttonStyle(EditorActionButtonStyle(background: EditorPalette.green, foreground: .white)).fixedSize().disabled(player.currentItem == nil).accessibilityIdentifier("playPause")
         }
         } else {
             VStack(spacing: 6) {

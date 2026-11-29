@@ -3,22 +3,34 @@ import AVKit
 import AVFAudio
 import UniformTypeIdentifiers
 
+struct WindowCanvasColorKey: PreferenceKey {
+    static let defaultValue = Color(red: 0.973, green: 0.969, blue: 0.933)
+    static func reduce(value: inout Color, nextValue: () -> Color) { value = nextValue() }
+}
+
 @main
 struct VolleySpliceApp: App {
+    #if DEBUG
+    static let expectedPrimaryAppIconName = "AppIconDebug"
+    #else
+    static let expectedPrimaryAppIconName = "AppIcon"
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = WorkspaceModel()
+    @State private var windowCanvas = WindowCanvasColorKey.defaultValue
     init() {
         SimulatorParityFixture.prepareLaunchDefaultsIfRequested()
     }
     var body: some Scene {
         WindowGroup {
             ZStack {
-                Color(red: 0.973, green: 0.969, blue: 0.933).ignoresSafeArea()
+                windowCanvas.ignoresSafeArea()
                 PhoneTestViewport {
                     WorkspaceView(model: model)
                     .interfaceScaled(isWindow: true)
                 }
             }
+                .onPreferenceChange(WindowCanvasColorKey.self) { windowCanvas = $0 }
                 .preferredColorScheme(.light)
                 .onAppear { setIdle(scenePhase); model.queue.sceneChanged(scenePhase) }
                 .onChange(of: scenePhase) { _, phase in
