@@ -140,12 +140,8 @@ final class IPhoneDuoUITests: XCTestCase {
         XCTAssertTrue(video.waitForExistence(timeout: 15), export.debugDescription)
         XCTAssertTrue(project.exists, export.debugDescription)
         XCTAssertTrue(export.buttons["exportChapters"].exists, export.debugDescription)
-        if export.frame.width >= export.frame.height {
-            XCTAssertLessThan(video.frame.midX, project.frame.midX, "Unfolded iPhone Duo export uses multi-column iPad layout")
-        } else {
-            XCTAssertGreaterThan(abs(video.frame.midY - project.frame.midY), 150,
-                                 "Unfolded iPhone Duo export uses multi-column iPad layout (rot90 panel coordinates)")
-        }
+        XCTAssertLessThan(video.frame.midX, project.frame.midX,
+                          "Unfolded iPhone Duo export uses multi-column iPad layout (video=\(video.frame), project=\(project.frame))")
         capture("unfolded-landscape-export", app: export)
         export.terminate()
 
