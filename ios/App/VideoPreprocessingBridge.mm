@@ -4,6 +4,9 @@
 #include <cmath>
 #include <vector>
 
+// Disable FMA contraction so ARM64 matches x86_64/Android IEEE-754 area sums on exact .5 ties.
+#pragma STDC FP_CONTRACT OFF
+
 namespace {
 struct Color {
     std::array<int,256> luma, redV, greenU, greenV, blueU;

@@ -133,7 +133,7 @@ final class RenderingIntegrationTests: XCTestCase {
     @MainActor func testInstalledBundleHasAppIconAndTransparentBrandMark() throws {
         let icons = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any])
         let primary = try XCTUnwrap(icons["CFBundlePrimaryIcon"] as? [String: Any])
-        XCTAssertEqual(primary["CFBundleIconName"] as? String, "AppIcon")
+        XCTAssertEqual(primary["CFBundleIconName"] as? String, VolleySpliceApp.expectedPrimaryAppIconName)
         let brand = try XCTUnwrap(UIImage(named: "BrandMark")?.cgImage)
         XCTAssertTrue([CGImageAlphaInfo.premultipliedFirst, .premultipliedLast, .first, .last].contains(brand.alphaInfo), "Brand mark must retain its transparent background")
     }

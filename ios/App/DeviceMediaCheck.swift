@@ -40,10 +40,14 @@ enum DeviceMediaCheck {
                           result.visual.allSatisfy(\.isFinite) else {
                         throw AnalysisError.invalid("Expected four finite 73-channel feature rows at 4 Hz")
                     }
-                    guard zip(result.times, result.decodedTimes).allSatisfy({ pair in
-                        pair.1.isFinite && pair.1 + 0.001 >= pair.0
+                    let expectedTimes = try VideoFrameSelection.select(
+                        presentationTimes: (0..<10).map { Double($0) / 10 },
+                        targets: result.times,
+                        end: min(1, media.duration))
+                    guard zip(expectedTimes, result.decodedTimes).allSatisfy({ pair in
+                        pair.1.isFinite && abs(pair.1 - pair.0) <= 0.001
                     }) else {
-                        throw AnalysisError.invalid("Decoded frame precedes its Android sampling target")
+                        throw AnalysisError.invalid("Decoded timestamps \(result.decodedTimes) diverged from nearest-frame targets \(expectedTimes)")
                     }
                 }
                 passed += 1
@@ -52,7 +56,7 @@ enum DeviceMediaCheck {
                 lines.append("Cancelled")
                 return lines.joined(separator: "\n")
             } catch {
-                lines.append("FAIL \(name): \(error.localizedDescription)")
+                lines.append("FAIL \(name): \(String(describing: error))")
             }
         }
         let allRotations = observedRotations == Set([0, 90, 180, 270])
