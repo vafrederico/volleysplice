@@ -26,11 +26,11 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     environment: ios-release
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
@@ -43,6 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           python3 ios/scripts/ci-release.py validate
           python3 -m unittest discover -s ios/scripts/tests -p 'test_*.py'
           python3 ios/scripts/prepare-source.py --output "$RUNNER_TEMP/source.tar.gz"
