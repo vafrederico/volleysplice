@@ -1,11 +1,14 @@
 # iOS releases from Windows with GitHub Actions
 
-The **iOS release** workflow builds on GitHub's `macos-26` runner with Xcode
-26.3, runs the portable Swift tests, archives Release, and exports an App Store
-Connect signed IPA. No local Mac or lab VM is required. It uses the existing
-source manifest and checksum-pinned OpenCV 4.12.0 and ONNX Runtime 1.24.2
-dependencies. The release workflow stages Microsoft's prebuilt ONNX Runtime
-framework and matching Objective-C bindings as a local Swift package.
+The **iOS release** workflow builds on GitHub's `xcode-27` runner with Xcode
+27.2 (iOS 27 SDK, for native iPhone Duo support while keeping the `17.0`
+deployment target), runs the portable Swift tests, archives Release, and exports
+an App Store Connect signed IPA. Local Mac simulator testing can continue
+building with Xcode 26.3 (iOS 26 SDK). No local Mac or lab VM is required for
+releases. It uses the existing source manifest and checksum-pinned OpenCV 4.12.0
+and ONNX Runtime 1.24.2 dependencies. The release workflow stages Microsoft's
+prebuilt ONNX Runtime framework and matching Objective-C bindings as a local
+Swift package.
 
 To reproduce the ONNX Runtime setup on a Mac, run these commands in the staged
 iOS source directory before building:
@@ -188,9 +191,10 @@ together. The workflow rejects expired, wrong-team, wrong-app, and non-store
 profiles and checks the imported identity against the profile's certificate.
 Signing is manual; it does not create or modify signing assets in your Apple account.
 
-The Xcode path is deliberately pinned. If GitHub removes it or Apple's SDK
-submission requirements advance, update `DEVELOPER_DIR` in the workflow after
-checking the [runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md).
+The `xcode-27` runner and `DEVELOPER_DIR` (`/Applications/Xcode_27.2.app/Contents/Developer`)
+are deliberately pinned. If GitHub rotates the runner label or Apple's SDK
+submission requirements advance, update `runs-on` and `DEVELOPER_DIR` in the
+workflow accordingly.
 Local helper checks: `python -m unittest discover -s ios/scripts/tests -p 'test_*.py'`.
 See [privacy and Release resource checks](PRIVACY.md) for the manifest reasons,
 archive/IPA checks, and Xcode Organizer privacy-report review.
