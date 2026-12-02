@@ -1,70 +1,20 @@
-# iOS selected neural pipeline
+# iOS neural pipeline contract
 
-The iOS app adds the same product choices as web and Android: **Maximum coverage ·
-BETA** (new-analysis default), **Balanced · BETA**, and **Legacy model**. Both neural
-choices use the frozen distilled MobileNetV3-Large + TCN bundles selected previously;
-this port does not retrain, recalibrate or select on device test results.
+iOS offers the same three rally models as web and Android: **Maximum coverage · BETA** (default), **Balanced · BETA**, and **Legacy model**. Both neural bundles are the already-frozen distilled MobileNetV3-Large + TCN models (no on-device training or retuning).
 
-## Runtime and progress contract
+## Runtime, caching, and progress
 
-The selected bundle includes its matching encoder, temporal head, scalers and
-decoder. Switching variants runs only the requested encoder and head, reusing
-compatible base features and any cache for that exact bundle. Embeddings from one
-variant must not feed the other. The portable ONNX graphs and pipeline configs are
-size/hash pinned in [the iOS manifest](../models/distilled-large/ios-manifest.json).
+- Each bundle pairs its own encoder, temporal head, scalar normalizer, and decoder, pinned by size and SHA-256 in [`models/distilled-large/ios-manifest.json`](../models/distilled-large/ios-manifest.json). Switching models runs only the selected bundle, reusing compatible AV base features without ever sharing image embeddings across variants.
+- Inference runs FP32 ONNX Runtime on CPU (GPU, Core ML, and Neural Engine are off and unqualified). Mac Simulator checks validate logic and short clips only; full-video speed, thermals, and device parity require physical iPhone/iPad runs.
+- New runs use full-frame ROI (saved projects keep their original ROI). Progress tracks source prep, video scan, audio features, encoder embeddings, rally inference, and score specialists separately. Every neural rally becomes a serving-side candidate; legacy serve/dead heads support scoring and optional side-switch inference without altering the neural rally list.
 
-The initial path is FP32 ONNX Runtime on CPU. GPU/Core ML/Neural Engine providers
-are not the default and remain unqualified. A simulator on the Mac lab can check
-execution, numerical contracts and short video handling; its elapsed
-times do not predict real iPhone/iPad throughput. Full-video performance, thermal
-behavior and physical-device numerical parity remain hardware validation work.
+## Projects and schema v3 interchange
 
-New analyses use the full frame. Existing projects keep their recorded analysis
-region. The UI distinguishes source preparation, video scanning, audio features,
-selected encoder embeddings, rally inference and score specialists. Live stage
-detail remains visible while work is running. Serving-side inference considers
-every selected neural rally; score-support legacy heads do not compose or veto
-the neural rally list. The optional team-switch model uses those same rallies.
+- The chosen model locks in at queue time and survives interruptions; older jobs default to Legacy. **More > Change model or analyze again** creates a new project so prior edits stay intact.
+- `volleycut-model-feedback` v3 exports include: model ID/label/selection/analysis ID, immutable rallies, serving-side results, score edits, base AV features, auxiliary legacy trace provenance (clearly marked as score support), and `initialInference.neuralScores` (timestamps + row-major float32 `[rows, 4]` in `live`, `serve`, `end`, `keep` order). Embeddings and source video are never included.
+- Imports validate model ID, head order, shape, finite values, increasing timestamps, and window bounds. Older exports without `neuralScores` still keep their model ID and rally ranges; recipients must reconnect the source video.
+- Covered by `ProcessingJobTests`, `ProjectContractTests`, `AnalysisProgressTests`, `EditorProjectBindingTests`, and [the iOS neural validation report](../docs/research/ios-neural-port-validation.md). (Historical [interoperability](PROJECT-INTEROPERABILITY.md) and [Android/iPad](PARITY.md) audits remain frozen snapshots.)
 
-## Projects and model changes
+## Release packaging
 
-The selected model is captured when work is queued and survives interruption.
-Old jobs without that field decode as Legacy. New defaults never rewrite saved
-projects. More → Change model or analyze again returns to setup; the new analysis
-creates a separate project, preserving previous edits.
-
-Shared `volleycut-model-feedback` v3 exports retain:
-
-- The selected model ID, display label, selection key and source analysis ID.
-- Immutable rally ranges, serving-side results, score corrections and base features.
-- `initialInference.neuralScores`: timestamps and a row-major float32 matrix with
-  four columns in `live`, `serve`, `end`, `keep` order.
-- Explicit provenance for auxiliary rally/serve/dead traces. Native legacy heads
-  support scoring; they must not be mistaken for the selected neural detector.
-
-Embeddings and source media are excluded. Imported scores are validated for model
-identity, head order, shape, finite probabilities, increasing timestamps and the
-analyzed window. Edits and reexport preserve the retained traces. Missing neural
-scores in an older export do not erase its saved model identity or rally ranges.
-Receiving a project still requires reconnecting its original recording.
-
-The historical [project interoperability audit](PROJECT-INTEROPERABILITY.md) and
-[Android/iPad diagnostic](PARITY.md) remain frozen evidence. New options do not
-establish lossless exchanges for unrelated preferences or verify the old audit's
-remaining gaps. Current contract coverage is implemented in `ProcessingJobTests`,
-`ProjectContractTests`, `AnalysisProgressTests` and `EditorProjectBindingTests`.
-See the [validation report](../docs/research/ios-neural-port-validation.md) for
-executed numerical, project-interchange and short-video checks.
-
-## Packaging
-
-Only the two pinned model bundles and required license notices are allowed in
-Release. The archive/IPA resource audit checks each graph/config hash and size,
-the neural manifest, license payloads and app/SDK privacy declarations. It also
-checks app/framework minimum OS declarations against every Mach-O slice. The
-Xcode packaging phase repairs the known ORT static-framework stub metadata
-mismatch before final app signing; see [release instructions](RELEASING.md).
-Diagnostic
-fixtures and unrecognized model files are rejected. The teacher is DINOv2 ViT-S/14;
-teacher weights and its training-only projection are not packaged. License terms
-and attribution remain in [third-party notices](../THIRD_PARTY_NOTICES.md).
+Only the two pinned model bundles and required notices may ship in Release (no DINOv2 ViT-S/14 teacher weights, training projector, or test fixtures; see [third-party notices](../THIRD_PARTY_NOTICES.md)). The archive/IPA audit verifies every graph/config hash and size, manifests, licenses, privacy declarations, and `MinimumOSVersion` across all Mach-O slices after the Xcode packaging phase fixes the ONNX Runtime stub metadata ([release guide](RELEASING.md)).

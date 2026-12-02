@@ -1,63 +1,24 @@
-# Project interoperability audit
+# Project interoperability audit (2026-09-11)
 
-September 11, 2026. This is a compatibility audit, not a claim that all exchanges
-are lossless. No application implementation was changed during this audit.
+Frozen snapshot auditing cross-platform exchange via `volleycut-model-feedback` schema v3 (no app code changed during this audit). Note: iOS's `volleycut-ios-project` file in `Documents` is local-only, not an interchange format. Source media, Photos IDs, and Files bookmarks are never exported—the receiving device relinks its local video.
 
-All three platforms export `volleycut-model-feedback` schema v3 as their shared
-project exchange format. The iOS `volleycut-ios-project` file in Documents is a
-separate local format, not the interchange file. Source media is not embedded;
-the receiving device must select/re-link the original recording. Photos asset
-identifiers and Files bookmarks are device-local and deliberately not exported.
+## Confirmed exchange coverage
 
-## Confirmed coverage
-
-| Direction | Evidence | Limit |
+| Direction | Verified evidence | Known limit |
 | --- | --- | --- |
-| iPad → Android | Actual file-picker import of the full iPad export, source re-link, 59 suggested ranges / 52 included logical clips / 688.375s final union | Does not establish lossless reexport or every preference |
-| iPad → browser | Historical full-file parser acceptance; current PhotoKit projects also accepted by `importModelFeedbackProject`, with retained features/cuts/score markers | Importer execution, not a new browser file-picker/source-relink UI run; chapter extension is lost |
-| Android → browser | Historical actual Android feedback parser acceptance, `docs/android-rally-start-marker-validation.md` | Parser acceptance does not verify full editor/reexport preservation |
-| Android → iPad | Shared-v3 implementation and Swift contract tests | Complete real producer-to-consumer UI and reexport cycle not established by reviewed evidence |
-| browser → iPad | Shared-v3 implementation and Swift contract tests | Complete real producer-to-consumer UI and reexport cycle not established by reviewed evidence |
-| browser → Android | Shared-v3 implementation and Android importer tests | Complete real producer-to-consumer UI and reexport cycle not established by reviewed evidence |
+| iPad -> Android | Real file-picker import of full iPad export + relink: 59 ranges, 52 logical clips, 688.375 s final union | Didn't verify lossless re-export or all prefs |
+| iPad -> web | `importModelFeedbackProject` accepts full exports and PhotoKit projects (`DE210934`, `11F6841F`), keeping features/cuts/scores | Parser test, not browser file-picker/relink UI; drops `chapterOptions` |
+| Android -> web | Real Android export accepted (`docs/android-rally-start-marker-validation.md`) | Parser check only, not full editor/re-export |
+| Android -> iPad / web -> iPad / web -> Android | Shared v3 implementation and unit/importer tests | Full real-device UI + re-export cycle not yet run |
 
-Current focused run: 17/17 tests pass across browser model-feedback project import
-and project store suites. iPad feedback from projects DE210934 and 11F6841F imports
-through the actual browser project importer. A current 50x104-feature iPad payload
-with valid `corrections.ui.preferences.chapterOptions` passes Swift
-`VolleyProjectCheck`, preserving the options and immutable features/inference.
-Browser validation/import accepts the same file but discards `corrections.ui`.
-Reproduction inputs/results: `${VOLLEYCUT_IOS_LAB_ROOT}/artifacts/project-interop-audit/`.
+Test run at audit time: 17/17 web project import/store tests passed; a 50×104 iPad payload with `corrections.ui.preferences.chapterOptions` passed Swift `VolleyProjectCheck` (retaining options, features, and inference), while web accepted the file and dropped `corrections.ui`. Artifacts: `${VOLLEYCUT_IOS_LAB_ROOT}/artifacts/project-interop-audit/`.
 
-## Confirmed gaps
+## Confirmed round-trip gaps (as of audit date)
 
-1. **Android drops imported raw side-switch inference.**
-   `ModelFeedbackImporter.kt:133` checks only whether the payload exists to set
-   `sideSwitchEnabled`; its NativeProject construction does not restore the
-   side-switch output. `ModelFeedbackExporter.kt:268` then emits null. A subsequent
-   Android import can set the feature disabled and remove model-origin switch
-   markers during seeding (`ScoreTrackingModels.kt:132–137`). This chain was found
-   by source inspection, not a new device reproduction. Existing import/cache
-   instrumentation does not include this payload.
-2. **Chapter preferences are lost in browser and Android.** iOS reads/writes
-   `corrections.ui.preferences.chapterOptions`; the browser parser omits it and
-   Android rebuilds corrections without it. Browser loss was reproduced with a
-   valid Swift-accepted fixture. Android loss is source-confirmed.
-3. **Overlay toggles reset differently.** Shared feedback does not preserve the
-   score/point-timeline render flags. Android imports both as false
-   (`ModelFeedbackImporter.kt:453–454`); iOS imports into defaults of true
-   (`ProjectDocument.swift:101–102`). A readable file can therefore produce
-   different video-export settings.
-4. **Review completion and UI preferences reset.** Shared export/import omits
-   reviewed cut IDs, confidence-review threshold, playback rate and final-preview
-   preferences. Local native project persistence is separate from this exchange.
-5. **Legacy suppression behavior can change.** Android exports
-   `suppressionInitialBehavior` but does not restore it on import, defaulting to
-   disable-initially. iOS restores it. Importing highlight-only behavior can change
-   the retained union for untouched active suppression suggestions. Nested policy,
-   explicit decisions, scope overrides and touched cut IDs are imported.
+1. **Android drops imported raw side-switch inference:** `ModelFeedbackImporter.kt:133` only checked payload presence to set `sideSwitchEnabled`, omitting raw switch output from `NativeProject`, so `ModelFeedbackExporter.kt:268` emitted `null`—causing a second import to disable switching and drop model switch markers (`ScoreTrackingModels.kt:132–137`). *(Source-confirmed; see later side-switch import docs for subsequent fixes.)*
+2. **Chapter preferences dropped by web and Android:** iOS writes `corrections.ui.preferences.chapterOptions`; web dropped it and Android omitted it when rebuilding corrections.
+3. **Overlay toggles default differently:** Shared v3 lacked score/timeline render flags—Android imported both as `false` (`ModelFeedbackImporter.kt:453–454`), while iOS defaulted them to `true` (`ProjectDocument.swift:101–102`).
+4. **Review progress & UI settings reset:** Reviewed cut IDs, confidence threshold, playback rate, and final-preview preferences were omitted from v3 exchange.
+5. **Legacy `suppressionInitialBehavior` drift:** Android exported it but defaulted to `disable-initially` on import (whereas iOS restored `highlight-only`), potentially altering untouched suppression spans (nested policy, overrides, scopes, and touched IDs did import).
 
-Cross-platform acceptance must compare
-features, immutable predictions, cuts/padding/gaps, ignored intervals, suppression
-decisions, scoring/marker tombstones, review completion and export preferences
-after import **and reexport**, with original media re-linked. Merely accepting the
-JSON or passing each platform's self-roundtrip is insufficient.
+True cross-platform acceptance requires checking features, inference, cuts/padding/gaps, ignored spans, suppression, scores/tombstones, review state, and export prefs after **import + relink + re-export**—not just parser acceptance or single-platform round-trips.

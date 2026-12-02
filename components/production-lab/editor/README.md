@@ -1,29 +1,15 @@
 # Production editor snapshot for the lab
 
-This is a copy of the `RallyDesk` editor used by `prod/src/App.tsx`. The production
-application does not import these files. `snapshot.json` records the original
-files, source hashes, copied hashes, and deliberate adaptations.
+This folder holds a standalone copy of the `RallyDesk` editor from `prod/src/App.tsx` for use in the local research lab. The production web app never imports files from here. `snapshot.json` lists every copied file, its original and copied hashes, and the intentional lab adaptations.
 
-The lab supplies a `ReadyDesignReview` object rather than invoking the production
-project-loading hook. The copied `project-store.ts` and `useDesignReview.ts` contain
-types only. Drafts, histories, layout preferences, and tours use lab storage keys.
+## How the lab hooks in
 
-Wrap the editor in `.production-lab-root`. Give every immutable recording/model
-configuration a distinct project and analysis identity, and key the `RallyDesk`
-component by that identity so each configuration keeps its own edits. Keep the
-review object and `saveDraft` callback stable while that configuration is mounted.
+- Instead of calling the production project-loading hook, the lab passes in a `ReadyDesignReview` object directly. The copied `project-store.ts` and `useDesignReview.ts` files are stripped down to types only.
+- Drafts, undo histories, layout preferences, and tutorials use lab-specific storage keys so they stay separate from production browser data.
+- Wrap the editor in `.production-lab-root`. Give each recording/model configuration its own project and analysis ID, and pass that ID as the React `key` on `RallyDesk` so edits stay isolated per configuration. Keep the `review` object and `saveDraft` callback stable while mounted.
+- `RallyDesk` accepts a `labTools` render prop receiving a single `RallyDeskLabTools` object (`{ draft, applyDraft, seek, playSourceRange, selectedCutId, currentTime }`). Calling `applyDraft` goes through normal editor state and undo history. `labTools` renders above the video in the review workspace while leaving trim, split, keep/remove, serve, score, and preview controls intact.
+- Playback works directly from a NAS video URL without loading the full file as a browser `File`, though production MP4 export still needs an attached local source file.
 
-`RallyDesk` accepts a `labTools` render callback. It receives the current draft,
-`applyDraft`, `seek`, and selected cut ID. Applying a draft uses the editor's normal
-state and undo history. The extension is rendered above the video in the review
-workspace; the original trim, split, keep/remove, serve, score, and preview controls
-remain available.
+## Refreshing the snapshot
 
-The NAS video URL supports playback without loading the entire source as a browser
-`File`. The production MP4 export path still requires an attached local source.
-
-`node scripts/snapshot-production-lab-editor.mjs` refreshes the snapshot and the two
-logo assets. This overwrites copied files, so update its adaptations when changing
-the lab editor itself. Dependency discovery follows the adapted type-only contracts
-and removes stale files owned by the previous snapshot. It never changes production
-files.
+Run `node scripts/snapshot-production-lab-editor.mjs` to re-copy the editor and its two logo assets. Because this overwrites copied files, update the script's adaptations if you modify the lab editor itself. Dependency discovery follows the type-only stubs, removes stale files from older snapshots, and never edits files under `prod/`.

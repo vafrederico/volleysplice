@@ -1,46 +1,16 @@
 # Web project side-switch evidence
 
-Feedback v1–v3 may include `initialInference.sideSwitch`. Missing or null output
-means no raw result was saved. A valid object with zero candidates is a completed
-result, including a zero-row matrix. It is not a missing result.
+Feedback versions 1–3 may include `initialInference.sideSwitch`. Missing or `null` means no raw switch output was saved; a valid object with zero candidates (including a zero-row matrix) is a completed result, not missing data.
 
-The web parser retains the model ID, fingerprint, feature version, candidate
-contract, full Float64 feature matrix, and selected candidate IDs, source
-timestamps, probabilities, kinds and source-range IDs. The matrix describes all
-proposals; selected candidates can be fewer than matrix rows. Validation rejects
-unsupported feature/candidate contracts, wrong dimensions, nonfinite features,
-duplicate event IDs, invalid kinds, probabilities or source timestamps, and
-malformed numeric encodings with a field-specific import error. Imported model
-identity is retained independently of whether the current runtime can reuse it.
+## Parsing and `source.generateSideSwitchMarkers`
 
-`source.generateSideSwitchMarkers` is the original analysis preference. It maps
-to the local project's `sideSwitchEnabled` and to the export analysis's same
-property. It is a boolean independent of raw output presence. An explicit false
-survives import, persistence and re-export even if raw evidence is present. An
-absent field uses the historical web default, true; presence of output never
-overrides an explicit value. This uses the existing native feedback field name.
+- The web parser preserves model ID, fingerprint, feature version, candidate contract, the full Float64 feature matrix (all proposals), and selected switch events (IDs, timestamps, probabilities, kinds, source-range IDs). Selected events may be fewer than matrix rows.
+- Validation fails with a field-specific error on unsupported feature/candidate contracts, wrong dimensions, non-finite values, duplicate event IDs, invalid kinds/probabilities/timestamps, or bad numeric encodings. Imported model identity is kept even if the current runtime can't reuse it.
+- `source.generateSideSwitchMarkers` records the original analysis toggle (mapped to `sideSwitchEnabled` on the local project and re-exported under the same native feedback key). It is independent of raw output presence: an explicit `false` survives import, storage, and re-export even when raw evidence exists; an absent field defaults to `true` (historical web behavior).
 
-Review restoration keeps corrected automatic timestamps, manual markers and
-removed-model-marker tombstones. Reset project changes rebuilds markers from raw
-inference, restores original automatic timestamps and provenance, clears manual
-edits and tombstones, and recalculates scoring. A disabled preference prevents
-automatic switch generation on restoration/reset but leaves saved corrections
-intact until reset. Legacy bundles without raw output cannot reconstruct missing
-automatic events; their existing corrections remain editable.
+## Restoration, reset, and tests
 
-`tests/fixtures/web-side-switch-project.ts` is synthetic and includes three
-proposal rows, two selected switches of different kinds, a moved automatic
-marker, a removed automatic marker and a manual marker. The production parser
-tests and `prod`'s `npm run test:side-switch-import` cover import, project download,
-reimport, reset, undo/redo, scoring and IndexedDB reopen. No source media or model
-execution is required by these regressions.
-
-Integration with specialist-recovery work must retain the preference when
-calling `withModelScoreMarkers`/`createModelReviewDraft`; raw result presence is
-not the enable flag. In particular, its added `scoreRecovery` refresh path in
-`useDesignReview` also needs to pass the project's `sideSwitchEnabled`, as the
-initial model-draft construction does here. Portable-review-preference changes may overlap the exporter,
-parser and importer, but this field belongs under `source`, independently of
-`corrections.ui`. Only the three corresponding lab helper/type/exporter copies
-and their LF-normalized hash entries are updated; older frozen lab differences
-remain intentional.
+- Draft restore preserves edited automatic timestamps, manual markers, and deleted-model-marker tombstones.
+- **Reset project changes** rebuilds markers from raw inference (restoring original automatic timestamps/provenance, clearing manual edits and tombstones, recalculating score). When `sideSwitchEnabled` is `false`, saved corrections survive until reset, and restoration/reset create no automatic switch markers. Legacy bundles without raw output stay editable, though reset can't recreate missing automatic switches.
+- Synthetic fixture [`tests/fixtures/web-side-switch-project.ts`](../tests/fixtures/web-side-switch-project.ts) (3 proposal rows, 2 selected switches of different kinds, a moved auto marker, a removed auto marker, and a manual marker) plus `npm run test:side-switch-import` in `prod/` cover import, download, reimport, reset, undo/redo, scoring, and IndexedDB reopen without source video or inference.
+- **Integration notes:** Pass the project's `sideSwitchEnabled` (never infer it from raw output presence) into `withModelScoreMarkers`, `createModelReviewDraft`, and `useDesignReview`'s `scoreRecovery` refresh path. Keep `generateSideSwitchMarkers` under `source` (separate from `corrections.ui`). Only the three corresponding lab helper/type/exporter copies and their LF-normalized hashes update here.

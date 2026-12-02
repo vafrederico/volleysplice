@@ -1,17 +1,17 @@
 # Local analysis output
 
-The feasibility pipeline writes one immutable analysis directory per run under `$VOLLEYCUT_DATA_ROOT/analyses/<analysis-id>/`. When the variable is unset it falls back to `data/analyses/`. Generated directories are external or ignored artifacts and are never tracked by Git.
+The Python pipeline writes one immutable directory per run under `$VOLLEYCUT_DATA_ROOT/analyses/<analysis-id>/` (falling back to `data/analyses/` when `VOLLEYCUT_DATA_ROOT` is unset). These directories stay outside Git.
 
 ```text
 $VOLLEYCUT_DATA_ROOT/analyses/<analysis-id>/
   analysis.json
   court-preview.jpg
-  proxy.mp4                 # optional; normalization may be managed separately
+  proxy.mp4                 # optional; normalization may live separately
 ```
 
-`analysis.json` is the boundary between video processing and the review application. Times are floating-point seconds relative to the normalized proxy.
+`analysis.json` is the handoff format between video analysis and the review UI. All timestamps are floating-point seconds on the normalized proxy.
 
-## Version 1 shape
+## Schema v1
 
 ```json
 {
@@ -61,19 +61,15 @@ $VOLLEYCUT_DATA_ROOT/analyses/<analysis-id>/
 }
 ```
 
-Trained-model inference uses the same top-level rally and signal contract with
-`analysis.method: "court-motion-temporal-logistic-v0"`, `analysis.modelSha256`, and
-`signals[].liveProbability`. The review catalog accepts either analyzer family and groups
-immutable runs by recording and version.
+Trained-model runs use the same layout with `analysis.method: "court-motion-temporal-logistic-v0"`, `analysis.modelSha256`, and `signals[].liveProbability`. The review catalog loads both analyzer families and groups runs by recording and version.
 
-The detector owns only the objective core interval from estimated serve contact through estimated end of live play. User-selected pre-roll and post-roll remain edit-list settings and never modify these timestamps.
+The detector emits only core rally intervals (serve contact to end of live play). Pre-roll and post-roll padding belong to the edit list and never alter these timestamps.
 
 ## Compatibility rules
 
-- Consumers must reject unknown `schemaVersion` values.
-- New optional keys may be added without changing the version.
-- Rally intervals must be ordered, non-negative, non-overlapping, and bounded by `source.duration`.
-- Confidence describes the heuristic's certainty, not a calibrated probability.
-- The local API exposes only known generated asset names and never exposes source recordings.
-- `assets.proxyUrl` is optional for local inference. `courtPreviewPath` is relative to the immutable analysis directory; a serving API may replace it with a URL.
-- Additional analysis provenance, decoder, feature configuration, warnings, evidence, and signal keys are optional and backward-compatible.
+- Reject unknown `schemaVersion` values.
+- New optional keys (provenance, decoder, feature config, warnings, evidence, signals) are additive and backward-compatible.
+- Rally intervals must be sorted, non-negative, non-overlapping, and within `[0, source.duration]`.
+- `confidence` is an uncalibrated score, not a true probability.
+- The local API only serves known generated assets and never exposes raw source videos.
+- `assets.proxyUrl` is optional; `courtPreviewPath` is relative to the analysis directory (an API layer may rewrite it to a URL).

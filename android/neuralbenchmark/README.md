@@ -1,56 +1,19 @@
 # Native neural benchmark
 
-Research-only app (`com.volleycut.neuralbenchmark`), separate from the installed
-VolleySplice app. No network permission, embedded browser, or training.
+Standalone research app (`com.volleycut.neuralbenchmark`) with no internet permission, WebView, or training code.
 
-Build with the repository Gradle wrapper, the documented Android SDK/JDK, and
-`:neuralbenchmark:assembleDebug`. Set `GRADLE_USER_HOME`, `TEMP`, `TMP`,
-`-Djava.io.tmpdir`, `--project-cache-dir`, and `VOLLEYCUT_BENCH_BUILD_DIR` to NAS
-locations. The last variable redirects this module and root build reports.
-If Windows refuses to execute the downloaded AAPT2 from a network share, use
-`-Pandroid.aapt2FromMavenOverride=<installed SDK>/build-tools/37.0.0/aapt2.exe`.
-This reads the existing local executable while keeping generated output on NAS.
+## Build
 
-`scripts/prepare-pixel-neural-benchmark.py` prepares frozen graph conversions and
-reference tensors. It binds the existing highest-recall DINO-TCN (seed 3407,
-epoch 30) and Mobile-TCN (seed 3407, epoch 15). No fitting or model selection is
-performed. FP32 graph outputs are checked against the original PyTorch head.
-The initial temporal probes use synthetic standardized inputs, **not** video
-predictions. Encoder probes use a real video frame. Mobile INT8 uses static QDQ
-calibration on 32 unlabelled pilot frames; DINO uses the existing mixed dynamic
-INT8 encoder. TCN INT8 conversions quantize MatMul/Gemm, leaving convolutions
-floating point. These are not interchangeable definitions of “all INT8.”
+Run `:neuralbenchmark:assembleDebug` with the Gradle wrapper, setting `GRADLE_USER_HOME`, `TEMP`, `TMP`, `-Djava.io.tmpdir`, `--project-cache-dir`, and `VOLLEYCUT_BENCH_BUILD_DIR` to NAS. On Windows, if a network share blocks executing downloaded AAPT2, pass `-Pandroid.aapt2FromMavenOverride=<SDK>/build-tools/37.0.0/aapt2.exe`.
 
-Transfer model/input files into `files/benchmark` with ADB `run-as`; verify their
-hashes. `scripts/benchmark-pixel-neural.py` transfers a plan, launches the app,
-waits for its matching run ID, and collects outputs and execution profiles.
-The app records failures per case, so unsupported backends cannot silently
-become successful timing rows. NNAPI can still leave ONNX nodes on CPU; inspect
-the separate profiles. `webgpu` selects ONNX Runtime's **native** graphics
-provider. It does not start Chrome or a WebView.
+## Scripts and probe types
 
-Tensor cases specify `id`, `model`, `provider`, `inputs` (name/file/shape/dtype),
-`warmup`, and `runs`. Initialization and input loading are timed separately.
-Outputs are materialized before stopping the clock. `profile: true` is for a
-separate placement audit, never for performance ranking.
+- **Prepare graphs (`scripts/prepare-pixel-neural-benchmark.py`):** Converts frozen highest-recall DINO-TCN (seed `3407`, epoch `30`) and Mobile-TCN (seed `3407`, epoch `15`) checkpoints without retraining and checks FP32 ONNX against PyTorch.
+  - Temporal probes use synthetic standardized tensors; encoder probes use a real video frame.
+  - Quantization details differ across models (not interchangeable "all INT8"): Mobile INT8 uses static QDQ on 32 unlabeled pilot frames, DINO uses mixed dynamic INT8, and TCN INT8 quantizes only `MatMul`/`Gemm` (leaving convolutions FP32).
+- **Run benchmarks (`scripts/benchmark-pixel-neural.py`):** Push verified models/inputs into `files/benchmark` via `adb run-as`, send a plan, wait for the matching run ID, and pull results + profiles. Failures are logged per case; inspect profiles for NNAPI (which can silently fall back nodes to CPU). `webgpu` uses ONNX Runtime's **native** graphics provider (no Chrome/WebView).
+  - **Tensor cases:** `id`, `model`, `provider`, `inputs` (name/file/shape/dtype), `warmup`, `runs`. Init and input loading are timed separately; outputs materialize before stopping the clock. Use `profile: true` only for placement audits, never timing rankings.
+  - **Video cases:** `video`, `imageSize`, `sampleFps`, `seconds`, `roi: [x,y,width,height]`, optional `poolWeights`. Sequential MediaCodec decode + ROI letterbox + encoder tokens (DINO: 336 px at 4 Hz; Mobile: 224 px at 2 Hz). Measures **encoder-stage video work only** (does not share the production AV pass, compute Mobile quality scalars, or run the TCN).
+- **Production baseline (`scripts/benchmark-pixel-production.py`):** Runs the installed debug app on the same clip with cold features (1 warmup + `>= 3` measured runs), recording app version, model hashes, battery, and thermal state, and separating rally time from score specialists.
 
-Video cases instead specify `video`, `imageSize`, `sampleFps`, `seconds`,
-`roi: [x,y,width,height]`, and optional `poolWeights`. They decode sequentially
-with MediaCodec, prepare normalized ROI letterboxes, generate embeddings and
-save all tokens/timestamps. DINO uses 336px at 4 Hz; Mobile uses 224px at 2 Hz.
-This prototype does not share the production decoder or AV generation pass,
-does not compute Mobile's quality scalars, and does not yet feed the live tokens
-through the temporal head. Its total is **encoder-stage video processing**,
-not the complete rally detector. Pixel conversion/frame-selection parity still
-requires validation. Report its extra decode cost explicitly.
-
-`scripts/benchmark-pixel-production.py` runs the installed production debug app
-on the same MediaStore clip with fresh feature generation. Retain its installed
-version/model hashes, raw run results, battery and thermal state. Use the first
-run as warm-up and at least three measured runs. Separate rally processing from
-score/serving-side specialists when comparing rally-only research models.
-
-Report graph precision, actual provider placement, numerical drift, cold and
-warm speed, video-stage costs and unsupported combinations independently.
-Neither a successful graph conversion nor a tensor benchmark establishes
-retained-play recall, browser compatibility, or complete product readiness.
+Always report precision, actual provider placement, numerical drift, cold/warm latency, video-stage cost, and unsupported backends separately—passing a graph conversion or tensor benchmark does not prove rally recall, browser parity, or release readiness.
