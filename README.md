@@ -6,31 +6,24 @@
 [Get the Android app on Google Play](https://play.google.com/store/apps/details?id=com.volleycut.nativeanalysis) ·
 [Download for iPhone and iPad on the App Store](https://apps.apple.com/us/app/volleysplice/id6812621538)
 
-VolleySplice is a local-first volleyball video editor that finds likely rallies,
-lets a human correct the proposed cuts, and exports the retained footage. Video
-analysis and editing run on the user's device; production inference does not upload
-source media.
+VolleySplice is a local-first volleyball video editor. It finds likely rallies in a match recording, lets you review and adjust the cuts, and exports the highlight video. All analysis and editing run on your device—the production apps never upload your video.
 
 Formerly VolleyCut. See [brand assets and compatibility notes](docs/brand.md).
 
-## Applications
+## Apps
 
-| Surface | Purpose | Availability |
+| App | What it does | Where it runs |
 | --- | --- | --- |
-| [`prod/`](prod/) | Static browser app for local analysis, review, and MP4 export | Published at [volleysplice.com](https://www.volleysplice.com/) |
-| [`android/`](android/) | Native on-device analysis, editor, and MP4 exporter | Published on [Google Play](https://play.google.com/store/apps/details?id=com.volleycut.nativeanalysis) |
-| [`ios/`](ios/) | Native Swift/SwiftUI port for iPhone and iPad | Published on [the App Store](https://apps.apple.com/us/app/volleysplice/id6812621538) |
-| Root Next.js workspace | V2 labeling and model-feedback import | Local development tool |
+| [`prod/`](prod/) | Static web app for local analysis, review, and MP4 export | [volleysplice.com](https://www.volleysplice.com/) |
+| [`android/`](android/) | Native Android app for on-device analysis, editing, and MP4 export | [Google Play](https://play.google.com/store/apps/details?id=com.volleycut.nativeanalysis) |
+| [`ios/`](ios/) | Native Swift/SwiftUI app for iPhone and iPad | [App Store](https://apps.apple.com/us/app/volleysplice/id6812621538) |
+| Root Next.js app | V2 labeling and model-feedback import | Local dev tool |
 
-Model suggestions and confidence scores are review aids, not semantic truth or
-calibrated probabilities. Inspect proposed boundaries before exporting.
+Model suggestions and confidence scores are editing aids, not ground truth or calibrated probabilities. Always check the proposed cuts before exporting.
 
 ### Web
 
-The production web app is a standalone Vite application with no API routes, media
-catalog, server database, or upload path. A user selects a local video, runs the
-production ensemble, reviews the inferred ranges, and exports MP4 or JSON output.
-Projects and edit drafts persist in browser storage, while source video remains local.
+The web app is a standalone Vite static site with no backend API, media catalog, database, or upload endpoint. Pick a local video, run the rally model, review the suggested clips, and export an MP4 or JSON edit list. Projects and edit drafts live in browser storage, while the source video stays on disk.
 
 ```bash
 cd prod
@@ -39,37 +32,25 @@ npm run build
 npm run preview
 ```
 
-See [`prod/README.md`](prod/README.md) for browser support, local development,
-project persistence, export behavior, runtime assets, and deployment.
+See [`prod/README.md`](prod/README.md) for browser support, local development, storage, export behavior, runtime assets, and deployment.
 
 ### Android
 
-The native Android app performs on-device feature extraction, inference, editing,
-draft persistence, source relinking, model-feedback export, score tracking, and
-exact-boundary MP4 export without requesting network access. It packages `arm64-v8a`.
+The native Android app runs feature extraction, inference, editing, draft saving, source relinking, model-feedback export, score tracking, and exact-boundary MP4 export on-device without requesting internet access. It targets `arm64-v8a`.
 
-See [`android/README.md`](android/README.md) for SDK requirements, debug builds,
-testing, editor behavior, performance, and release procedures.
+See [`android/README.md`](android/README.md) for SDK requirements, debug builds, testing, editor behavior, performance, and release steps.
 
 ### iOS and iPadOS
 
-The [`ios/`](ios/) directory contains the native Swift/SwiftUI implementation and
-portable `VolleyCore` code. It supports the local analysis, project, editing, scoring,
-and export architecture used by the other clients.
+[`ios/`](ios/) contains the native Swift/SwiftUI app and shared `VolleyCore` library, implementing the same local analysis, project, editing, scoring, and export architecture as the other clients.
 
-The iOS and iPadOS app is published on [the Apple App Store](https://apps.apple.com/us/app/volleysplice/id6812621538).
-Use the native app on iPhone and iPad; the web editor is unavailable on iOS. See [`ios/README.md`](ios/README.md) for supported platforms,
-source layout, build preparation, tests, and current limitations.
+The app is on [the Apple App Store](https://apps.apple.com/us/app/volleysplice/id6812621538). Use the native app on iPhone and iPad—the web editor does not run on iOS. See [`ios/README.md`](ios/README.md) for supported platforms, layout, build setup, tests, and limitations.
 
 ## Labeling workspace
 
-The root Next.js app is a focused local labeling tool. `/` redirects to `/labelv2`,
-the maintained V2 labeling UI. `/model-feedback` imports model-feedback JSON exported
-by the web or Android app, optionally links its source video, and makes the imported
-project available to the labeling workflow.
+The root Next.js app is a local tool for dataset labeling. `/` redirects to `/labelv2` (the maintained V2 labeling UI). `/model-feedback` imports model-feedback JSON exported from the web or Android app, lets you link its source video, and opens it for labeling.
 
-Requirements are Node.js 24, Python 3 with `venv`, and FFmpeg/FFprobe with H.264
-support.
+Requirements: Node.js 24, Python 3 with `venv`, and FFmpeg/FFprobe with H.264 support.
 
 ```bash
 npm install
@@ -78,37 +59,22 @@ cp .env.example .env.local
 npm run dev -- --hostname 0.0.0.0
 ```
 
-Set `VOLLEYCUT_DATA_ROOT` in the ignored `.env.local`. Configure
-`VOLLEYCUT_LABELING_WORKSPACE`, `VOLLEYCUT_INTAKE_WORKSPACE`, or
-`VOLLEYCUT_MODEL_FEEDBACK_ROOT` when those stores are outside the default data root.
-Large source media, labels, caches, and generated training artifacts remain outside
-Git.
+Set `VOLLEYCUT_DATA_ROOT` in your ignored `.env.local`. Also set `VOLLEYCUT_LABELING_WORKSPACE`, `VOLLEYCUT_INTAKE_WORKSPACE`, or `VOLLEYCUT_MODEL_FEEDBACK_ROOT` if those directories live outside `VOLLEYCUT_DATA_ROOT`. Large videos, labels, caches, and training outputs stay outside Git.
 
-The labeling boundary policy, ignored intervals, hard negatives, court geometry,
-anonymous player tracks, sparse cues, and save workflow are documented in
-[`docs/labeling-guide.md`](docs/labeling-guide.md).
+See [`docs/labeling-guide.md`](docs/labeling-guide.md) for the rally boundary rules, ignored intervals, hard negatives, court geometry, anonymous player tracks, sparse cues, and save workflow.
 
-## Production model contract
+## Production models
 
-The deployed system samples the selected game window at 4 Hz, generates 104 base
-audiovisual features, gathers five temporal contexts into 520 inputs, and runs two
-independent rally/serve/dead-state bundles. Overlapping intervals are unioned, while
-one-model-only regions remain visible for review. Separate serving-side and team-side
-models seed editable score markers where enabled.
+The legacy ensemble samples the selected game window at 4 Hz, computes 104 base audiovisual features, stacks five temporal offsets into 520 inputs, and runs two independent rally/serve/dead-state model bundles. Overlapping rally intervals are unioned, and one-model-only clips stay visible for review. Separate serving-side and team-side-switch models seed editable score markers when enabled. (New projects default to the Distilled Large neural rally models; see the docs below.)
 
-Maintained contracts:
+Model documentation:
 
-- [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md) — inference heads, decoders,
-  ensemble behavior, and suppression policy;
-- [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md) — feature formulas, profiles, and
-  rebuild/parity requirements;
-- [`MODELS.md`](MODELS.md) — trained artifacts, lineage, comparisons, and disposition;
-- [`docs/model-ranking-metric.md`](docs/model-ranking-metric.md) — canonical
-  `F1_padP_coreR` selection and reporting contract.
+- [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md) — inference heads, decoders, ensemble rules, and suppression policy
+- [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md) — feature formulas, profiles, and rebuild/parity rules
+- [`MODELS.md`](MODELS.md) — trained artifacts, lineage, comparisons, and status
+- [`docs/model-ranking-metric.md`](docs/model-ranking-metric.md) — the `F1_padP_coreR` ranking and reporting metric
 
-The Python feature, training, inference, and evaluation commands are documented in
-[`analysis/README.md`](analysis/README.md). Retained experiment decisions live under
-[`docs/research/`](docs/research/).
+Python commands for feature extraction, training, inference, and evaluation are in [`analysis/README.md`](analysis/README.md). Experiment logs live under [`docs/research/`](docs/research/).
 
 ## Verification
 
@@ -118,7 +84,7 @@ npm run lint
 npm run build
 ```
 
-Verify the production browser independently:
+Verify the production web app on its own:
 
 ```bash
 cd prod
@@ -126,25 +92,21 @@ npm ci
 npm run build
 ```
 
-Android and iOS build prerequisites and tests are maintained in their respective
-README files. Release signing remains separate from normal automated builds.
+Android and iOS build steps and tests are in their respective README files. Release signing is handled separately from automated builds.
 
 ## Repository layout
 
-- `prod/` — published static browser client and runtime assets;
-- `android/` — published native Android client;
-- `ios/` — published native iOS/iPadOS client;
-- `app/`, `components/`, `lib/` — V2 labeling and model-feedback import;
-- `analysis/`, `scripts/` — feature extraction, training, evaluation, and reporting;
-- `tests/` — web, model, and cross-runtime tests;
-- `docs/` — maintained contracts, guides, and research records;
-- `public/on-device/` and `android/app/src/main/assets/` — runtime model assets;
-- `data/` — small checked-in reports and fixtures;
-- external `$VOLLEYCUT_*` roots — private media, labels, caches, and feedback bundles.
+- `prod/` — published static web app and runtime assets
+- `android/` — published native Android app
+- `ios/` — published native iOS/iPadOS app
+- `app/`, `components/`, `lib/` — V2 labeling UI and model-feedback import
+- `analysis/`, `scripts/` — feature extraction, training, evaluation, and reporting
+- `tests/` — web, model, and cross-runtime tests
+- `docs/` — specs, guides, and research records
+- `public/on-device/` and `android/app/src/main/assets/` — runtime model assets
+- `data/` — small checked-in reports and fixtures
+- external `$VOLLEYCUT_*` roots — private media, labels, caches, and feedback bundles
 
 ## License
 
-VolleySplice project code and project-owned assets are available under the
-[MIT License](LICENSE). Third-party components and brand assets retain their original
-terms; see [third-party notices](THIRD_PARTY_NOTICES.md) and
-[asset provenance](ASSET_PROVENANCE.md).
+VolleySplice code and project-owned assets are licensed under the [MIT License](LICENSE). Third-party components and brand assets keep their original terms; see [third-party notices](THIRD_PARTY_NOTICES.md) and [asset provenance](ASSET_PROVENANCE.md).

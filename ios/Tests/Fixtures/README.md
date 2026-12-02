@@ -1,25 +1,9 @@
-# Synthetic simulator media
+# Synthetic simulator media and serving goldens
 
-These are UI/encoder regression inputs, not model predictions or canonical inference parity evidence.
+Checked-in synthetic test fixtures for UI, export, and ONNX golden checks—no personal videos or user projects. Keeping these ~28 KB base64 files in Git avoids requiring FFmpeg before every build:
 
-Both base64 files are intentional checked-in test inputs (about 28 KB each),
-derived from Android's synthetic instrumentation clip. They contain no personal
-recordings or saved user projects. Keeping them fixed avoids requiring FFmpeg
-or regenerating media before every build.
+- **`ios-editor-fixture.mp4.b64`:** 20 stream-copied repeats of Android's 1-second `overlay-fixture.mp4.b64` (320×240, 20 s).
+- **`ios-export-fixture.mp4.b64`:** Same stream with explicit limited-range Rec.709 H.264 VUI/container tags added via FFmpeg `h264_metadata` (no re-encode; Android's untagged fixture intentionally trips the production tagged-SDR guard).
+- **`neural-serving-golden.json`:** Synthetic 3-row raw-logit reference for both serving heads generated with ONNX Runtime `1.24.2` CPU (recipe stored inside the JSON). Checked at `1e-5` tolerance by the Debug physical check before running external diagnostics; excluded from Release.
 
-- ios-editor-fixture.mp4.b64: twenty stream-copied repeats of Android androidTest/assets/overlay-fixture.mp4.b64 (one second), 320x240, 20 seconds.
-- ios-export-fixture.mp4.b64: same media with explicit limited-range Rec.709 H.264 VUI/container tags added using ffmpeg h264_metadata. The original Android fixture is untagged and deliberately fails the production tagged-SDR compositor guard. No frame payload was re-encoded; color interpretation is explicitly a test convention.
-
-Source preparation decodes these small checked-in base64 assets into the app bundle. SimulatorParityFixture is enabled only in DEBUG Simulator with --parity-editor. DeviceExportCheck exports source intervals [1,6), [6.5,11), [14,18), retaining a joined gap and a separate ignored gap, with score changes/point timeline and native chapters.
-
-The decoded copies belong to the generated `ios/Fixtures/` staging directory,
-which is ignored. Build archives, result bundles, screenshots, reference-project
-exports and real match recordings also stay outside Git. Do not remove these
-source fixtures without updating `scripts/prepare-source.py`, the UI fixture
-loader and the rendering integration tests that consume them.
-
-`neural-serving-golden.json` contains synthetic three-row raw-logit reference
-outputs for both published serving heads, generated independently with ONNX
-Runtime 1.24.2 CPU. Its input recipe is recorded in the JSON. The Debug physical
-check verifies both graphs against these outputs at 1e-5 tolerance before running
-external feedback/source diagnostics. The golden is excluded from Release.
+`scripts/prepare-source.py` decodes these into the ignored `ios/Fixtures/` staging folder. `SimulatorParityFixture` activates only in `DEBUG` Simulator with `--parity-editor`; `DeviceExportCheck` exports `[1, 6)`, `[6.5, 11)`, and `[14, 18)` (covering a joined gap, ignored gap, score changes, point timeline, and chapters). Don't delete these files without updating `prepare-source.py`, the UI fixture loader, and the rendering integration tests.

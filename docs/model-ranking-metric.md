@@ -1,112 +1,63 @@
 # Model iteration ranking metric
 
-VolleySplice ranks rally-model iterations by **Padded P/Core R F1**, written
-`F1_padP_coreR`. This is the hybrid F1 shown in the review timeline. It rewards an
-export that covers the core rally action while measuring the footage cost against
-the equally padded human export.
+VolleySplice ranks rally-model iterations by **Padded P/Core R F1** (`F1_padP_coreR`), the same hybrid F1 shown in the review timeline. It rewards covering every second of core human rally play while measuring export bloat against an equally padded human cut.
 
-This metric is distinct from chronological event F1 at an IoU threshold and from
-an F1 whose precision and recall both use the same reference ranges. Reports must
-use the full name or the `F1_padP_coreR` key; an unlabeled `F1` is ambiguous.
+Always write **Padded P/Core R F1** or `F1_padP_coreR` in reports—an unlabeled `F1` is easily confused with IoU event F1 or unpadded frame F1.
 
 ## Definition
 
-For each recording, let:
+For one recording:
 
-- `M` be the model's core predicted rally intervals.
-- `H` be the core human-label intervals.
-- `M+` be `M` after applying the configured before/after activity padding,
-  clipping to the video bounds, merging overlapping or touching ranges, and joining
-  consecutive ranges whose positive gap is strictly less than the configured short-gap
-  threshold `G`.
-- `H+` be `H` after applying the **same** padding, clipping, and merging rules.
-- `|X|` be the union duration of interval set `X`, in seconds.
+- `M` = model's core predicted rally intervals.
+- `H` = human core rally intervals.
+- `M+` = `M` after adding the configured before/after activity padding, clipping to video bounds, merging overlapping or touching intervals, and joining consecutive intervals separated by a positive gap **strictly less than** `G`.
+- `H+` = `H` after applying the **exact same** padding, clipping, merging, and gap-joining steps.
+- `|X|` = total union duration of interval set `X`, in seconds.
 
-Before measuring any duration or intersection, subtract the label document's
-`ignoredIntervals` from `M+`, `H`, and `H+`. Ignored time is outside evaluation:
-model output there is neither a true positive nor a false positive, and ignored
-seconds do not contribute to export-duration comparisons. Do not reinterpret
-ignored time as dead-time negatives.
+**Ignored intervals & short-gap joining:**
 
-`G` defaults to **3 seconds**. The gap itself becomes retained export time when joined.
-A gap of exactly `G` is not joined. Apply `G` identically to `M+` and `H+`, record it in
-every evaluation artifact, and hold it fixed across a model comparison. Subtract ignored
-time only after padding and short-gap joining; never rejoin the fragments produced by an
-ignored interval.
-
-The score uses padded-label precision and core-label recall:
+- Default `G` = **3 seconds**. A joined gap counts as export time; a gap of **exactly `G`** stays a cut. Apply the same `G` to `M+` and `H+` and record it in every evaluation artifact.
+- Subtract `ignoredIntervals` from `M+`, `H`, and `H+` **after** padding and gap joining, and **before** measuring any intersection or duration. Never rejoin fragments split by an ignored span, and never treat ignored time as dead-time negatives (predictions inside ignored time are neither true nor false positives).
 
 ```text
 P_pad  = |M+ intersection H+| / |M+|
-R_core = |M+ intersection H |  / |H|
+R_core = |M+ intersection H | / |H|
 
 F1_padP_coreR = 2 * P_pad * R_core / (P_pad + R_core)
 ```
 
-If the model exports no time for a recording that contains labeled rally time,
-precision, recall, and F1 are zero. Recordings without any core human-label time
-are not valid inputs to a model-ranking comparison.
+If a model exports zero seconds on a recording that has labeled rallies, `P_pad`, `R_core`, and `F1_padP_coreR` are `0`. Recordings with zero core human-label time are invalid for ranking.
 
 ## Dataset-level aggregation
 
-Rank model iterations on pooled live time, without allowing intervals to cross
-recording boundaries. Sum the intersection numerators and duration denominators
-over the exact same recordings before calculating the two ratios:
+Pool numerators and denominators across the exact same set of recordings before computing ratios—never average per-video F1 values (and never let intervals cross video boundaries):
 
 ```text
 P_pad  = sum_i |M_i+ intersection H_i+| / sum_i |M_i+|
-R_core = sum_i |M_i+ intersection H_i|  / sum_i |H_i|
+R_core = sum_i |M_i+ intersection H_i | / sum_i |H_i|
 ```
 
-Then calculate `F1_padP_coreR` from those pooled `P_pad` and `R_core` values. The
-per-video values in the review UI are diagnostics; do not average their F1 values
-to produce the canonical dataset ranking.
+Compute `F1_padP_coreR` from those pooled `P_pad` and `R_core` values. Per-video F1 values in the UI are diagnostics only.
 
 ## Required padding sweep
 
-Every model-iteration evaluation must measure and report all four symmetric
-before/after padding cases:
+Every evaluation must report all four symmetric padding cases independently (including `pad-0s` through the same clip/merge/join pipeline):
 
-| Case | Before padding | After padding |
+| Case | Before | After |
 | --- | ---: | ---: |
-| `pad-0s` | 0 seconds | 0 seconds |
-| `pad-1s` | 1 second | 1 second |
-| `pad-2s` | 2 seconds | 2 seconds |
-| `pad-3s` | 3 seconds | 3 seconds |
+| `pad-0s` | 0 s | 0 s |
+| `pad-1s` | 1 s | 1 s |
+| `pad-2s` | 2 s | 2 s |
+| `pad-3s` | 3 s | 3 s |
 
-For each case, apply that case's padding to both `M` and `H` to form `M+` and
-`H+`, then independently report pooled `P_pad`, pooled `R_core`,
-`F1_padP_coreR`, padded model export duration, padded human export duration, and
-the model export-duration difference from padded human. The zero-second case is
-still evaluated through the same clipping, union, and merge pipeline.
+For each case, report pooled `P_pad`, pooled `R_core`, `F1_padP_coreR`, padded model export duration, padded human export duration, and their difference.
 
-These four results are a required sensitivity profile, not four opportunities to
-pick the most favorable score. Declare the target product padding before comparing
-iterations and use that case for the primary descending rank. Report the other
-three beside it. Changing the target padding is a separate, validation-only product
-decision and must not be selected per model or from protected-test performance.
+Declare the target product padding **before** running the comparison and rank strictly on that case; report the other three as sensitivity checks. Never cherry-pick each model's best padding case. Changing the target product padding is a separate, validation-only product decision and must never be chosen per model or from protected-test performance.
 
 ## Ranking contract
 
-- Rank comparable model iterations by `F1_padP_coreR` descending.
-- During iteration, rank on the declared development or validation scope only.
-  Keep the protected held-out test split closed until the predeclared final gate.
-- Use identical recording/source-group scope, gold-label revision, before/after
-  padding, video-bound clipping, and interval-merging semantics for every model in
-  a comparison, including the same short-gap join threshold (canonical default: 3
-  seconds, with only gaps strictly below the threshold joined).
-- Use the exact same `ignoredIntervals` revision for every model and subtract those
-  ranges before calculating metric numerators, denominators, or export duration.
-- Report `P_pad`, `R_core`, `F1_padP_coreR`, padded model export duration, and
-  padded human export duration together, along with the short-gap join threshold.
-  The component values explain whether a rank change came from footage cost or core
-  coverage.
-- Always report those values for `pad-0s`, `pad-1s`, `pad-2s`, and `pad-3s`, where
-  the named duration is applied equally before and after every model and human
-  interval. Rank by the predeclared target-padding case; never cherry-pick the best
-  padding case for each model.
-- Continue reporting event F1, boundary errors, outcome slices, and other
-  predeclared guardrails. They can block promotion, but they do not replace
-  `F1_padP_coreR` as the primary ordering metric for rally-model iterations.
-- Never select a model, decoder, threshold, padding value, epoch, or seed using a
-  protected-test `F1_padP_coreR` result.
+1. Rank comparable iterations by `F1_padP_coreR` descending on the declared development/validation scope only—keep the protected test split closed until the final gate.
+2. Hold recording scope, source groups, gold-label revision, `ignoredIntervals` revision, padding, clipping, and short-gap threshold `G` identical across every compared model.
+3. Always report `P_pad`, `R_core`, `F1_padP_coreR`, export durations, and `G` together so you can tell whether a gain came from tighter footage or better core recall.
+4. Keep reporting event F1, boundary errors, outcome slices, and predeclared guardrails—they can block promotion, even though `F1_padP_coreR` determines the primary ranking.
+5. Never pick a model, decoder, threshold, padding, epoch, or seed from a protected-test score.

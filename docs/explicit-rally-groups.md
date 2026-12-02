@@ -1,109 +1,31 @@
 # Explicit rally groups
 
-Feedback/project JSON stays `volleycut-model-feedback` **version 3**. The additive,
-optional field **`corrections.correctedRanges[].editableGroupId`** records explicit
-editing identity. It is a core range extension, independent of `corrections.ui`,
-reviewed IDs, confidence, scores, suppression touch tracking, and export geometry.
-Selecting a rally clears cleanup selection. Even a selected overlapping cleanup
-suggestion cannot redirect a split part's Keep/Remove control to a shared override.
-Android local draft version **10** stores the same optional field on `cuts[]`.
-Web local draft version remains unchanged; its range parser, local persistence,
-history, editor reconstruction, and feedback writer relay the field.
+Feedback/project JSON stays `volleycut-model-feedback` **version 3**, adding an optional field **`corrections.correctedRanges[].editableGroupId`** to track explicit editing identity. It lives on the range itself—separate from `corrections.ui`, reviewed IDs, confidence, scores, suppression touch tracking, and export geometry. Selecting a rally clears cleanup selection so an overlapping cleanup suggestion can't hijack a split part's Keep/Remove button.
 
-The shared synthetic port fixture is
-[`tests/fixtures/explicit-rally-groups.json`](../tests/fixtures/explicit-rally-groups.json).
-It contains no source media. Overlay `correctedRanges` on a synthetic v3 archive;
-all four ranges must remain independently selectable even when their padded output
-is one interval. The invalid values must fail import, including explicit null.
+- **Android:** local draft version **10** stores `editableGroupId` on `cuts[]`.
+- **Web:** local draft version is unchanged; range parsing, persistence, undo/redo, editor reconstruction, and feedback export relay the field.
+- **iOS:** local draft version **8** stores the same optional field (absent = legacy grouping; present invalid value including `null` fails decoding).
 
-## Wire rules
+Shared synthetic fixture: [`tests/fixtures/explicit-rally-groups.json`](../tests/fixtures/explicit-rally-groups.json) (no media). Overlay `correctedRanges` on a synthetic v3 archive: all four ranges must stay independently selectable even when padding merges them into one export clip, and invalid values (including `null`) must fail import.
 
-- Absence means legacy grouping. Never infer explicit boundaries from touched,
-  reviewed, excluded, trimmed, or manually created cuts in old drafts.
-- A present value must be a string matching
-  `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` (ASCII, 1–128 characters). It is an opaque
-  group token, never a cut ID, display number, timestamp, source ID, or path.
-- At most 2048 corrected ranges may carry the field. A participating cut must
-  have a nonblank ID of at most 256 UTF-16 code units. Cut IDs must be unique.
-  Existing range origins remain strictly `cached-label` or `manual`; Android maps
-  `cached-label` to `INFERRED`. Mixed-origin members of one explicit group are valid.
-  Web draft parsing requires uniqueness across **all cuts and ignored intervals**.
-  Split allocation and preflight use that complete namespace, including unassigned
-  and excluded cuts, and skip occupied numbered IDs without a timestamp fallback.
-  Score-marker IDs (including their removal tombstones) have their own namespace;
-  they and opaque group tokens do not reserve cut/ignored-range IDs.
-  Web split actions check the resulting member count and participating IDs before
-  changing working state, history or persistence, and explain a rejected split.
-  Splitting an assigned cut adds one member; an unassigned cut adds two. Excluded
-  members still count. Unassigned legacy cuts may exceed these bounds until an
-  action would assign them explicit identity; their IDs must never be shortened
-  or renumbered to make a split fit.
-- Same nonempty group token means the same editable group, irrespective of current
-  inclusion, padding, trimmed position, confidence, review state, or score markers.
-  Different tokens, or explicit versus absent tokens, must never auto-merge.
-  Unassigned cuts retain the existing connectivity/serve/confidence grouping rules.
-  A paused player retains the explicitly selected group instead of selecting again
-  from overlapping padding. Playing video continues to follow the playhead.
-- Splitting partitions all cuts in the selected editable group by core start at
-  the split position. The split target becomes left/right geometry as before.
-  Every left member receives one fresh token and every right member another.
-  The left cut keeps its immutable ID; only the new right cut gets a new unused
-  ID. Repeated splits partition the selected explicit group, never its siblings.
-  Android uses `split:` plus a random UUID. Consumers must not parse that prefix.
-- Removing a part from output only changes its inclusion. Deleting a cut removes
-  its inline membership naturally; no stale ID references remain. Do not transfer
-  its metadata to a replacement or renumber existing IDs. Singleton groups remain
-  explicit, including when their sibling was deleted.
-- Full user-confirmed **Reset project changes / Start this review over** restores
-  the saved model geometry and original model order. It clears explicit groups,
-  trims, keep/remove choices, split children, and all manual additions, whether
-  those additions were split or unsplit. It does not rerun inference. Ordinary
-  edits, persistence, relink and archive round trips retain explicit identity.
-  Android has no review undo/redo; web history restores split metadata when undoing
-  the reset and clears it again on redo. The `fullReset` fixture exercises trimmed
-  `[12, 18]` split parts returning to model `[10, 20]`, an unrelated model range,
-  and a manual explicit addition disappearing.
+## Wire and editing rules
 
+- **Legacy compatibility:** Absence means legacy grouping. Never infer explicit groups from touched, reviewed, excluded, trimmed, or manual cuts in old drafts.
+- **Token format:** Must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` (1–128 ASCII chars). Treat it as an opaque token—never a cut ID, display number, timestamp, source ID, or path. Android generates `split:<uuid>`, but consumers must not parse that prefix.
+- **Limits & ID uniqueness:**
+  - At most **2,048** corrected ranges may carry `editableGroupId`.
+  - Every participating cut needs a unique, nonblank ID of at most **256 UTF-16 code units**.
+  - Range origins stay strictly `cached-label` (mapped to `INFERRED` on Android) or `manual`; mixed-origin members in one group are allowed.
+  - Web draft parsing and web/iOS split ID allocation require uniqueness across **all cuts and ignored intervals** (including unassigned/excluded cuts, skipping occupied numbered IDs with no timestamp fallback). Score-marker IDs and tombstones have their own namespace, and opaque group tokens don't reserve cut IDs.
+  - Web split preflights member counts and IDs before mutating state/history/storage and explains any rejection. Splitting an assigned cut adds 1 member; splitting an unassigned cut adds 2 (excluded members still count). Unassigned legacy cuts exceeding limits stay untouched until an action assigns them an explicit group—never shorten or renumber legacy IDs to make a split fit.
+- **Grouping & selection:** Matching nonempty tokens belong to the same editable group regardless of inclusion, padding, trims, confidence, review state, or score markers. Distinct tokens (or explicit vs. absent) never auto-merge. Unassigned cuts keep legacy connectivity/serve/confidence grouping. While paused, the player keeps the selected explicit group even across overlapping padding; during playback it follows the playhead.
+- **Splitting:** Partitions all cuts in the selected group by core start at the split point: left cuts get one fresh token, right cuts get another. The left cut keeps its ID; only the new right cut gets a fresh ID. Repeated splits partition only the selected group, never its siblings.
+- **Removing & deleting:** Removing a part from output only toggles inclusion. Deleting a cut removes its inline membership with no stale references—never copy its metadata to another cut or renumber IDs. A singleton group stays explicit even after its sibling is deleted.
+- **Full user-confirmed reset (**Reset project changes / Start this review over**):** Restores saved model geometry and order without rerunning inference, clearing explicit groups, trims, keep/remove states, split children, and all manual additions (split or unsplit). Ordinary edits, saves, relinks, and export/import preserve explicit groups. Web undo/redo restores and re-clears split metadata across a reset (Android has no review undo/redo). The `fullReset` fixture checks trimmed `[12, 18]` split parts returning to `[10, 20]`, an unrelated model range staying intact, and a manual explicit addition disappearing.
+- **Export independence:** Final export ignores `editableGroupId`—normal padding, overlap merging, ignored-range subtraction, suppression, and joining positive gaps strictly below the configured join-gap threshold (default `3 s`) apply unchanged. Keeping both halves produces the same export clip; removing one exports only the kept half's padded range without clipping padding at group boundaries.
 
-Final export materialization does **not** read this field. Existing padding,
-overlap, ignored-range subtraction, suppression, and strictly-less-than join-gap
-semantics continue to apply. With both split halves included the export union is
-unchanged. Removing one exports only the retained half's padded geometry; its
-padding can still include time near the split and can join other retained ranges.
-Do not trim padding at explicit group boundaries.
+## UI envelope & platform notes
 
-## UI relay and integration
-
-This extension does not live inside the UI envelope, so creating a split never
-modifies a future UI schema or overwrites chapter options. PR19's Android opaque
-UI preservation is retained. The reviewed web PR14 contract and fixture at
-`1d079cab58607aec3fcaa2456e77727cbf59c872` were read; this PR does not merge that
-branch. Its UI relay and this inline range relay are additive. When combining the
-reset handlers, retain PR14's `portableUi` envelope while resetting supported edits;
-`resetProjectReview` already carries that optional opaque envelope. Never replace
-the envelope with model defaults. Unsupported UI versions stay whole and
-opaque. Unknown UI extension objects, arrays and nulls remain unchanged.
-
-Consumers predating this extension may drop it. Web in this change preserves it
-through corrected-range import/export and production editor reconstruction; it
-does not adopt Android's connectivity-based editor grouping. The shared fixture
-and production round-trip tests are the port contract. Physical-device playback,
-source-provider permission/relink, and encoded MP4 verification remain
-integration/release checks.
-
-## iOS relay
-
-iOS local draft version 8 stores the optional inline field without changing old
-draft defaults: absence remains legacy grouping, and a present invalid value
-(including null) fails decoding. Project import/export uses the same strict token,
-member-count and UTF-16 ID limits. Splitting allocates new clip IDs against both
-cuts and ignored intervals. Model-range restore clears explicit groups and manual
-additions while retaining immutable original IDs and existing score corrections.
-
-Paused explicit selection survives overlapping padding; selecting a rally clears
-cleanup selection. Automatic cleanup suggestions do not replace explicit rally
-Keep/Remove controls. Choosing Review cleanup explicitly still opens its separately
-labelled cleanup controls. Portable core tests cover grouping, repeated splits,
-removal, trimming, archive and local persistence, chapters, reset and limits.
-Native Xcode compilation and the SwiftUI interaction require separate Apple
-runtime qualification when the Mac lab is available.
+- Because `editableGroupId` sits outside `corrections.ui`, splitting never touches future UI schemas or chapter options. On reset, preserve the opaque `portableUi` envelope (`resetProjectReview` already keeps it) while resetting supported edits—keep unknown UI versions, objects, arrays, and nulls intact (aligns with Android PR19 opaque preservation and web PR14 `1d079cab58607aec3fcaa2456e77727cbf59c872`).
+- Older consumers may drop the field. Web preserves it through import/export and editor reconstruction without adopting Android's connectivity-based grouping.
+- On iOS, model-range restore clears explicit groups and manual additions while preserving immutable original IDs and score corrections; selecting a rally clears cleanup selection, automatic cleanup suggestions never replace explicit rally Keep/Remove buttons, and **Review cleanup** still opens its dedicated controls. Portable core tests cover all grouping/split/reset/limit cases; Xcode UI and physical-device playback/relink/MP4 checks remain separate integration tests.

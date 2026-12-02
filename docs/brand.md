@@ -1,74 +1,39 @@
 # VolleySplice brand
 
-The product is **VolleySplice** (formerly VolleyCut). Use `volleysplice` in the
-lowercase wordmark and new download filenames. The campaign line is
-**Bump. Set. Splice.**
+The product name is **VolleySplice** (formerly VolleyCut). Use lowercase `volleysplice` for the wordmark and new download filenames. The tagline is **Bump. Set. Splice.**
 
-## Where the campaign line belongs
+## Where to use the tagline
 
-Use it in the first-run/new-project introduction on web and Android, the website
-meta description, the README, the Play listing's full description, and the Play
-feature graphic. Keep editing controls, progress messages, notifications, error
-messages, and policy text focused on their task.
+Use **Bump. Set. Splice.** in the web and Android first-run/new-project intro, website meta description, README, Google Play full description, and Play feature graphic. Leave it out of editing controls, progress bars, notifications, errors, and legal pages.
 
-## Assets
+## Brand assets
 
-- `logo.png`: generated horizontal master, 2159 × 728, opaque white background.
-- `public/volleysplice-logo.png`: internal lab wordmark, normalized to 920 × 310.
-- `prod/public/runtime/volleysplice-logo.png`: production wordmark, 920 × 310.
-- `android/app/src/main/res/drawable-xxxhdpi/volleysplice_logo.png`: native wordmark and splash artwork, 920 × 310.
-- `prod/public/runtime/volleysplice-icon-transparent.png` and Android's
-  `volleysplice_icon.png`: retained volleyball/video/scissors symbol, without text.
-- Existing favicon and launcher images also contain only that symbol and remain valid.
-- `android/play-store/feature-graphic-source.png`: generated campaign artwork.
-- `android/play-store/feature-graphic-1024x500.png`: the campaign artwork normalized
-  to Play's exact 1024 × 500 RGB dimensions.
+- `logo.png` — horizontal master (2159 × 728, solid white background)
+- `public/volleysplice-logo.png` — internal lab wordmark (920 × 310)
+- `prod/public/runtime/volleysplice-logo.png` — web wordmark (920 × 310)
+- `android/app/src/main/res/drawable-xxxhdpi/volleysplice_logo.png` — Android wordmark and white splash artwork (920 × 310)
+- `prod/public/runtime/volleysplice-icon-transparent.png` and Android `volleysplice_icon.png` — volleyball/video/scissors symbol without text (existing favicons and launcher icons keep this same symbol)
+- `android/play-store/feature-graphic-source.png` — generated feature graphic master
+- `android/play-store/feature-graphic-1024x500.png` — normalized 1024 × 500 RGB Google Play feature graphic
 
-Web and Android headers use the retained transparent symbol with a native text
-wordmark: navy `volley`, blue `splice`, bold italic lowercase lettering. Android
-uses just the accessible symbol in the condensed desktop review header to leave
-room for editing controls. The white-background horizontal artwork remains on
-the white Android splash screen.
+Web and Android headers pair the transparent symbol with a native text wordmark (bold italic lowercase: navy `volley`, blue `splice`). Android's compact desktop review header shows only the accessible symbol to leave room for controls; the white-background horizontal logo stays on the splash screen.
 
-## Compatibility and historical names
+## Intentional legacy (`volleycut`) names
 
-The following uses of the former name are intentional:
+Some technical identifiers intentionally keep the old name:
 
-- Android application ID/package `com.volleycut.nativeanalysis`, its debug suffix,
-  Play listing URL, intent actions, preference files and notification-channel IDs.
-  Retaining the package lets the renamed app update the existing installation.
-- Browser database, local-storage and OPFS keys; JSON schema/model kind strings;
-  export service-worker URL/protocol; internal API headers. These preserve existing
-  projects, imported feedback and in-flight/browser-cached communication contracts.
-- Existing production hosts, support email, deployment/service names, SDK override
-  variables, signing-key filename/alias and machine/NAS paths. The rebrand does not
-  provision a new domain, mailbox, certificate, or deployment.
-- Frozen model artifacts, datasets, research reports, external memory-note titles,
-  and genuine screenshots of earlier releases. These record the original state.
+- **Android:** package ID `com.volleycut.nativeanalysis` (and debug suffix), Play listing URL, intent actions, preference files, and notification channel IDs—keeping the package lets updates install seamlessly over existing installs.
+- **Web & formats:** IndexedDB, `localStorage`, and OPFS keys; JSON schema/model kind strings; export service-worker URL/protocol; internal API headers—keeps existing projects and feedback bundles compatible.
+- **Infrastructure & ops:** existing hostnames, support email, service names, SDK env vars, signing-key filename/alias, and NAS paths.
+- **Historical records:** frozen models, datasets, research reports, external note titles, and older release screenshots.
 
-Privacy-policy and terms links use `https://www.volleysplice.com/privacy.html`
-and `https://www.volleysplice.com/terms.html`, as requested for the new domain.
-This link update does not provision DNS, hosting, or a new support mailbox.
-A future web-origin
-move also needs a project transfer plan: unchanged IndexedDB keys do not make
-browser storage accessible across origins. Users can export project JSON and
-reconnect source media on the new origin.
+Privacy policy and terms links point to `https://www.volleysplice.com/privacy.html` and `https://www.volleysplice.com/terms.html`. Note that changing web origins isolates IndexedDB storage—users migrating origins can export model-feedback JSON and reconnect their source video.
 
-The current featured phone screenshots, their source captures, and the tablet
-screenshots were recaptured from the rebranded Android screenshot build on
-2026-09-08. The first featured phone image uses the campaign line. See
-`android/play-store/README.md` and the capture manifest for provenance. Only the
-legacy `phone-upload-final` directory retains historical UI; do not upload it.
-
-This change prepares the rebrand in source. It does not publish the website, update
-Play Console, change the Android version, or sign a release.
+Rebranded phone and tablet screenshots were recaptured on 2026-09-08 from the screenshot build (see `android/play-store/README.md` and `capture-manifest.json`; never upload the legacy `phone-upload-final` set).
 
 ## Generated artwork provenance
 
-Both assets were edited with the built-in image generation tool. The wordmark edit
-keeps a white background, matching the original assets; an initial attempt that
-painted a checkerboard was rejected. Generated originals were retained outside the
-repository, and the selected outputs were copied into the paths above.
+Both the wordmark and feature graphic were edited with the built-in image generation tool (an early checkerboard-background attempt was rejected), keeping originals outside Git and resizing runtime outputs mechanically with Sharp.
 
 Wordmark replacement prompt:
 
@@ -81,8 +46,3 @@ Final wordmark framing correction:
 Final feature-graphic prompt:
 
 > Use case: text-localization. Asset type: Google Play feature graphic, final canvas exactly 1024 by 500 pixels. Edit target: attached existing VolleyCut feature graphic. Rebrand it to "volleysplice": spell v o l l e y s p l i c e exactly, all lowercase, preserving bold italic typography with "volley" white and "splice" electric blue. Keep the established volleyball/video/scissors logo symbol on the left, the dark navy and electric-blue court background and subtle video timeline. Adjust logo scale so the complete longer wordmark fits comfortably within the frame with safe margins. Add the campaign line "Bump. Set. Splice." beneath the wordmark in clean readable white sans-serif, smaller than the brand, but readable at thumbnail size. Preserve polished restrained composition. No other text, no phone mockups, no badges, no watermark. Solid opaque background.
-
-The runtime logos and feature graphic were resized mechanically with Sharp after
-generation; their artwork and text were produced by the built-in tool. The master
-logo retains its generated resolution. The final wordmark has a clear white margin
-so the longer name is not clipped.

@@ -1,53 +1,24 @@
 # Android portable review preferences
 
-Android adopts the [shared UI v1 contract](portable-review-preferences.md) without
-changing feedback schema v3 or cleanup/export geometry. The contract and shared
-synthetic fixture are copied unchanged from the reviewed web implementation;
-integration should retain identical files.
+Android implements the [shared UI v1 contract](portable-review-preferences.md) without changing feedback schema v3 or cleanup/export geometry. The contract doc and synthetic fixture match the web implementation verbatim and should stay identical.
 
-`corrections.ui.preferences.renderScoreOnFinalVideo` controls Android's encoded
-score output. The independent web preview preference is retained unchanged:
-Android currently shares its preview/output switch. Score tracking remains a
-separate gate; disabling output retains timeline and fade choices.
+## Platform behavior
 
-Imported speeds in `[0.25, 8]` are stored as doubles and added to both speed menus.
-Media3 receives the requested multiplier through its float playback API. There is
-no selection of a nearest menu rate. The exact JSON multiplier survives local
-drafts and export. The confidence slider retains the original wire probability
-until changed. Reset restores Android's existing new-edit defaults while retaining
-unknown extension members and the web-only preview preference.
+- **Score overlay:** `corrections.ui.preferences.renderScoreOnFinalVideo` controls burned-in score export. Because Android shares one switch for preview and export, the web-only preview preference is preserved untouched on round-trip. Score tracking itself stays a separate toggle; turning off score rendering still keeps timeline and fade choices.
+- **Playback speed & confidence:** Imported speeds in `[0.25, 8]` are stored as doubles, added to both speed menus, passed straight to Media3's float playback API (never snapped to the nearest preset), and survive local drafts and export. The confidence slider keeps the original wire probability until changed.
+- **Reset:** Restores Android's normal new-edit defaults while keeping unknown extension keys and the web-only preview preference.
+- **Local drafts (v9) & unsupported UI versions:** Local drafts store the raw UI JSON. Saved project fade preferences override device defaults on reopen (`PortableReviewPreferences.onOpen` must stay in the initial draft path, and draft copies must keep the envelope and fade priority). Unsupported UI schema versions pass through persistence, edits, reset, and export unchanged, with a notice in the editor that they aren't applied locally.
 
-Local drafts advance to version 9 and retain immutable UI JSON. Saved project fade
-preferences take precedence over device fallback on reopening. Unsupported UI
-versions remain opaque through persistence, edits, reset, and export; the editor
-discloses that they are not applied. Changes made locally do not modify that
-future envelope.
+## `reviewedCutIds` validation on export
 
-Archive export validates reserved future `reviewedCutIds` against the current
-inferred cuts in `correctedRanges`. An absent list remains valid; references to
-removed cuts, manual cuts, or initial inference alone fail with actionable
-feedback. Reset and repeated reset still retain the whole future envelope,
-including stale IDs, through local save/reopen. Export never drops those IDs or
-downgrades the envelope. The complete archive is validated and serialized before
-opening the destination stream, so this validation failure cannot overwrite an
-existing project file or publish a stale replacement. The editor catches the
-failure, displays its message in a dismissible dialog in every editor layout
-(including the desktop Export tab), and keeps the local project.
+Archive export validates reserved future `reviewedCutIds` against the inferred cuts currently in `correctedRanges`:
 
-`PortableReviewPreferencesTest` covers production feedback parse/export/reimport,
-the shared fragments, strict validation and bounds, alias precedence, local file
-persistence, legacy migration, source revision changes, reset, and future versions.
-It also covers stale future IDs after reset, unchanged future reimport, strict
-missing/malformed ID handling, nested opaque data, and destination preservation
-on export validation failure. Its original-failure control reconstructs the old
-dangling-ID archive and confirms that the production importer rejects it.
-`PortableReviewPreferencesInstrumentedTest` covers Android file persistence,
-fractional speed menu interaction, the Media3 speed parameter, and the future-ID
-export error dialog with retained draft/destination files using synthetic state.
-These checks do not exercise physical-device playback, browser exchange,
-or encoded video output; those remain manual release checks. No inference or
-private media is needed.
+- An absent list is valid; IDs pointing to removed cuts, manual cuts, or initial inference alone fail with a clear error.
+- Reset (even repeated resets) keeps the full future envelope, including stale IDs, in local storage—export never silently strips them or downgrades the envelope.
+- Validation and serialization finish before opening the output stream, so a validation error never overwrites an existing file. The editor catches it, shows a dismissible error dialog in every layout (including the desktop Export tab), and leaves the local project intact.
 
-Integration with the separately developed retained editor-session work must keep
-`PortableReviewPreferences.onOpen` in the initial draft path so device fade cannot
-override a project preference. Draft copies retain the envelope and fade priority.
+## Test coverage
+
+- `PortableReviewPreferencesTest` covers feedback parse/export/reimport, shared fragments, bounds and strict validation, alias precedence, local persistence, legacy migration, source revision changes, reset, stale future IDs after reset, unchanged future reimport, malformed IDs, nested opaque data, destination safety on failure, and a control test confirming the importer rejects the old dangling-ID archive.
+- `PortableReviewPreferencesInstrumentedTest` tests Android file persistence, fractional speed menus, Media3 speed calls, and the future-ID export error dialog with synthetic state (no inference or private media required).
+- Physical-device playback, web round-trip exchange, and encoded MP4 output remain manual release checks.

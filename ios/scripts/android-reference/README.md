@@ -1,31 +1,11 @@
 # Offline Android cache replay
 
-These diagnostic utilities call the repository's compiled Android Java math and
-frozen JSON models on retained device features. They do not decode media, contact
-a device, change Android sources, or select a model. Keep inputs and generated
-outputs outside the repository, for example under `${VOLLEYCUT_IOS_LAB_ROOT}/artifacts`.
+Diagnostic Java tools that run VolleySplice's compiled Android Java math and frozen JSON models directly on saved device feature caches—no video decoding, device connection, or Gradle rebuilds. Keep all inputs and outputs outside Git (e.g. `${VOLLEYCUT_IOS_LAB_ROOT}/artifacts`).
 
-`CacheInference` requires a complete `native-features-v1` cache directory containing
-`visual-complete.bin` (schema 2), `audio.bin` and `context.bin`, and the exact
-`analyzedDurationSeconds` from its manifest. It writes `android-analysis.json`
-(104 base columns, 520 contextual columns, both models' three heads and intervals)
-and `identity-schema.txt` beside the copied cache. Outputs are derived and replaced
-on rerun. Check `regeneratedContextDifferences=0`; a mismatch requires investigation.
-This replay does not establish the source identity: independently verify the cache
-key and source fingerprint before calling a comparison same-source parity.
+- **`CacheInference`:** Reads a complete `native-features-v1` cache (`visual-complete.bin` schema 2, `audio.bin`, `context.bin`) plus exact `analyzedDurationSeconds` from its manifest, and writes `android-analysis.json` (104 base, 520 contextual, both models' 3 heads and intervals) and `identity-schema.txt`. Verify `regeneratedContextDifferences=0` (and verify the cache key and source fingerprint separately before claiming same-source parity).
+- **`AudioAttribution`:** Also takes an iPad raw analysis JSON (`times`, `base`, `contextual`, `allLabels`, `previous`, `intervals`) and swaps visual/temporal vs. audio feature blocks—plus running Android JVM inference directly on iPad context—to isolate which block drives boundary differences.
 
-`AudioAttribution` additionally takes the iPad's raw analysis JSON (`times`, `base`,
-`contextual`, `allLabels`, `previous`, `intervals`). It evaluates both combinations
-of visual/temporal and audio feature blocks, and Android JVM inference on the exact
-iPad context. Its purpose is to isolate numerical differences; mixed feature blocks
-are diagnostic inputs, not a proposed production pipeline.
-
-Resolve the private analysis artifact through ledger `private-reference-0224` and
-set `VOLLEYCUT_IOS_REFERENCE_ANALYSIS` before running.
-
-Run from the repository root in PowerShell after the normal Android debug build
-has produced Java classes. Compilation below writes only the external diagnostic
-class directory; it does not run Gradle or rebuild the app.
+Resolve the private iPad analysis via ledger `private-reference-0224` into `VOLLEYCUT_IOS_REFERENCE_ANALYSIS`, then run from the repo root in PowerShell after an Android debug build has compiled the Java classes:
 
 ```powershell
 $replayRoot = '${VOLLEYCUT_IOS_LAB_ROOT}/artifacts/android-reference'
@@ -45,6 +25,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Cache replay failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Audio attribution failed' }
 ```
 
-The recovered indexed-reference results and source-identity proof are in
-[PARITY.md](../../PARITY.md). Mac/device builds and tests remain serial under the
-main workflow; these utilities need only the local JDK and already-built classes.
+Results and provenance live in [PARITY.md](../../PARITY.md).
