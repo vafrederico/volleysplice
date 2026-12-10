@@ -299,20 +299,69 @@ internal object ServingSideModelRunner {
         if (rows == 0) return DoubleArray(0)
         if (rows == 1) return DoubleArray(columns) { 0.5 }
         val result = DoubleArray(values.size)
+        val colValues = DoubleArray(rows)
+        val order = IntArray(rows)
+        val scratch = IntArray(rows)
+        val denom = (rows - 1).toDouble()
         repeat(columns) { column ->
-            val order = (0 until rows).sortedWith(compareBy<Int> { values[it * columns + column] }.thenBy { it })
+            for (row in 0 until rows) {
+                val value = values[row * columns + column]
+                require(value.isFinite()) { "Serving-side raw features must be finite" }
+                colValues[row] = value
+                order[row] = row
+            }
+            stableMergeSortIndices(order, scratch, colValues, 0, rows)
             var start = 0
             while (start < rows) {
-                val value = values[order[start] * columns + column]
-                require(value.isFinite()) { "Serving-side raw features must be finite" }
+                val value = colValues[order[start]]
                 var end = start + 1
-                while (end < rows && values[order[end] * columns + column] == value) end++
-                val rank = ((start + end - 1) / 2.0) / (rows - 1)
+                while (end < rows && colValues[order[end]] == value) end++
+                val rank = ((start + end - 1) / 2.0) / denom
                 for (position in start until end) result[order[position] * columns + column] = rank
                 start = end
             }
         }
         return result
+    }
+
+    private fun stableMergeSortIndices(
+        order: IntArray,
+        scratch: IntArray,
+        values: DoubleArray,
+        left: Int,
+        right: Int,
+    ) {
+        val length = right - left
+        if (length <= 16) {
+            for (i in left + 1 until right) {
+                val idx = order[i]
+                val v = values[idx]
+                var j = i - 1
+                while (j >= left && values[order[j]] > v) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = idx
+            }
+            return
+        }
+        val mid = (left + right) ushr 1
+        stableMergeSortIndices(order, scratch, values, left, mid)
+        stableMergeSortIndices(order, scratch, values, mid, right)
+        if (values[order[mid - 1]] <= values[order[mid]]) return
+        System.arraycopy(order, left, scratch, left, length)
+        var i = left
+        var j = mid
+        var k = left
+        while (i < mid && j < right) {
+            if (values[scratch[i]] <= values[scratch[j]]) {
+                order[k++] = scratch[i++]
+            } else {
+                order[k++] = scratch[j++]
+            }
+        }
+        while (i < mid) order[k++] = scratch[i++]
+        while (j < right) order[k++] = scratch[j++]
     }
 
     fun nearProbability(rankedFeatures: DoubleArray, runtime: ServingSideRuntime): Double {
