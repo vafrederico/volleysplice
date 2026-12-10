@@ -6,9 +6,7 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -21,7 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Properties;
 
@@ -93,7 +90,7 @@ final class NativeFeatureCache {
     private static final int CONTEXT_MAGIC = 0x56434331;
     private static final int FILE_SCHEMA = 1;
     private static final int COMPLETE_VISUAL_SCHEMA = 2;
-    private static final int CHUNK_ROWS = 16;
+    private static final int CHUNK_ROWS = 64;
     private static final String MANIFEST_NAME = "manifest.properties";
     private static final String COMPLETE_VISUAL_NAME = "visual-complete.bin";
     private static final String AUDIO_NAME = "audio.bin";
@@ -295,16 +292,17 @@ final class NativeFeatureCache {
         }
         try {
             ensureEntryDirectory();
+            ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES * 4 + values.length * Float.BYTES)
+                    .order(ByteOrder.BIG_ENDIAN);
+            buffer.putInt(AUDIO_MAGIC);
+            buffer.putInt(FILE_SCHEMA);
+            buffer.putInt(rows);
+            buffer.putInt(columns);
+            buffer.asFloatBuffer().put(values);
             File target = new File(entryDirectory, AUDIO_NAME);
             File temporary = new File(entryDirectory, AUDIO_NAME + ".tmp");
-            try (FileOutputStream stream = new FileOutputStream(temporary);
-                 DataOutputStream output = new DataOutputStream(new BufferedOutputStream(stream))) {
-                output.writeInt(AUDIO_MAGIC);
-                output.writeInt(FILE_SCHEMA);
-                output.writeInt(rows);
-                output.writeInt(columns);
-                for (float value : values) output.writeFloat(value);
-                output.flush();
+            try (FileOutputStream stream = new FileOutputStream(temporary)) {
+                stream.write(buffer.array());
                 stream.getFD().sync();
             }
             atomicReplace(temporary, target);
@@ -426,24 +424,25 @@ final class NativeFeatureCache {
         }
         int columns = FeatureSchema.FRAME.size();
         ensureEntryDirectory();
+        int bytesPerRow = Double.BYTES + columns * Float.BYTES;
+        ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES * 5 + rows * bytesPerRow)
+                .order(ByteOrder.BIG_ENDIAN);
+        buffer.putInt(CHUNK_MAGIC);
+        buffer.putInt(FILE_SCHEMA);
+        buffer.putInt(startRow);
+        buffer.putInt(rows);
+        buffer.putInt(columns);
+        for (int row = 0; row < rows; row++) {
+            buffer.putDouble(times[row]);
+            int source = row * columns;
+            for (int column = 0; column < columns; column++) {
+                buffer.putFloat(values[source + column]);
+            }
+        }
         File target = chunkFile(chunkCount);
         File temporary = new File(entryDirectory, target.getName() + ".tmp");
-        try (FileOutputStream stream = new FileOutputStream(temporary);
-             DataOutputStream output = new DataOutputStream(new BufferedOutputStream(stream))) {
-            output.writeInt(CHUNK_MAGIC);
-            output.writeInt(FILE_SCHEMA);
-            output.writeInt(startRow);
-            output.writeInt(rows);
-            output.writeInt(columns);
-            for (int row = 0; row < rows; row++) {
-                output.writeDouble(times[row]);
-                int source = row * columns;
-                for (int column = 0; column < columns; column++) {
-                    output.writeFloat(values[source + column]);
-                }
-            }
-            output.flush();
-            stream.getFD().sync();
+        try (FileOutputStream stream = new FileOutputStream(temporary)) {
+            stream.write(buffer.array());
         }
         atomicReplace(temporary, target);
         savedVisualRows += rows;
@@ -459,7 +458,7 @@ final class NativeFeatureCache {
         manifest.setProperty("visualComplete", "false");
         manifest.setProperty("audioComplete", "false");
         manifest.setProperty("contextComplete", "false");
-        writeManifest();
+        writeManifest(false);
     }
 
     private synchronized void markVisualComplete(AnalysisTypes.VideoFeatures video)
@@ -622,12 +621,16 @@ final class NativeFeatureCache {
     }
 
     private void writeManifest() throws IOException {
+        writeManifest(true);
+    }
+
+    private void writeManifest(boolean sync) throws IOException {
         ensureEntryDirectory();
         File target = new File(entryDirectory, MANIFEST_NAME);
         File temporary = new File(entryDirectory, MANIFEST_NAME + ".tmp");
         try (FileOutputStream stream = new FileOutputStream(temporary)) {
             manifest.store(stream, "VolleySplice native feature cache");
-            stream.getFD().sync();
+            if (sync) stream.getFD().sync();
         }
         atomicReplace(temporary, target);
     }
@@ -831,8 +834,8 @@ final class NativeFeatureCache {
             try {
                 cache.appendVisualChunk(
                         startRow,
-                        Arrays.copyOf(times, rows),
-                        Arrays.copyOf(values, rows * columns),
+                        times,
+                        values,
                         rows
                 );
                 startRow += rows;

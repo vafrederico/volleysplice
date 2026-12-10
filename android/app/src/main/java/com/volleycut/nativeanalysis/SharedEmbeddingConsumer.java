@@ -17,6 +17,9 @@ import org.json.*;
 
 /** Original YUV -> exact existing neural pixels -> bounded encoder worker. */
 final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
+    private static final int QUEUE_CAPACITY = 8;
+    private static final int TOKEN_STREAM_BUFFER_BYTES = 65536;
+    private static final int DEFAULT_TOKEN_FLOATS = 3840;
     private record Job(float[] pixels, float[] quality, long pts, int first, int end, float[] pooling) {}
     private static final Job END = new Job(null, null, 0, 0, 0, null);
     private final File root, encoderFile, poolFile;
@@ -28,8 +31,8 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
     private final double[] roi;
     private final boolean captureHashes;
     private final BooleanSupplier cancelled;
-    private final ArrayBlockingQueue<float[]> free = new ArrayBlockingQueue<>(4);
-    private final ArrayBlockingQueue<Job> jobs = new ArrayBlockingQueue<>(4);
+    private final ArrayBlockingQueue<float[]> free = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
+    private final ArrayBlockingQueue<Job> jobs = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final JSONArray timestamps = new JSONArray(), qualities = new JSONArray(), hashes = new JSONArray();
     private final JSONArray colorProfiles = new JSONArray();
@@ -56,7 +59,7 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
         this.startSeconds=startSeconds; this.rotation=rotation;
         this.encoderFile=encoderFile; this.poolFile=poolFile; this.dynamicPoolWeights=dynamicPoolWeights;
         this.roi=roi.clone(); this.captureHashes=captureHashes; this.cancelled=cancelled;
-        for(int i=0;i<4;i++) free.add(new float[3*224*224]);
+        for(int i=0;i<QUEUE_CAPACITY;i++) free.add(new float[3*224*224]);
     }
     @Override public Set<Long> plan(long[] source, String decoderName, boolean hardware) throws IOException {
         if(worker!=null) throw new IOException("Shared encoder already planned");
@@ -111,12 +114,12 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
     }
     private void encode() {
         Map<String,OnnxTensor> inputs=new LinkedHashMap<>();
-        try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
-            options.setIntraOpNumThreads(4); options.setInterOpNumThreads(1);
+        try(OrtSession.SessionOptions options=NeuralRallyPipeline.createSessionOptions()) {
             OrtEnvironment env=OrtEnvironment.getEnvironment();
             long start=System.nanoTime();
             try(OrtSession encoder=env.createSession(encoderFile.toString(),options);
-                FileOutputStream tokens=new FileOutputStream(new File(root,id+"-tokens.f32"))) {
+                BufferedOutputStream tokens=new BufferedOutputStream(
+                        new FileOutputStream(new File(root,id+"-tokens.f32")),TOKEN_STREAM_BUFFER_BYTES)) {
                 ByteBuffer rgb=ByteBuffer.allocateDirect(3*224*224*4).order(ByteOrder.LITTLE_ENDIAN);
                 FloatBuffer imageFloats=rgb.asFloatBuffer();
                 inputs.put("image",OnnxTensor.createTensor(env,rgb,new long[]{1,3,224,224},OnnxJavaType.FLOAT));
@@ -124,7 +127,10 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
                 if(raw.length!=196*4) throw new IOException("Unexpected pooling shape");
                 ByteBuffer weights=ByteBuffer.allocateDirect(raw.length).order(ByteOrder.LITTLE_ENDIAN);
                 weights.put(raw).rewind();
+                FloatBuffer weightFloats=weights.asFloatBuffer();
                 inputs.put("pool_weights",OnnxTensor.createTensor(env,weights,new long[]{1,4,7,7},OnnxJavaType.FLOAT));
+                ByteBuffer tokenBytes=ByteBuffer.allocate(DEFAULT_TOKEN_FLOATS*Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+                FloatBuffer tokenFloats=tokenBytes.asFloatBuffer();
                 loadNs=System.nanoTime()-start;
                 while(true) {
                     check(); Job job=jobs.poll(20,TimeUnit.MILLISECONDS);
@@ -132,17 +138,22 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
                     if(job==END) break;
                     try {
                         imageFloats.rewind(); imageFloats.put(job.pixels());
-                        if(job.pooling()!=null) { weights.asFloatBuffer().put(job.pooling()); }
+                        if(job.pooling()!=null) { weightFloats.rewind(); weightFloats.put(job.pooling()); }
                         String hash=null;
                         if(captureHashes) { start=System.nanoTime(); hash=NeuralVideoEncoder.pixelHash(rgb); hashNs+=System.nanoTime()-start; }
                         start=System.nanoTime();
                         try(OrtSession.Result result=encoder.run(inputs)) {
                             FloatBuffer values=((OnnxTensor)result.get(0)).getFloatBuffer();
-                            ByteBuffer bytes=ByteBuffer.allocate(values.remaining()*4).order(ByteOrder.LITTLE_ENDIAN);
-                            bytes.asFloatBuffer().put(values);
+                            int byteCount=values.remaining()*Float.BYTES;
+                            if(tokenBytes.capacity()<byteCount) {
+                                tokenBytes=ByteBuffer.allocate(byteCount).order(ByteOrder.LITTLE_ENDIAN);
+                                tokenFloats=tokenBytes.asFloatBuffer();
+                            }
+                            tokenFloats.clear();
+                            tokenFloats.put(values);
                             for(int i=job.first();i<job.end();i++) {
                                 if(sampled!=i) throw new IOException("Shared tokens out of order");
-                                tokens.write(bytes.array());
+                                tokens.write(tokenBytes.array(),0,byteCount);
                                 float[] q=job.quality().clone(); q[5]=(float)(job.pts()/1e6-sampling.targetSeconds()[i]);
                                 JSONArray quality=new JSONArray(); for(float v:q) quality.put(v);
                                 qualities.put(quality); timestamps.put(job.pts()/1e6);
@@ -172,8 +183,8 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
                 .put("encoderLoadMs",loadNs/1e6).put("queueBackpressureMs",waitNs/1e6)
                 .put("pixelHashMs",hashNs/1e6).put("samplePlanMs",0)
                 .put("totalMs",(System.nanoTime()-started)/1e6)
-                .put("uniqueSelectedImages",uniqueImages).put("bufferCount",4)
-                .put("preparedBufferBytes",4*3*224*224*4)
+                .put("uniqueSelectedImages",uniqueImages).put("bufferCount",QUEUE_CAPACITY)
+                .put("preparedBufferBytes",QUEUE_CAPACITY*3*224*224*4)
                 .put("tokens",id+"-tokens.f32").put("frameSelection","nearest-media-pts-earlier-tie-v1")
                 .put("sharedDecoding",true).put("timingScope","Nested concurrent work inside AV video stage; do not add totalMs again")
                 .put("pipeline","shared AV timestamp inventory and async decode-only; original YUV -> existing neural letterbox; bounded encoder worker");

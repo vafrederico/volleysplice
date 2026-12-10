@@ -1,30 +1,45 @@
 package com.volleycut.nativeanalysis;
 
+import java.util.Arrays;
+
 final class Radix2Fft {
     private final int size;
-    private final int levels;
+    private final int[] bitReversed;
     private final double[] cos;
     private final double[] sin;
+    private final double[] real;
+    private final double[] imaginary;
 
     Radix2Fft(int size) {
         if (Integer.bitCount(size) != 1) throw new IllegalArgumentException("FFT size must be a power of two");
         this.size = size;
-        this.levels = 31 - Integer.numberOfLeadingZeros(size);
+        int levels = 31 - Integer.numberOfLeadingZeros(size);
+        this.bitReversed = new int[size];
+        for (int i = 0; i < size; i++) {
+            this.bitReversed[i] = Integer.reverse(i) >>> (32 - levels);
+        }
         this.cos = new double[size / 2];
         this.sin = new double[size / 2];
         for (int i = 0; i < size / 2; i++) {
             cos[i] = Math.cos(2 * Math.PI * i / size);
             sin[i] = Math.sin(2 * Math.PI * i / size);
         }
+        this.real = new double[size];
+        this.imaginary = new double[size];
     }
 
     float[] magnitudes(float[] input) {
+        float[] magnitudes = new float[size / 2 + 1];
+        magnitudes(input, magnitudes);
+        return magnitudes;
+    }
+
+    void magnitudes(float[] input, float[] output) {
         if (input.length != size) throw new IllegalArgumentException("FFT input size mismatch");
-        double[] real = new double[size];
-        double[] imaginary = new double[size];
+        if (output.length != size / 2 + 1) throw new IllegalArgumentException("FFT output size mismatch");
+        Arrays.fill(imaginary, 0.0);
         for (int i = 0; i < size; i++) {
-            int reversed = Integer.reverse(i) >>> (32 - levels);
-            real[reversed] = input[i];
+            real[bitReversed[i]] = input[i];
         }
         for (int block = 2; block <= size; block <<= 1) {
             int half = block >>> 1;
@@ -43,10 +58,10 @@ final class Radix2Fft {
                 }
             }
         }
-        float[] magnitudes = new float[size / 2 + 1];
-        for (int i = 0; i < magnitudes.length; i++) {
-            magnitudes[i] = (float) Math.hypot(real[i], imaginary[i]);
+        for (int i = 0; i < output.length; i++) {
+            double r = real[i];
+            double im = imaginary[i];
+            output[i] = (float) Math.sqrt(r * r + im * im);
         }
-        return magnitudes;
     }
 }

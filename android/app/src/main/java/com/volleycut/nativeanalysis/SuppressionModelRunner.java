@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Exact single-head runner for the frozen overlap-safe suppression specialist. */
 final class SuppressionModelRunner {
@@ -27,28 +28,48 @@ final class SuppressionModelRunner {
             double shortEventThreshold
     ) {}
 
+    private record Bundle(Head head, Decoder decoder, double analysisFps) {}
+
+    private static final ConcurrentHashMap<String, Bundle> BUNDLE_CACHE = new ConcurrentHashMap<>();
+
     private final Head head;
     private final Decoder decoder;
     private final double analysisFps;
 
     SuppressionModelRunner(Context context) throws IOException, JSONException {
-        this(readAsset(context));
+        String modelId = FeatureSchema.SUPPRESSION_MODEL_ID;
+        Bundle cached = BUNDLE_CACHE.get(modelId);
+        if (cached == null) {
+            cached = parseBundle(readAsset(context));
+            Bundle existing = BUNDLE_CACHE.putIfAbsent(modelId, cached);
+            if (existing != null) cached = existing;
+        }
+        this.head = cached.head;
+        this.decoder = cached.decoder;
+        this.analysisFps = cached.analysisFps;
     }
 
     SuppressionModelRunner(JSONObject json) throws JSONException {
+        Bundle parsed = parseBundle(json);
+        this.head = parsed.head;
+        this.decoder = parsed.decoder;
+        this.analysisFps = parsed.analysisFps;
+    }
+
+    private static Bundle parseBundle(JSONObject json) throws JSONException {
         validateIdentity(json);
         validateFeatures(json.getJSONArray("featureNames"));
-        analysisFps = json.getDouble("analysisFps");
+        double parsedFps = json.getDouble("analysisFps");
         JSONObject values = json.getJSONObject("head");
         int dimensions = FeatureSchema.contextualNames().size();
-        head = new Head(
+        Head parsedHead = new Head(
                 floats(values.getJSONArray("mean"), dimensions),
                 floats(values.getJSONArray("scale"), dimensions),
                 floats(values.getJSONArray("weights"), dimensions),
                 (float) values.getDouble("bias")
         );
         JSONObject held = json.getJSONObject("decoder");
-        decoder = new Decoder(
+        Decoder parsedDecoder = new Decoder(
                 held.getDouble("smoothing_seconds"),
                 held.getDouble("enter_threshold"),
                 held.getDouble("exit_threshold"),
@@ -57,7 +78,8 @@ final class SuppressionModelRunner {
                 held.getDouble("short_event_min_seconds"),
                 held.getDouble("short_event_threshold")
         );
-        validateHeldDecoder(decoder);
+        validateHeldDecoder(parsedDecoder);
+        return new Bundle(parsedHead, parsedDecoder, parsedFps);
     }
 
     private static JSONObject readAsset(Context context) throws IOException, JSONException {
@@ -73,17 +95,21 @@ final class SuppressionModelRunner {
 
     Result run(double[] times, float[] contextual, double durationSeconds) {
         int rows = times.length;
-        int dimensions = head.weights.length;
+        float[] mean = head.mean;
+        float[] scale = head.scale;
+        float[] weights = head.weights;
+        float bias = head.bias;
+        int dimensions = weights.length;
         if (contextual.length != rows * dimensions) {
             throw new IllegalArgumentException("Suppression matrix shape mismatch");
         }
         float[] probabilities = new float[rows];
         for (int row = 0; row < rows; row++) {
             int offset = row * dimensions;
-            float logit = head.bias;
+            float logit = bias;
             for (int column = 0; column < dimensions; column++) {
-                logit += ((contextual[offset + column] - head.mean[column]) / head.scale[column])
-                        * head.weights[column];
+                logit += ((contextual[offset + column] - mean[column]) / scale[column])
+                        * weights[column];
             }
             probabilities[row] = (float) (1 / (1 + Math.exp(-Math.max(-30, Math.min(30, logit)))));
         }

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class ModelRunner {
     record RunResult(
@@ -63,16 +64,28 @@ final class ModelRunner {
             DeadRefinement refinement
     ) {}
 
+    private static final ConcurrentHashMap<String, Bundle> BUNDLE_CACHE = new ConcurrentHashMap<>();
+
     private final Bundle bundle;
 
     ModelRunner(Context context, String modelId) throws IOException, JSONException {
+        Bundle cached = BUNDLE_CACHE.get(modelId);
+        if (cached == null) {
+            cached = loadBundle(context, modelId);
+            Bundle existing = BUNDLE_CACHE.putIfAbsent(modelId, cached);
+            if (existing != null) cached = existing;
+        }
+        this.bundle = cached;
+    }
+
+    private static Bundle loadBundle(Context context, String modelId) throws IOException, JSONException {
         try (InputStream input = context.getAssets().open(FeatureSchema.modelAsset(modelId))) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
             int count;
             while ((count = input.read(chunk)) >= 0) output.write(chunk, 0, count);
             JSONObject json = new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
-            this.bundle = parseBundle(json);
+            return parseBundle(json);
         }
     }
 
@@ -205,15 +218,19 @@ final class ModelRunner {
     }
 
     private static float[] predict(Head head, float[] values, int rows) {
-        int dimensions = head.weights.length;
+        float[] mean = head.mean;
+        float[] scale = head.scale;
+        float[] weights = head.weights;
+        float bias = head.bias;
+        int dimensions = weights.length;
         if (values.length != rows * dimensions) throw new IllegalArgumentException("Model matrix shape mismatch");
         float[] probabilities = new float[rows];
         for (int row = 0; row < rows; row++) {
             int offset = row * dimensions;
-            float logit = head.bias;
+            float logit = bias;
             for (int column = 0; column < dimensions; column++) {
-                float normalized = (values[offset + column] - head.mean[column]) / head.scale[column];
-                logit += normalized * head.weights[column];
+                float normalized = (values[offset + column] - mean[column]) / scale[column];
+                logit += normalized * weights[column];
             }
             double clipped = Math.max(-30, Math.min(30, logit));
             probabilities[row] = (float) (1 / (1 + Math.exp(-clipped)));

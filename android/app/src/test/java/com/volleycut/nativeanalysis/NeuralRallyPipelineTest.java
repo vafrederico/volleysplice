@@ -59,4 +59,56 @@ public class NeuralRallyPipelineTest {
         assertTrue(NeuralRallyPipeline.decode(times,probabilities,1.5,f1).isEmpty());
         assertTrue(NeuralRallyPipeline.decode(new double[0],new float[0],1.5,recall).isEmpty());
     }
+
+    @Test public void bulkFusionMatchesReferenceForMobileLargeAndNonMobileWithoutMutatingTokenPosition() throws Exception {
+        double[] times={10.0,10.25,10.5,10.75,11.0,11.25};
+        float[] contextual=new float[times.length*520];
+        for(int i=0;i<contextual.length;i++) contextual[i]=((i%97)-48)/10f;
+        int tokenDim=3840;
+        int samples=3;
+        float[] tokenArray=new float[samples*tokenDim];
+        for(int i=0;i<tokenArray.length;i++) tokenArray[i]=(i%251-125)/17f;
+        FloatBuffer tokens=FloatBuffer.wrap(tokenArray);
+        tokens.position(17);
+
+        JSONArray mean=new JSONArray(),scale=new JSONArray(),quality=new JSONArray();
+        for(int c=0;c<112;c++) { mean.put((c%11)*0.05-0.2); scale.put(0.15+(c%7)*0.1); }
+        for(int i=0;i<samples;i++) quality.put(new JSONArray(new double[]{0.2+i*0.1,0.3,0.4,0.5,0.6,i*0.02-0.01}));
+
+        float[] actualMobile=NeuralRallyPipeline.fuse(times,contextual,tokens,quality,
+                mean,scale,1,5,tokenDim,true,samples,10.0);
+        assertEquals(17,tokens.position());
+        float[] expectedMobile=referenceFuse(times,contextual,tokens,quality,
+                mean,scale,1,5,tokenDim,true,samples,10.0);
+        assertArrayEquals(expectedMobile,actualMobile,0f);
+
+        float[] actualNonMobile=NeuralRallyPipeline.fuse(times,contextual,tokens,new JSONArray(),
+                mean,scale,0,3,tokenDim,false,samples,10.0);
+        float[] expectedNonMobile=referenceFuse(times,contextual,tokens,new JSONArray(),
+                mean,scale,0,3,tokenDim,false,samples,10.0);
+        assertArrayEquals(expectedNonMobile,actualNonMobile,0f);
+    }
+
+    private static float[] referenceFuse(double[] times,float[] contextual,FloatBuffer tokens,JSONArray quality,
+            JSONArray mean,JSONArray std,int left,int right,int tokenDim,boolean mobile,int samples,
+            double sampleStart) throws Exception {
+        int dimension=104+tokenDim+(mobile?8:0);
+        float[] values=new float[(right-left)*dimension];
+        for(int row=left;row<right;row++) {
+            int dst=(row-left)*dimension;
+            for(int c=0;c<104;c++) {
+                values[dst+c]=(float)Math.max(-10,Math.min(10,(contextual[row*520+208+c]-mean.getDouble(c))/std.getDouble(c)));
+            }
+            int sample=(int)Math.floor((times[row]-sampleStart)*(mobile?2:4)+1e-8);
+            for(int c=0;c<tokenDim;c++) values[dst+104+c]=tokens.get(sample*tokenDim+c);
+            if(mobile) {
+                JSONArray q=quality.getJSONArray(sample);
+                for(int c=0;c<8;c++) {
+                    float v=c<6?(float)q.getDouble(c):c==6?(float)(times[row]-(sampleStart+sample/2.0)):1f;
+                    values[dst+104+tokenDim+c]=(float)Math.max(-10,Math.min(10,(v-mean.getDouble(104+c))/std.getDouble(104+c)));
+                }
+            }
+        }
+        return values;
+    }
 }
