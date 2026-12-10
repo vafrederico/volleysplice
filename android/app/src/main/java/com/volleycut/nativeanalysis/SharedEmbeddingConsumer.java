@@ -114,7 +114,7 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
     }
     private void encode() {
         Map<String,OnnxTensor> inputs=new LinkedHashMap<>();
-        try(OrtSession.SessionOptions options=NeuralRallyPipeline.createSessionOptions()) {
+        try(OrtSession.SessionOptions options=NeuralRallyPipeline.createSessionOptions(1)) {
             OrtEnvironment env=OrtEnvironment.getEnvironment();
             long start=System.nanoTime();
             try(OrtSession encoder=env.createSession(encoderFile.toString(),options);

@@ -28,17 +28,23 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
     private Embedding servingEmbedding;
     String modelId() { return spec.optString("id"); }
     static OrtSession.SessionOptions createSessionOptions() throws OrtException {
+        return createSessionOptions(
+                Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2))
+        );
+    }
+
+    static OrtSession.SessionOptions createSessionOptions(int intraOpThreads) throws OrtException {
         OrtSession.SessionOptions options = new OrtSession.SessionOptions();
         try {
-            int intraOpThreads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+            // Use ORT CPU EP (MLAS) with graph optimizations and spinning disabled so
+            // concurrent video/audio decode threads are never starved by ORT busy-wait loops.
+            // Avoid XNNPACK on MobileNetV3 graphs with HardSwish/Einsum where subgraph
+            // partitioning adds layout transposes that regress latency and alter FP32 rounding.
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            options.setIntraOpNumThreads(intraOpThreads);
+            options.setIntraOpNumThreads(Math.max(1, intraOpThreads));
             options.setInterOpNumThreads(1);
-            try {
-                options.addXnnpack(Map.of("intra_op_num_threads", Integer.toString(intraOpThreads)));
-            } catch (Throwable ignored) {
-                // Fall back to CPU EP when XNNPACK is unavailable on this build/ABI.
-            }
+            options.addConfigEntry("session.intra_op.allow_spinning", "0");
+            options.addConfigEntry("session.inter_op.allow_spinning", "0");
             return options;
         } catch (OrtException | RuntimeException error) {
             options.close();
