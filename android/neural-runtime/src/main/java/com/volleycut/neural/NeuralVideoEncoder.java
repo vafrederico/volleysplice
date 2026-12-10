@@ -8,6 +8,7 @@ import android.media.*;
 import android.os.SystemClock;
 import com.volleycut.video.DecodedVideoColor;
 import com.volleycut.video.AnalysisVideoDecoder;
+import com.volleycut.video.NativeYuvArea;
 import com.volleycut.video.NearestFrameSelection;
 import com.volleycut.video.YuvColorConversion;
 import org.json.*;
@@ -257,6 +258,27 @@ public class NeuralVideoEncoder {
     }
 
     public static float[] quality(float[] chw, int size, Rect bounds, double[] roi) {
+        if (NativeYuvArea.AVAILABLE) {
+            int width = (int) Math.round(roi[2] * bounds.width());
+            int height = (int) Math.round(roi[3] * bounds.height());
+            double scale = Math.min((double) size / width, (double) size / height);
+            int w = (int) Math.round(width * scale);
+            int h = (int) Math.round(height * scale);
+            int left = (size - w) / 2;
+            int top = (size - h) / 2;
+            if (size > 0 && w > 0 && h > 0 && left >= 0 && top >= 0
+                    && left + w <= size && top + h <= size
+                    && chw != null && chw.length >= 3 * size * size) {
+                float[] out = new float[6];
+                NativeYuvArea.neuralQuality(chw, size, left, top, w, h, out);
+                return out;
+            }
+        }
+        return qualityJava(chw, size, bounds, roi);
+    }
+
+    /** Portable Java fallback and exact parity reference for {@link #quality}. */
+    public static float[] qualityJava(float[] chw, int size, Rect bounds, double[] roi) {
         int width=(int)Math.round(roi[2]*bounds.width()), height=(int)Math.round(roi[3]*bounds.height());
         double scale=Math.min((double)size/width,(double)size/height);
         int w=(int)Math.round(width*scale), h=(int)Math.round(height*scale);
@@ -286,6 +308,46 @@ public class NeuralVideoEncoder {
         prepare(image,output,size,roi,color,0);
     }
     public static void prepare(Image image,float[] output,int size,double[] roi,YuvColorConversion color,int rotation) {
+        if(rotation!=0 && rotation!=90 && rotation!=180 && rotation!=270) throw new IllegalArgumentException("Unsupported rotation");
+        if (NativeYuvArea.AVAILABLE) {
+            Image.Plane[] sourcePlanes = image.getPlanes();
+            if (sourcePlanes.length >= 3) {
+                ByteBuffer yBuf = sourcePlanes[0].getBuffer();
+                ByteBuffer uBuf = sourcePlanes[1].getBuffer();
+                ByteBuffer vBuf = sourcePlanes[2].getBuffer();
+                if (yBuf.isDirect() && uBuf.isDirect() && vBuf.isDirect()) {
+                    Rect sourceBounds = image.getCropRect();
+                    Rect bounds = orientedBounds(sourceBounds, rotation);
+                    int x0 = bounds.left + (int) Math.round(roi[0] * bounds.width());
+                    int y0 = bounds.top + (int) Math.round(roi[1] * bounds.height());
+                    int width = (int) Math.round(roi[2] * bounds.width());
+                    int height = (int) Math.round(roi[3] * bounds.height());
+                    double scale = Math.min((double) size / width, (double) size / height);
+                    int rw = (int) Math.round(width * scale);
+                    int rh = (int) Math.round(height * scale);
+                    int left = (size - rw) / 2;
+                    int top = (size - rh) / 2;
+                    int[] geometry = {
+                            sourceBounds.left, sourceBounds.top, sourceBounds.width(), sourceBounds.height(),
+                            x0, y0, width, height, rw, rh, left, top, size, rotation
+                    };
+                    NativeYuvArea.neuralPrepare(
+                            yBuf, sourcePlanes[0].getRowStride(), sourcePlanes[0].getPixelStride(),
+                            yBuf.position(), yBuf.limit(),
+                            uBuf, sourcePlanes[1].getRowStride(), sourcePlanes[1].getPixelStride(),
+                            uBuf.position(), uBuf.limit(),
+                            vBuf, sourcePlanes[2].getRowStride(), sourcePlanes[2].getPixelStride(),
+                            vBuf.position(), vBuf.limit(),
+                            geometry, color.nativeTables(), output);
+                    return;
+                }
+            }
+        }
+        prepareJava(image, output, size, roi, color, rotation);
+    }
+
+    /** Portable Java fallback and exact parity reference for {@link #prepare}. */
+    public static void prepareJava(Image image,float[] output,int size,double[] roi,YuvColorConversion color,int rotation) {
         if(rotation!=0 && rotation!=90 && rotation!=180 && rotation!=270) throw new IllegalArgumentException("Unsupported rotation");
         Rect sourceBounds=image.getCropRect();
         Rect bounds=orientedBounds(sourceBounds,rotation);
