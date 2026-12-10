@@ -37,7 +37,7 @@ public final class YuvColorConversion {
     }
 
     // The native kernel uses these exact rounded coefficients, not another matrix.
-    int[] nativeTables() { return nativeTables; }
+    public int[] nativeTables() { return nativeTables; }
 
     public static YuvColorConversion of(int standard, int range) {
         int matrix = switch (standard) {
