@@ -97,11 +97,38 @@ final class VideoToolboxDecoder {
     /// (e.g., HDR HLG/PQ, >8-bit, Dolby Vision, non-H.264/HEVC, fragmented/encrypted MP4,
     /// multiple sample descriptions, or edit-list clipping).
     static func prepare(url: URL) async throws -> PreparedSource? {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+        try Task.checkCancellation()
+        guard url.isFileURL,
+              let descriptor = try? Mp4FileDescriptor(url: url),
+              let trackIndex = Mp4TrackIndex.parse(
+                  descriptor: descriptor,
+                  wantVideo: true,
+                  wantAudio: false
+              )?.videoTrack else {
             return nil
         }
-        let formats = try await track.load(.formatDescriptions)
+
+        guard trackIndex.sampleCount > 0,
+              trackIndex.naluLengthSize >= 1,
+              trackIndex.naluLengthSize <= 4,
+              trackIndex.mimeType != "video/dolby-vision" else {
+            return nil
+        }
+
+        let asset = AVURLAsset(url: url)
+        let track: AVAssetTrack
+        let formats: [CMFormatDescription]
+        do {
+            guard let loadedTrack = try await asset.loadTracks(withMediaType: .video).first else {
+                return nil
+            }
+            track = loadedTrack
+            formats = try await track.load(.formatDescriptions)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
         guard formats.count == 1 else {
             return nil
         }
@@ -144,22 +171,6 @@ final class VideoToolboxDecoder {
             formatDescription,
             extensionKey: kCMFormatDescriptionExtension_ColorPrimaries
         )
-
-        guard let descriptor = try? Mp4FileDescriptor(url: url),
-              let trackIndex = Mp4TrackIndex.parse(
-                  descriptor: descriptor,
-                  wantVideo: true,
-                  wantAudio: false
-              )?.videoTrack else {
-            return nil
-        }
-
-        guard trackIndex.sampleCount > 0,
-              trackIndex.naluLengthSize >= 1,
-              trackIndex.naluLengthSize <= 4,
-              trackIndex.mimeType != "video/dolby-vision" else {
-            return nil
-        }
 
         let codecMatches = (subtype == kCMVideoCodecType_H264 && trackIndex.codec == .avc)
             || (subtype == kCMVideoCodecType_HEVC && trackIndex.codec == .hevc)
