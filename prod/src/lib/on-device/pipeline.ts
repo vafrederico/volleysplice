@@ -494,8 +494,12 @@ export async function extractBrowserFeatures(
               crop,
             };
             sample.close();
-            pendingFeatures.push(workerClient.extract(frame, metadata));
-            if (pendingFeatures.length >= 2) await consumeOldest();
+            const pending = workerClient.extract(frame, metadata);
+            // Observe early rejection while the decoder or image worker is
+            // still busy. consumeOldest propagates the error in row order.
+            void pending.catch(() => {});
+            pendingFeatures.push(pending);
+            if (pendingFeatures.length >= workerClient.maxInFlight) await consumeOldest();
           }
           while (pendingFeatures.length > 0) await consumeOldest();
         } finally {

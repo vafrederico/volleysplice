@@ -1,5 +1,5 @@
 import { ANALYSIS_HEIGHT, ANALYSIS_WIDTH, FRAME_FEATURE_NAMES } from "./feature-schema.ts";
-import { runtimeAssetUrl } from "../runtime-assets";
+import { runtimeAssetUrl } from "../runtime-assets.ts";
 import type { VisualReductionInput } from "./visual-feature-reductions.ts";
 
 const PIXELS = ANALYSIS_WIDTH * ANALYSIS_HEIGHT;
