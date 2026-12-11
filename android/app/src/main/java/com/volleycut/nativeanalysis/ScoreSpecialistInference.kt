@@ -55,6 +55,7 @@ internal object ScoreSpecialistInference {
         modelId: String = FeatureSchema.MODEL_ID,
         pipeline: NeuralRallyPipeline? = null,
         rangeIds: List<String>? = null,
+        @Suppress("UNUSED_PARAMETER") sortedVideoPresentationUs: LongArray? = null,
     ): Result {
         val started = System.nanoTime()
         val duration = media.durationSeconds()

@@ -12,11 +12,14 @@ import android.provider.OpenableColumns;
 import org.json.JSONException;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 final class AnalysisEngine {
     private final Context context;
@@ -133,95 +136,147 @@ final class AnalysisEngine {
         profile.put("cache/visual_read", elapsedMilliseconds(cacheReadStarted));
         AnalysisTypes.VideoFeatures video;
         NativeFeatureCache.VisualWriter visualWriter = cache.newVisualWriter(cachedVisual);
-        if (!stages.videoFeatures()) {
-            if (stages.inference()) {
-                if (!cachedVisual.complete() || cachedVisual.rows() <= 0) {
-                    throw new IOException(
-                            "Inference without video features requires a complete matching feature cache"
-                    );
+        double[] times;
+        double analyzedDurationSeconds;
+        NativeAudioDecoder.Result audio;
+        SpeculativeAudioTask speculativeAudio = null;
+        try {
+            if (!stages.videoFeatures()) {
+                if (stages.inference()) {
+                    if (!cachedVisual.complete() || cachedVisual.rows() <= 0) {
+                        throw new IOException(
+                                "Inference without video features requires a complete matching feature cache"
+                        );
+                    }
+                    progress.onProgress("video", 1, String.format(
+                            Locale.US, "Skipped video generation; loaded %,d cached rows", cachedVisual.rows()
+                    ));
+                    video = cachedVideoFeatures(cachedVisual);
+                } else {
+                    progress.onProgress("video", 1, "Video feature generation not selected");
+                    video = emptyVideoFeatures(requestedTimes, analysisWindow.end());
                 }
+            } else if (cachedVisual.complete() && cachedVisual.rows() > 0) {
                 progress.onProgress("video", 1, String.format(
-                        Locale.US, "Skipped video generation; loaded %,d cached rows", cachedVisual.rows()
+                        Locale.US, "Loaded %,d cached visual feature rows", cachedVisual.rows()
                 ));
                 video = cachedVideoFeatures(cachedVisual);
             } else {
-                progress.onProgress("video", 1, "Video feature generation not selected");
-                video = emptyVideoFeatures(requestedTimes, analysisWindow.end());
-            }
-        } else if (cachedVisual.complete() && cachedVisual.rows() > 0) {
-            progress.onProgress("video", 1, String.format(
-                    Locale.US, "Loaded %,d cached visual feature rows", cachedVisual.rows()
-            ));
-            video = cachedVideoFeatures(cachedVisual);
-        } else {
-            if (cachedVisual.rows() > 0) {
-                progress.onProgress("video", 0, String.format(
-                        Locale.US, "Resuming after %,d cached visual feature rows",
-                        cachedVisual.rows()
-                ));
-            }
-            progress.onProgress("video-preparing", 0,
-                    "Preparing image analysis. Frame scanning starts after setup.");
-            try (SharedVideoFrameConsumer shared = rallyOverride != null && cachedVisual.rows() == 0
-                    ? rallyOverride.prepareSharedVideo(media, roi, analysisWindow,
-                            sourceFrameLimit, cancelled::get) : null) {
-                video = new NativeVideoDecoder(context).decode(
-                        uri, media, roi, requestedTimes, sourceFrameLimit, decoderOptions,
-                        cachedVisual, visualWriter, progress, cancelled::get, shared
-                );
-                visualWriter.finish(video);
-            } catch (IOException | RuntimeException error) {
-                visualWriter.checkpoint();
-                throw error;
-            }
-        }
-        profile.put("cache/visual_write", visualWriter.writeMilliseconds());
-        double[] times = video.analysisTimes();
-        double analyzedDurationSeconds = Math.min(
-                analysisWindow.end(), video.analyzedDurationSeconds()
-        );
-        timings.put("video_decode_and_features", stages.videoFeatures() ? elapsedMs(stage) : 0L);
-        appendProfile(profile, "video/", video.profileMilliseconds());
-        profile.put("video/thread_cpu", video.threadCpuMilliseconds());
-        profile.put("video/mean_sample_timestamp_error", video.meanSampleTimestampErrorMilliseconds());
-        profile.put("video/max_sample_timestamp_error", video.maxSampleTimestampErrorMilliseconds());
-
-        stage = System.nanoTime();
-        progress.onProgress("audio", 0, "Checking audio feature cache");
-        cacheReadStarted = System.nanoTime();
-        float[] cachedAudio = cache.loadAudio(times.length);
-        profile.put("cache/audio_read", elapsedMilliseconds(cacheReadStarted));
-        NativeAudioDecoder.Result audio;
-        if (!stages.audioFeatures()) {
-            if (stages.inference()) {
-                if (cachedAudio == null) {
-                    throw new IOException(
-                            "Inference without audio features requires a complete matching feature cache"
+                boolean runAudioInParallel = stages.audioFeatures()
+                        && sourceFrameLimit == FeatureSchema.FULL_SOURCE_FRAME_LIMIT
+                        && !cachedVisual.complete()
+                        && cache.loadAudio(requestedTimes.length) == null;
+                if (runAudioInParallel) {
+                    AnalysisTypes.AnalysisWindow speculativeWindow = new AnalysisTypes.AnalysisWindow(
+                            analysisWindow.start(), analysisWindow.end()
+                    );
+                    speculativeAudio = new SpeculativeAudioTask(
+                            (audioProgress, audioCancelled) -> new NativeAudioDecoder(context).decode(
+                                    uri,
+                                    speculativeWindow,
+                                    requestedTimes,
+                                    audioDecoderMode,
+                                    audioProgress,
+                                    audioCancelled
+                            ),
+                            progress,
+                            cancelled::get
                     );
                 }
-                progress.onProgress("audio", 1, "Skipped audio generation; loaded cached features");
-                audio = cachedAudioFeatures(cachedAudio);
-            } else {
-                progress.onProgress("audio", 1, "Audio feature generation not selected");
-                audio = emptyAudioFeatures(times.length);
+                if (cachedVisual.rows() > 0) {
+                    progress.onProgress("video", 0, String.format(
+                            Locale.US, "Resuming after %,d cached visual feature rows",
+                            cachedVisual.rows()
+                    ));
+                }
+                progress.onProgress("video-preparing", 0,
+                        "Preparing image analysis. Frame scanning starts after setup.");
+                try (SharedVideoFrameConsumer shared = rallyOverride != null && cachedVisual.rows() == 0
+                        ? rallyOverride.prepareSharedVideo(media, roi, analysisWindow,
+                                sourceFrameLimit, cancelled::get) : null) {
+                    video = new NativeVideoDecoder(context).decode(
+                            uri, media, roi, requestedTimes, sourceFrameLimit, decoderOptions,
+                            cachedVisual, visualWriter, progress, cancelled::get, shared
+                    );
+                    visualWriter.finish(video);
+                } catch (IOException | RuntimeException error) {
+                    visualWriter.checkpoint();
+                    throw error;
+                }
             }
-        } else if (cachedAudio != null) {
-            progress.onProgress("audio", 1, "Loaded cached audio features");
-            audio = cachedAudioFeatures(cachedAudio);
-        } else {
-            audio = new NativeAudioDecoder(context).decode(
-                    uri,
-                    new AnalysisTypes.AnalysisWindow(analysisWindow.start(), analyzedDurationSeconds),
-                    times,
-                    audioDecoderMode,
-                    progress,
-                    cancelled::get
+            profile.put("cache/visual_write", visualWriter.writeMilliseconds());
+            times = video.analysisTimes();
+            analyzedDurationSeconds = Math.min(
+                    analysisWindow.end(), video.analyzedDurationSeconds()
             );
-            long cacheWriteStarted = System.nanoTime();
-            progress.onProgress("audio", 0.995, "Saving audio features to local cache");
-            cache.storeAudio(audio.features(), times.length);
-            profile.put("cache/audio_write", elapsedMilliseconds(cacheWriteStarted));
-            progress.onProgress("audio", 1, "Audio feature generation complete");
+            timings.put("video_decode_and_features", stages.videoFeatures() ? elapsedMs(stage) : 0L);
+            appendProfile(profile, "video/", video.profileMilliseconds());
+            profile.put("video/thread_cpu", video.threadCpuMilliseconds());
+            profile.put("video/mean_sample_timestamp_error", video.meanSampleTimestampErrorMilliseconds());
+            profile.put("video/max_sample_timestamp_error", video.maxSampleTimestampErrorMilliseconds());
+
+            stage = System.nanoTime();
+            boolean speculativeMatches = speculativeAudio != null
+                    && !cancelled.get()
+                    && times.length == requestedTimes.length
+                    && Math.abs(analyzedDurationSeconds - analysisWindow.end()) <= 1e-6
+                    && Arrays.equals(times, requestedTimes);
+            if (speculativeMatches) {
+                profile.put("cache/audio_read", 0.0);
+                SpeculativeAudioTask activeAudio = speculativeAudio;
+                speculativeAudio = null;
+                audio = activeAudio.awaitResult();
+                long cacheWriteStarted = System.nanoTime();
+                progress.onProgress("audio", 0.995, "Saving audio features to local cache");
+                cache.storeAudio(audio.features(), times.length);
+                profile.put("cache/audio_write", elapsedMilliseconds(cacheWriteStarted));
+                progress.onProgress("audio", 1, "Audio feature generation complete");
+                profile.put("audio/audio_pipeline_wall", activeAudio.wallMilliseconds());
+            } else {
+                if (speculativeAudio != null) {
+                    speculativeAudio.cancelAndJoin();
+                    speculativeAudio = null;
+                }
+                progress.onProgress("audio", 0, "Checking audio feature cache");
+                cacheReadStarted = System.nanoTime();
+                float[] cachedAudio = cache.loadAudio(times.length);
+                profile.put("cache/audio_read", elapsedMilliseconds(cacheReadStarted));
+                if (!stages.audioFeatures()) {
+                    if (stages.inference()) {
+                        if (cachedAudio == null) {
+                            throw new IOException(
+                                    "Inference without audio features requires a complete matching feature cache"
+                            );
+                        }
+                        progress.onProgress("audio", 1, "Skipped audio generation; loaded cached features");
+                        audio = cachedAudioFeatures(cachedAudio);
+                    } else {
+                        progress.onProgress("audio", 1, "Audio feature generation not selected");
+                        audio = emptyAudioFeatures(times.length);
+                    }
+                } else if (cachedAudio != null) {
+                    progress.onProgress("audio", 1, "Loaded cached audio features");
+                    audio = cachedAudioFeatures(cachedAudio);
+                } else {
+                    audio = new NativeAudioDecoder(context).decode(
+                            uri,
+                            new AnalysisTypes.AnalysisWindow(analysisWindow.start(), analyzedDurationSeconds),
+                            times,
+                            audioDecoderMode,
+                            progress,
+                            cancelled::get
+                    );
+                    long cacheWriteStarted = System.nanoTime();
+                    progress.onProgress("audio", 0.995, "Saving audio features to local cache");
+                    cache.storeAudio(audio.features(), times.length);
+                    profile.put("cache/audio_write", elapsedMilliseconds(cacheWriteStarted));
+                    progress.onProgress("audio", 1, "Audio feature generation complete");
+                }
+            }
+        } finally {
+            if (speculativeAudio != null) {
+                speculativeAudio.cancelAndJoin();
+            }
         }
         timings.put("audio_decode_and_features", stages.audioFeatures() ? elapsedMs(stage) : 0L);
         appendProfile(profile, "audio/", audio.profileMilliseconds());
@@ -621,6 +676,156 @@ final class AnalysisEngine {
             return Long.parseLong(value);
         } catch (NumberFormatException ignored) {
             return 0;
+        }
+    }
+
+    static final class GatedAudioProgressListener implements AnalysisTypes.ProgressListener {
+        private static final double MAX_PRE_CACHE_FRACTION = 0.99;
+        private final AnalysisTypes.ProgressListener delegate;
+        private final Object lock = new Object();
+        private boolean gateOpen;
+        private boolean discarded;
+        private boolean hasPending;
+        private String pendingStage;
+        private double pendingFraction;
+        private String pendingDetail;
+        private double highestForwarded = -1.0;
+
+        GatedAudioProgressListener(AnalysisTypes.ProgressListener delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void onProgress(String stage, double fraction, String detail) {
+            synchronized (lock) {
+                if (discarded) return;
+                double clamped = Math.max(0.0, Math.min(MAX_PRE_CACHE_FRACTION, fraction));
+                if (!gateOpen) {
+                    pendingStage = stage;
+                    pendingFraction = clamped;
+                    pendingDetail = detail;
+                    hasPending = true;
+                    return;
+                }
+                forwardLocked(stage, clamped, detail);
+            }
+        }
+
+        void openGate() {
+            synchronized (lock) {
+                if (discarded || gateOpen) return;
+                gateOpen = true;
+                if (hasPending) {
+                    forwardLocked(pendingStage, pendingFraction, pendingDetail);
+                    hasPending = false;
+                } else {
+                    forwardLocked("audio", 0.0, "Waiting for audio feature extraction");
+                }
+            }
+        }
+
+        void discard() {
+            synchronized (lock) {
+                discarded = true;
+                gateOpen = false;
+                hasPending = false;
+            }
+        }
+
+        private void forwardLocked(String stage, double fraction, String detail) {
+            double monotonic = Math.max(highestForwarded, fraction);
+            highestForwarded = monotonic;
+            delegate.onProgress(stage, monotonic, detail);
+        }
+    }
+
+    static final class SpeculativeAudioTask {
+        @FunctionalInterface
+        interface Runner {
+            NativeAudioDecoder.Result run(
+                    AnalysisTypes.ProgressListener progress,
+                    BooleanSupplier cancelled
+            ) throws IOException;
+        }
+
+        private final GatedAudioProgressListener gatedProgress;
+        private final AtomicBoolean localCancelled = new AtomicBoolean(false);
+        private final AtomicReference<NativeAudioDecoder.Result> result = new AtomicReference<>();
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final Thread thread;
+        private volatile double wallMilliseconds;
+        private boolean joined;
+
+        SpeculativeAudioTask(
+                Runner runner,
+                AnalysisTypes.ProgressListener progress,
+                BooleanSupplier externalCancelled
+        ) {
+            this.gatedProgress = new GatedAudioProgressListener(progress);
+            this.thread = new Thread(() -> {
+                long started = System.nanoTime();
+                try {
+                    NativeAudioDecoder.Result decoded = runner.run(
+                            gatedProgress,
+                            () -> externalCancelled.getAsBoolean() || localCancelled.get()
+                    );
+                    result.set(decoded);
+                } catch (Throwable error) {
+                    failure.set(error);
+                } finally {
+                    wallMilliseconds = (System.nanoTime() - started) / 1_000_000.0;
+                }
+            }, "VolleySplice-Audio");
+            this.thread.start();
+        }
+
+        NativeAudioDecoder.Result awaitResult() throws IOException {
+            gatedProgress.openGate();
+            joinUninterruptibly();
+            Throwable error = failure.get();
+            if (error != null) {
+                if (error instanceof IOException ioError) throw ioError;
+                if (error instanceof RuntimeException runtimeError) throw runtimeError;
+                if (error instanceof Error fatalError) throw fatalError;
+                throw new IOException("Audio decoding failed", error);
+            }
+            NativeAudioDecoder.Result decoded = result.get();
+            if (decoded == null) {
+                throw new IOException("Audio decoding produced no result");
+            }
+            return decoded;
+        }
+
+        double wallMilliseconds() {
+            return wallMilliseconds;
+        }
+
+        void cancelAndJoin() {
+            gatedProgress.discard();
+            localCancelled.set(true);
+            if (!joined) {
+                thread.interrupt();
+                joinUninterruptibly();
+            }
+        }
+
+        private void joinUninterruptibly() {
+            if (joined) return;
+            boolean interrupted = false;
+            try {
+                while (thread.isAlive()) {
+                    try {
+                        thread.join();
+                    } catch (InterruptedException ignored) {
+                        interrupted = true;
+                        localCancelled.set(true);
+                        thread.interrupt();
+                    }
+                }
+                joined = true;
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
         }
     }
 }

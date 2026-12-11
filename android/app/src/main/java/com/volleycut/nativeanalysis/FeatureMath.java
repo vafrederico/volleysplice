@@ -2,7 +2,6 @@ package com.volleycut.nativeanalysis;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 
 final class FeatureMath {
@@ -64,13 +63,57 @@ final class FeatureMath {
 
     static float quantile(float[] values, double percentile) {
         if (values.length == 0) return 0;
-        float[] sorted = values.clone();
-        Arrays.sort(sorted);
-        double position = (sorted.length - 1) * Math.max(0, Math.min(1, percentile));
+        float[] work = values.clone();
+        double position = (work.length - 1) * Math.max(0, Math.min(1, percentile));
         int lower = (int) Math.floor(position);
         int upper = (int) Math.ceil(position);
         double weight = position - lower;
-        return (float) (sorted[lower] * (1 - weight) + sorted[upper] * weight);
+        quickSelect(work, 0, work.length - 1, lower);
+        float lowerValue = work[lower];
+        float upperValue = lowerValue;
+        if (upper > lower) {
+            upperValue = work[lower + 1];
+            for (int i = lower + 2; i < work.length; i++) {
+                if (Float.compare(work[i], upperValue) < 0) upperValue = work[i];
+            }
+        }
+        return (float) (lowerValue * (1 - weight) + upperValue * weight);
+    }
+
+    private static void quickSelect(float[] values, int left, int right, int target) {
+        while (left < right) {
+            int mid = (left + right) >>> 1;
+            if (Float.compare(values[mid], values[left]) < 0) swap(values, left, mid);
+            if (Float.compare(values[right], values[left]) < 0) swap(values, left, right);
+            if (Float.compare(values[right], values[mid]) < 0) swap(values, mid, right);
+            float pivot = values[mid];
+            int lt = left;
+            int i = left;
+            int gt = right;
+            while (i <= gt) {
+                int cmp = Float.compare(values[i], pivot);
+                if (cmp < 0) {
+                    swap(values, lt++, i++);
+                } else if (cmp > 0) {
+                    swap(values, i, gt--);
+                } else {
+                    i++;
+                }
+            }
+            if (target < lt) {
+                right = lt - 1;
+            } else if (target > gt) {
+                left = gt + 1;
+            } else {
+                return;
+            }
+        }
+    }
+
+    private static void swap(float[] values, int a, int b) {
+        float tmp = values[a];
+        values[a] = values[b];
+        values[b] = tmp;
     }
 
     static float[] rollingMean(float[] values, int windowSamples, boolean future) {
@@ -96,22 +139,60 @@ final class FeatureMath {
             return single;
         }
         float[] result = new float[values.length];
-        Integer[] order = new Integer[rows];
+        int[] order = new int[rows];
+        int[] scratch = new int[rows];
+        float[] colValues = new float[rows];
         for (int column = 0; column < columns; column++) {
-            for (int row = 0; row < rows; row++) order[row] = row;
-            int selectedColumn = column;
-            Arrays.sort(order, Comparator.comparingDouble(row -> values[row * columns + selectedColumn]));
+            for (int row = 0; row < rows; row++) {
+                order[row] = row;
+                colValues[row] = values[row * columns + column];
+            }
+            mergeSortIndices(order, scratch, colValues, 0, rows);
             int start = 0;
             while (start < rows) {
-                float value = values[order[start] * columns + column];
+                float value = colValues[order[start]];
                 int end = start + 1;
-                while (end < rows && values[order[end] * columns + column] == value) end++;
+                while (end < rows && colValues[order[end]] == value) end++;
                 float midrank = (float) ((start + end - 1) / 2.0 / (rows - 1));
                 for (int i = start; i < end; i++) result[order[i] * columns + column] = midrank;
                 start = end;
             }
         }
         return result;
+    }
+
+    private static void mergeSortIndices(int[] order, int[] scratch, float[] values, int left, int right) {
+        int length = right - left;
+        if (length <= 24) {
+            for (int i = left + 1; i < right; i++) {
+                int key = order[i];
+                float keyValue = values[key];
+                int j = i - 1;
+                while (j >= left && Float.compare(values[order[j]], keyValue) > 0) {
+                    order[j + 1] = order[j];
+                    j--;
+                }
+                order[j + 1] = key;
+            }
+            return;
+        }
+        int mid = (left + right) >>> 1;
+        mergeSortIndices(order, scratch, values, left, mid);
+        mergeSortIndices(order, scratch, values, mid, right);
+        if (Float.compare(values[order[mid - 1]], values[order[mid]]) <= 0) return;
+        System.arraycopy(order, left, scratch, left, length);
+        int i = left;
+        int j = mid;
+        int out = left;
+        while (i < mid && j < right) {
+            if (Float.compare(values[scratch[i]], values[scratch[j]]) <= 0) {
+                order[out++] = scratch[i++];
+            } else {
+                order[out++] = scratch[j++];
+            }
+        }
+        while (i < mid) order[out++] = scratch[i++];
+        while (j < right) order[out++] = scratch[j++];
     }
 
     static float[] contextualize(double[] times, float[] base, List<String> featureNames) {
@@ -140,11 +221,40 @@ final class FeatureMath {
         int blockColumns = columns * FeatureSchema.CONTEXT_OFFSETS_SECONDS.length;
         float[] output = new float[rows * blockColumns];
         operationStarted = System.nanoTime();
+        boolean monotonic = true;
+        for (int row = 1; row < rows; row++) {
+            if (!(times[row] >= times[row - 1])) {
+                monotonic = false;
+                break;
+            }
+        }
         for (int block = 0; block < FeatureSchema.CONTEXT_OFFSETS_SECONDS.length; block++) {
             int offset = FeatureSchema.CONTEXT_OFFSETS_SECONDS[block];
-            for (int row = 0; row < rows; row++) {
-                int source = nearestIndex(times, times[row] + offset);
-                System.arraycopy(ranked, source * columns, output, row * blockColumns + block * columns, columns);
+            if (monotonic) {
+                double firstTime = times[0];
+                double lastTime = times[rows - 1];
+                int right = 0;
+                for (int row = 0; row < rows; row++) {
+                    double target = times[row] + offset;
+                    int source;
+                    if (target <= firstTime) {
+                        source = 0;
+                    } else if (target >= lastTime) {
+                        source = rows - 1;
+                    } else {
+                        while (right < rows && times[right] < target) right++;
+                        int clampedRight = Math.min(rows - 1, right);
+                        int left = Math.max(0, clampedRight - 1);
+                        source = Math.abs(times[left] - target) <= Math.abs(times[clampedRight] - target)
+                                ? left : clampedRight;
+                    }
+                    System.arraycopy(ranked, source * columns, output, row * blockColumns + block * columns, columns);
+                }
+            } else {
+                for (int row = 0; row < rows; row++) {
+                    int source = nearestIndex(times, times[row] + offset);
+                    System.arraycopy(ranked, source * columns, output, row * blockColumns + block * columns, columns);
+                }
             }
         }
         double contextGatherMilliseconds = (System.nanoTime() - operationStarted) / 1_000_000.0;

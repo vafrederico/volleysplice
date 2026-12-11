@@ -9,6 +9,8 @@ import org.json.JSONObject
 import java.nio.FloatBuffer
 
 internal object NeuralServingRuntime {
+    private const val BATCH_SIZE = 16
+
     fun run(context: Context, uri: Uri, media: AnalysisTypes.MediaInfo, roi: AnalysisTypes.Roi,
             modelId: String, specialist: ServingSideOutput, pipeline: NeuralRallyPipeline?,
             progress: AnalysisTypes.ProgressListener, cancelled: () -> Boolean): ServingSideOutput {
@@ -27,12 +29,11 @@ internal object NeuralServingRuntime {
             val features = NeuralServingContract.features(output.rawFeatures, output.rows)
             val env = OrtEnvironment.getEnvironment()
             val candidates = output.candidates.toMutableList()
-            OrtSession.SessionOptions().use { options ->
-                options.setIntraOpNumThreads(4); options.setInterOpNumThreads(1)
+            NeuralRallyPipeline.createSessionOptions().use { options ->
                 env.createSession(bytes, options).use { session ->
-                    for (start in candidates.indices step 8) {
+                    for (start in candidates.indices step BATCH_SIZE) {
                         check(!cancelled() && !Thread.currentThread().isInterrupted) { "Analysis cancelled" }
-                        val count = minOf(8, candidates.size - start)
+                        val count = minOf(BATCH_SIZE, candidates.size - start)
                         val windows = FloatArray(count * 13 * 3843)
                         repeat(count) { row ->
                             NeuralServingContract.window(embedding.times(), embedding.tokens(), candidates[start + row].anchor, media.durationSeconds())

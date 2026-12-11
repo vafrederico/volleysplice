@@ -2,10 +2,9 @@ package com.volleycut.nativeanalysis;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class AudioFeatureExtractor {
     @FunctionalInterface
@@ -13,10 +12,40 @@ final class AudioFeatureExtractor {
         void onProgress(double fraction, String detail);
     }
 
+    private static final class FloatList {
+        private float[] values;
+        private int size;
+
+        FloatList(int initialCapacity) {
+            this.values = new float[Math.max(16, initialCapacity)];
+        }
+
+        void add(float value) {
+            if (size == values.length) {
+                values = Arrays.copyOf(values, values.length * 2);
+            }
+            values[size++] = value;
+        }
+
+        int size() {
+            return size;
+        }
+
+        boolean isEmpty() {
+            return size == 0;
+        }
+
+        float[] toArray() {
+            return Arrays.copyOf(values, size);
+        }
+    }
+
     static final int TARGET_SAMPLE_RATE = 16_000;
     private static final int FRAME_SAMPLES = 800;
     private static final double FRAME_SECONDS = 0.05;
     private static final int FFT_SIZE = 1024;
+    private static final int INITIAL_SOURCE_CAPACITY = 4096;
+    private static final int INITIAL_FEATURE_CAPACITY = 256;
     private static final int[][] BAND_BOUNDS = {
             {80, 250}, {250, 500}, {500, 1000},
             {1000, 2000}, {2000, 4000}, {4000, 7800}
@@ -24,19 +53,28 @@ final class AudioFeatureExtractor {
     private static final String[] BAND_LABELS = {
             "80_250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_7800"
     };
+    private static final Set<String> MEAN_POOLED = Set.of(
+            "audio_rms", "audio_noise_floor", "audio_snr", "audio_onset_cadence",
+            "audio_cadence_collapse", "audio_seconds_since_transient"
+    );
 
     private final Radix2Fft fft = new Radix2Fft(FFT_SIZE);
     private final NanoProfiler profiler = new NanoProfiler();
     private final float[] window = new float[FRAME_SAMPLES];
+    private final float[] fftInput = new float[FFT_SIZE];
     private final int[][] bandIndexes = new int[BAND_BOUNDS.length][];
-    private final ArrayList<Float> rms = new ArrayList<>();
-    private final ArrayList<Float> peak = new ArrayList<>();
-    private final ArrayList<Float> spectralFlux = new ArrayList<>();
-    private final List<ArrayList<Float>> bandPower = new ArrayList<>();
-    private float[] previousSpectrum;
+    private final FloatList rms = new FloatList(INITIAL_FEATURE_CAPACITY);
+    private final FloatList peak = new FloatList(INITIAL_FEATURE_CAPACITY);
+    private final FloatList spectralFlux = new FloatList(INITIAL_FEATURE_CAPACITY);
+    private final FloatList[] bandPower = new FloatList[BAND_BOUNDS.length];
+    private float[] currentSpectrum = new float[FFT_SIZE / 2 + 1];
+    private float[] previousSpectrum = new float[FFT_SIZE / 2 + 1];
+    private boolean hasPreviousSpectrum;
     private int sourceRate;
     private long nextSourceFrame;
-    private float[] sourceBuffer = new float[0];
+    private float[] sourceBuffer = new float[INITIAL_SOURCE_CAPACITY];
+    private int sourceHead;
+    private int sourceTail;
     private double sourcePosition;
     private final float[] outputFrame = new float[FRAME_SAMPLES];
     private int outputFrameLength;
@@ -54,29 +92,29 @@ final class AudioFeatureExtractor {
                 if (frequency >= BAND_BOUNDS[band][0] && frequency < BAND_BOUNDS[band][1]) indexes.add(bin);
             }
             bandIndexes[band] = indexes.stream().mapToInt(Integer::intValue).toArray();
-            bandPower.add(new ArrayList<>());
+            bandPower[band] = new FloatList(INITIAL_FEATURE_CAPACITY);
         }
     }
 
     void push(float[] mono, double timestampSeconds, int sampleRate) {
         long started = System.nanoTime();
         try {
-        if (sourceRate != 0 && sourceRate != sampleRate) {
-            throw new IllegalArgumentException("Audio sample rate changed within the source track");
-        }
-        sourceRate = sampleRate;
-        long startFrame = Math.round(timestampSeconds * sampleRate);
-        int primingFrames = (int) Math.min(mono.length, Math.max(0, -startFrame));
-        int presentedFrames = mono.length - primingFrames;
-        if (presentedFrames == 0) return;
-        long presentedStart = startFrame + primingFrames;
-        long gapFrames = Math.max(0, presentedStart - nextSourceFrame);
-        int overlapFrames = (int) Math.min(presentedFrames, Math.max(0, nextSourceFrame - presentedStart));
-        overlapTrimmedSamples += overlapFrames;
-        int trimFrames = primingFrames + overlapFrames;
-        if (gapFrames > 0) appendSilence(gapFrames);
-        if (trimFrames < mono.length) appendSource(Arrays.copyOfRange(mono, trimFrames, mono.length));
-        nextSourceFrame = Math.max(nextSourceFrame, presentedStart + presentedFrames);
+            if (sourceRate != 0 && sourceRate != sampleRate) {
+                throw new IllegalArgumentException("Audio sample rate changed within the source track");
+            }
+            sourceRate = sampleRate;
+            long startFrame = Math.round(timestampSeconds * sampleRate);
+            int primingFrames = (int) Math.min(mono.length, Math.max(0, -startFrame));
+            int presentedFrames = mono.length - primingFrames;
+            if (presentedFrames == 0) return;
+            long presentedStart = startFrame + primingFrames;
+            long gapFrames = Math.max(0, presentedStart - nextSourceFrame);
+            int overlapFrames = (int) Math.min(presentedFrames, Math.max(0, nextSourceFrame - presentedStart));
+            overlapTrimmedSamples += overlapFrames;
+            int trimFrames = primingFrames + overlapFrames;
+            if (gapFrames > 0) appendSilence(gapFrames);
+            if (trimFrames < mono.length) appendSource(mono, trimFrames, mono.length - trimFrames);
+            nextSourceFrame = Math.max(nextSourceFrame, presentedStart + presentedFrames);
         } finally {
             profiler.add("timeline_and_resample", System.nanoTime() - started);
         }
@@ -89,9 +127,10 @@ final class AudioFeatureExtractor {
     float[] finishAndPool(double[] analysisTimes, ProgressListener progress) {
         long finishStarted = System.nanoTime();
         progress.onProgress(0.82, "Flushing resampler + final FFT frames");
-        if (sourceBuffer.length > 0) {
-            while (sourcePosition < sourceBuffer.length) {
-                pushOutput(sourceBuffer[Math.min(sourceBuffer.length - 1, (int) Math.floor(sourcePosition))]);
+        int remaining = sourceTail - sourceHead;
+        if (remaining > 0) {
+            while (sourcePosition < remaining) {
+                pushOutput(sourceBuffer[sourceHead + Math.min(remaining - 1, (int) Math.floor(sourcePosition))]);
                 sourcePosition += sourceRate / (double) TARGET_SAMPLE_RATE;
             }
         }
@@ -100,7 +139,8 @@ final class AudioFeatureExtractor {
             processFrame(outputFrame);
             outputFrameLength = 0;
         }
-        float[] output = new float[analysisTimes.length * FeatureSchema.AUDIO.size()];
+        int audioColumns = FeatureSchema.AUDIO.size();
+        float[] output = new float[analysisTimes.length * audioColumns];
         if (rms.isEmpty()) {
             progress.onProgress(0.99, "No decoded audio frames to pool");
             profiler.add("finish_and_pool", System.nanoTime() - finishStarted);
@@ -113,14 +153,18 @@ final class AudioFeatureExtractor {
         double[] audioTimes = new double[rms.size()];
         for (int i = 0; i < audioTimes.length; i++) audioTimes[i] = (i + 0.5) * FRAME_SECONDS;
         double halfWidth = 0.5 / FeatureSchema.ANALYSIS_FPS;
-        List<String> meanPooled = List.of(
-                "audio_rms", "audio_noise_floor", "audio_snr", "audio_onset_cadence",
-                "audio_cadence_collapse", "audio_seconds_since_transient"
-        );
+        float[][] columnSources = new float[audioColumns][];
+        boolean[] isMeanPooled = new boolean[audioColumns];
+        for (int column = 1; column < audioColumns; column++) {
+            String name = FeatureSchema.AUDIO.get(column);
+            columnSources[column] = sources.get(name);
+            isMeanPooled[column] = MEAN_POOLED.contains(name);
+        }
         operationStarted = System.nanoTime();
         progress.onProgress(0.95, "Pooling audio features to 4 Hz video timestamps");
         for (int row = 0; row < analysisTimes.length; row++) {
-            output[row * FeatureSchema.AUDIO.size()] = 1;
+            int rowOffset = row * audioColumns;
+            output[rowOffset] = 1;
             int left = FeatureMath.lowerBound(audioTimes, analysisTimes[row] - halfWidth);
             int right = FeatureMath.upperBound(audioTimes, analysisTimes[row] + halfWidth);
             if (right <= left) {
@@ -129,13 +173,12 @@ final class AudioFeatureExtractor {
                 left = nearest;
                 right = nearest + 1;
             }
-            for (int column = 1; column < FeatureSchema.AUDIO.size(); column++) {
-                String name = FeatureSchema.AUDIO.get(column);
-                float[] source = sources.get(name);
-                float pooled = meanPooled.contains(name)
+            for (int column = 1; column < audioColumns; column++) {
+                float[] source = columnSources[column];
+                float pooled = isMeanPooled[column]
                         ? (float) FeatureMath.mean(source, left, right)
                         : max(source, left, right);
-                output[row * FeatureSchema.AUDIO.size() + column] = pooled;
+                output[rowOffset + column] = pooled;
             }
         }
         progress.onProgress(0.99, "Audio DSP complete; preparing feature cache");
@@ -144,33 +187,66 @@ final class AudioFeatureExtractor {
         return output;
     }
 
-    private void appendSource(float[] mono) {
-        float[] combined = Arrays.copyOf(sourceBuffer, sourceBuffer.length + mono.length);
-        System.arraycopy(mono, 0, combined, sourceBuffer.length, mono.length);
-        sourceBuffer = combined;
+    private void ensureSourceCapacity(int additional) {
+        int remaining = sourceTail - sourceHead;
+        if (remaining == 0) {
+            sourceHead = 0;
+            sourceTail = 0;
+        }
+        if (sourceTail + additional <= sourceBuffer.length) return;
+        if (sourceHead > 0 && remaining + additional <= sourceBuffer.length) {
+            System.arraycopy(sourceBuffer, sourceHead, sourceBuffer, 0, remaining);
+            sourceHead = 0;
+            sourceTail = remaining;
+            return;
+        }
+        int newCapacity = Math.max(remaining + additional, Math.max(INITIAL_SOURCE_CAPACITY, sourceBuffer.length * 2));
+        float[] grown = new float[newCapacity];
+        if (remaining > 0) System.arraycopy(sourceBuffer, sourceHead, grown, 0, remaining);
+        sourceBuffer = grown;
+        sourceHead = 0;
+        sourceTail = remaining;
+    }
+
+    private void appendSource(float[] mono, int offset, int length) {
+        ensureSourceCapacity(length);
+        System.arraycopy(mono, offset, sourceBuffer, sourceTail, length);
+        sourceTail += length;
+        drainSource();
+    }
+
+    private void drainSource() {
+        int sourceLength = sourceTail - sourceHead;
         double step = sourceRate / (double) TARGET_SAMPLE_RATE;
-        while (sourcePosition + 1 < sourceBuffer.length) {
+        while (sourcePosition + 1 < sourceLength) {
             int lower = (int) Math.floor(sourcePosition);
             double fraction = sourcePosition - lower;
-            double value = sourceBuffer[lower] * (1 - fraction) + sourceBuffer[lower + 1] * fraction;
+            double value = sourceBuffer[sourceHead + lower] * (1 - fraction)
+                    + sourceBuffer[sourceHead + lower + 1] * fraction;
             int quantized = (int) Math.round(value * 32768);
             pushOutput(Math.max(-32768, Math.min(32767, quantized)) / 32768f);
             sourcePosition += step;
         }
-        int consumed = Math.min(sourceBuffer.length, (int) Math.floor(sourcePosition));
+        int consumed = Math.min(sourceLength, (int) Math.floor(sourcePosition));
         if (consumed > 0) {
-            sourceBuffer = Arrays.copyOfRange(sourceBuffer, consumed, sourceBuffer.length);
+            sourceHead += consumed;
             sourcePosition -= consumed;
+            if (sourceHead == sourceTail) {
+                sourceHead = 0;
+                sourceTail = 0;
+            }
         }
     }
 
     private void appendSilence(long frameCount) {
         int blockSize = (int) Math.min(frameCount, Math.max(1, sourceRate));
-        float[] silence = new float[blockSize];
         long remaining = frameCount;
         while (remaining > 0) {
             int length = (int) Math.min(remaining, blockSize);
-            appendSource(length == blockSize ? silence : new float[length]);
+            ensureSourceCapacity(length);
+            Arrays.fill(sourceBuffer, sourceTail, sourceTail + length, 0f);
+            sourceTail += length;
+            drainSource();
             remaining -= length;
         }
     }
@@ -188,7 +264,6 @@ final class AudioFeatureExtractor {
         long started = System.nanoTime();
         double squareTotal = 0;
         float maximum = 0;
-        float[] fftInput = new float[FFT_SIZE];
         for (int i = 0; i < FRAME_SAMPLES; i++) {
             float value = frame[i];
             squareTotal += value * value;
@@ -197,25 +272,28 @@ final class AudioFeatureExtractor {
         }
         rms.add((float) Math.sqrt(squareTotal / FRAME_SAMPLES));
         peak.add(maximum);
-        float[] spectrum = fft.magnitudes(fftInput);
+        float[] spectrum = currentSpectrum;
+        fft.magnitudes(fftInput, spectrum);
         double spectrumTotal = 0;
         for (float value : spectrum) spectrumTotal += value;
         for (int band = 0; band < bandIndexes.length; band++) {
             double power = 0;
             for (int bin : bandIndexes[band]) power += spectrum[bin] * spectrum[bin];
-            bandPower.get(band).add((float) power);
+            bandPower[band].add((float) power);
         }
         double divisor = Math.max(spectrumTotal, 1e-8);
         for (int bin = 0; bin < spectrum.length; bin++) spectrum[bin] /= divisor;
         double fluxSquares = 0;
-        if (previousSpectrum != null) {
+        if (hasPreviousSpectrum) {
             for (int bin = 0; bin < spectrum.length; bin++) {
                 double difference = Math.max(spectrum[bin] - previousSpectrum[bin], 0);
                 fluxSquares += difference * difference;
             }
         }
         spectralFlux.add((float) Math.sqrt(fluxSquares));
+        currentSpectrum = previousSpectrum;
         previousSpectrum = spectrum;
+        hasPreviousSpectrum = true;
         profiler.add("fft_and_frame_features", System.nanoTime() - started);
     }
 
@@ -234,9 +312,9 @@ final class AudioFeatureExtractor {
     long overlapTrimmedSamples() { return overlapTrimmedSamples; }
 
     private Map<String, float[]> buildFrameFeatureSources() {
-        float[] rmsValues = toArray(rms);
-        float[] peakValues = toArray(peak);
-        float[] fluxValuesRaw = toArray(spectralFlux);
+        float[] rmsValues = rms.toArray();
+        float[] peakValues = peak.toArray();
+        float[] fluxValuesRaw = spectralFlux.toArray();
         int count = rmsValues.length;
         float[] rmsNovelty = new float[count];
         for (int i = 1; i < count; i++) rmsNovelty[i] = Math.max(rmsValues[i] - rmsValues[i - 1], 0);
@@ -255,14 +333,16 @@ final class AudioFeatureExtractor {
         float[] cadenceCollapse = new float[count];
         float[] elapsed = new float[count];
         Arrays.fill(elapsed, 10);
-        Double lastTime = null;
+        boolean hasLastTime = false;
+        double lastTime = 0;
         for (int i = 0; i < count; i++) {
             cadenceCollapse[i] = Math.max(cadence[i] - futureCadence[i], 0);
             double timestamp = (i + 0.5) * FRAME_SECONDS;
             if (contactLike[i] >= strongThreshold && peakRank[i] >= 0.6) {
                 lastTime = timestamp;
+                hasLastTime = true;
                 elapsed[i] = 0;
-            } else if (lastTime != null) elapsed[i] = (float) Math.min(10, timestamp - lastTime);
+            } else if (hasLastTime) elapsed[i] = (float) Math.min(10, timestamp - lastTime);
         }
         int noiseWindow = (int) Math.round(10 / FRAME_SECONDS);
         float[] noiseFloor = rollingPercentile(rmsValues, noiseWindow, 0.2);
@@ -289,8 +369,8 @@ final class AudioFeatureExtractor {
         float[] broadbandNumerator = new float[count];
         float[] broadbandDenominator = new float[count];
         float[] normalizedFluxSquares = new float[count];
-        for (int band = 0; band < bandPower.size(); band++) {
-            float[] power = toArray(bandPower.get(band));
+        for (int band = 0; band < bandPower.length; band++) {
+            float[] power = bandPower[band].toArray();
             float[] floor = rollingPercentile(power, noiseWindow, 0.2);
             float[] snrValues = new float[count];
             float[] bandFlux = new float[count];
@@ -318,27 +398,49 @@ final class AudioFeatureExtractor {
 
     static float[] rollingPercentile(float[] values, int window, double percentile) {
         float[] output = new float[values.length];
-        ArrayList<Float> sorted = new ArrayList<>();
+        if (values.length == 0) return output;
+        if (window <= 0) throw new IllegalArgumentException("Rolling percentile window must be positive");
+        float[] sorted = new float[Math.min(values.length, window)];
+        int size = 0;
         for (int i = 0; i < values.length; i++) {
-            int insertion = Collections.binarySearch(sorted, values[i]);
-            if (insertion < 0) insertion = -insertion - 1;
-            sorted.add(insertion, values[i]);
-            if (i >= window) {
-                int removal = Collections.binarySearch(sorted, values[i - window]);
-                sorted.remove(removal);
+            float newValue = values[i];
+            if (i < window) {
+                int insertion = Arrays.binarySearch(sorted, 0, size, newValue);
+                if (insertion < 0) insertion = -insertion - 1;
+                if (size > insertion) {
+                    System.arraycopy(sorted, insertion, sorted, insertion + 1, size - insertion);
+                }
+                sorted[insertion] = newValue;
+                size++;
+            } else {
+                float oldValue = values[i - window];
+                int cmp = Float.compare(newValue, oldValue);
+                if (cmp != 0) {
+                    int removal = Arrays.binarySearch(sorted, 0, size, oldValue);
+                    if (cmp < 0) {
+                        int insertion = Arrays.binarySearch(sorted, 0, removal, newValue);
+                        if (insertion < 0) insertion = -insertion - 1;
+                        if (removal > insertion) {
+                            System.arraycopy(sorted, insertion, sorted, insertion + 1, removal - insertion);
+                        }
+                        sorted[insertion] = newValue;
+                    } else {
+                        int insertion = Arrays.binarySearch(sorted, removal + 1, size, newValue);
+                        if (insertion < 0) insertion = -insertion - 1;
+                        int target = insertion - 1;
+                        if (target > removal) {
+                            System.arraycopy(sorted, removal + 1, sorted, removal, target - removal);
+                        }
+                        sorted[target] = newValue;
+                    }
+                }
             }
-            double position = (sorted.size() - 1) * percentile;
+            double position = (size - 1) * percentile;
             int lower = (int) Math.floor(position);
             int upper = (int) Math.ceil(position);
             double fraction = position - lower;
-            output[i] = (float) (sorted.get(lower) * (1 - fraction) + sorted.get(upper) * fraction);
+            output[i] = (float) (sorted[lower] * (1 - fraction) + sorted[upper] * fraction);
         }
-        return output;
-    }
-
-    private static float[] toArray(List<Float> values) {
-        float[] output = new float[values.size()];
-        for (int i = 0; i < values.size(); i++) output[i] = values.get(i);
         return output;
     }
 

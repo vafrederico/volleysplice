@@ -27,12 +27,47 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
     record Embedding(double[] times, FloatBuffer tokens) {}
     private Embedding servingEmbedding;
     String modelId() { return spec.optString("id"); }
+    static OrtSession.SessionOptions createSessionOptions() throws OrtException {
+        return createSessionOptions(
+                Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2))
+        );
+    }
+
+    /**
+     * Identical MobileNetV3 encoder options for both shared and independent paths so FP32
+     * embeddings stay bit-identical across decode modes while leaving CPU headroom for
+     * concurrent parallel video decoders and speculative audio.
+     */
+    static OrtSession.SessionOptions createEncoderSessionOptions() throws OrtException {
+        return createSessionOptions(
+                Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2))
+        );
+    }
+
+    static OrtSession.SessionOptions createSessionOptions(int intraOpThreads) throws OrtException {
+        OrtSession.SessionOptions options = new OrtSession.SessionOptions();
+        try {
+            // Use ORT CPU EP (MLAS) with graph optimizations and spinning disabled so
+            // concurrent video/audio decode threads are never starved by ORT busy-wait loops.
+            // Avoid XNNPACK on MobileNetV3 graphs with HardSwish/Einsum where subgraph
+            // partitioning adds layout transposes that regress latency and alter FP32 rounding.
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            options.setIntraOpNumThreads(Math.max(1, intraOpThreads));
+            options.setInterOpNumThreads(1);
+            options.addConfigEntry("session.intra_op.allow_spinning", "0");
+            options.addConfigEntry("session.inter_op.allow_spinning", "0");
+            return options;
+        } catch (OrtException | RuntimeException error) {
+            options.close();
+            throw error;
+        }
+    }
+
     Embedding servingEmbeddings(Uri uri, AnalysisTypes.Roi roi, double duration, double[] needed,
             AnalysisTypes.ProgressListener progress) throws Exception {
         if(servingEmbedding!=null && Arrays.stream(needed).allMatch(t -> Arrays.binarySearch(servingEmbedding.times(),t)>=0)) return servingEmbedding;
         OrtEnvironment env=OrtEnvironment.getEnvironment();
-        try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
-            options.setIntraOpNumThreads(4); options.setInterOpNumThreads(1);
+        try(OrtSession.SessionOptions options=createEncoderSessionOptions()) {
             JSONObject videoSpec=new JSONObject().put("id",modelId()+"-serving").put("videoUri",uri.toString())
                 .put("imageSize",224).put("sampleFps",2).put("seconds",duration).put("startSeconds",needed[0])
                 .put("requestedTimes",new JSONArray(needed)).put("dynamicPoolWeights",true)
@@ -86,7 +121,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             throw new IOException("Shared neural experiment requires MobileNet, unrotated input, zero start and full source frame limit");
         }
         double sampleStart=diagnostics?0:Math.floor(window.start()*2)/2;
-        shared=new SharedEmbeddingConsumer(root,family,spec.optString("id"),sampleStart,window.end(),
+        shared=new SharedEmbeddingConsumer(root,spec.optString("id"),sampleStart,window.end(),
                 new double[]{roi.x(),roi.y(),roi.width(),roi.height()},media.rotation(),
                 spec.optBoolean("capturePixelHashes",false),cancelled,
                 model("-encoder-fp32.onnx"),file(family+"-encoder-pool_weights.f32"),!diagnostics);
@@ -98,8 +133,22 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
         return result;
     }
     private static double ms(long start) {return (System.nanoTime()-start)/1e6;}
-    private static float scale(float value,JSONArray mean,JSONArray std,int c) throws JSONException {
-        return (float)Math.max(-10,Math.min(10,(value-mean.getDouble(c))/std.getDouble(c)));
+    private static float scale(float value,double[] mean,double[] std,int c) {
+        return (float)Math.max(-10,Math.min(10,(value-mean[c])/std[c]));
+    }
+    private static double[] toDoubleArray(JSONArray array) throws JSONException {
+        double[] values=new double[array.length()];
+        for(int i=0;i<values.length;i++) values[i]=array.getDouble(i);
+        return values;
+    }
+    private static float[][] extractQuality(JSONArray quality,int samples) throws JSONException {
+        float[][] result=new float[samples][6];
+        for(int i=0;i<samples;i++) {
+            JSONArray q=quality.getJSONArray(i);
+            float[] row=result[i];
+            for(int c=0;c<6;c++) row[c]=(float)q.getDouble(c);
+        }
+        return result;
     }
     public List<AnalysisTypes.Interval> run(Uri uri,AnalysisTypes.Roi roi,double[] times,float[] contextual,double duration,Map<String,Double> profile) throws IOException {
         return run(uri, roi, times, contextual, duration, profile, (stage, fraction, detail) -> {});
@@ -114,16 +163,16 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             String prefix=mobile?family:"dino";
             JSONObject config=new JSONObject(new String(
                 Files.readAllBytes(model("-pipeline.json").toPath()),StandardCharsets.UTF_8));
-            JSONArray mean=config.getJSONArray("mean"),std=config.getJSONArray("scale");
+            double[] meanArr=toDoubleArray(config.getJSONArray("mean"));
+            double[] stdArr=toDoubleArray(config.getJSONArray("scale"));
             int tokenDim=family.equals("mobile-large")?3840:mobile?2304:3840;
             int dimension=104+tokenDim+(mobile?8:0),n=times.length;
             if(n==0) return List.of();
-            if(mean.length()!=104+(mobile?8:0) || std.length()!=mean.length()) throw new IOException("Normalizer dimensions mismatch");
-            for(int c=0;c<mean.length();c++) if(!Double.isFinite(mean.getDouble(c)) || !Double.isFinite(std.getDouble(c)) || std.getDouble(c)<=0) throw new IOException("Invalid neural normalization");
+            if(meanArr.length!=104+(mobile?8:0) || stdArr.length!=meanArr.length) throw new IOException("Normalizer dimensions mismatch");
+            for(int c=0;c<meanArr.length;c++) if(!Double.isFinite(meanArr[c]) || !Double.isFinite(stdArr[c]) || stdArr[c]<=0) throw new IOException("Invalid neural normalization");
             if(FeatureSchema.BASE.size()!=104 || contextual.length!=n*520)throw new IOException("AV schema mismatch");
             OrtEnvironment env=OrtEnvironment.getEnvironment();
-            try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()) {
-                options.setIntraOpNumThreads(4);options.setInterOpNumThreads(1);
+            try(OrtSession.SessionOptions options=createSessionOptions()) {
                 JSONObject videoSpec=new JSONObject().put("id",spec.getString("id")).put("videoUri",uri.toString())
                     .put("imageSize",mobile?224:336).put("sampleFps",mobile?2:4).put("seconds",duration)
                     .put("roi",new JSONArray(new double[]{roi.x(),roi.y(),roi.width(),roi.height()})).put("quality",mobile)
@@ -141,7 +190,8 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                     profile.put("neural/shared_video_span",video.getDouble("totalMs"));
                 } else {
                     progress.onProgress("inference", .65, "Loading the selected image model; reusing cached motion and audio features");
-                    try(OrtSession encoder=env.createSession(model("-encoder-fp32.onnx").toString(),options)) {
+                    try(OrtSession.SessionOptions encoderOptions=createEncoderSessionOptions();
+                        OrtSession encoder=env.createSession(model("-encoder-fp32.onnx").toString(),encoderOptions)) {
                         profile.put("neural/encoder_load",ms(stage));
                         video=NeuralVideoEncoder.run(context,encoder,env,file("unused"),root,videoSpec,cancelled,
                                 (fraction, detail) -> progress.onProgress("inference", .65 + .30 * fraction, detail));
@@ -160,6 +210,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                 int samples=video.getInt("sampleCount");
                 if(tokens.remaining()!=samples*tokenDim)throw new IOException("Invalid token count");
                 JSONArray quality=video.getJSONArray("quality");
+                float[][] qualityArr=mobile?extractQuality(quality,samples):null;
                 double sampleStart=video.optDouble("startSeconds",0);
                 if(!diagnostics) {
                     double[] embeddingTimes=new double[samples];
@@ -168,7 +219,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                 }
                 // Production fuses one bounded halo chunk at a time. Diagnostic runs
                 // retain the full tensor for strict numerical qualification only.
-                float[] values=diagnostics?fuse(times,contextual,tokens,quality,mean,std,
+                float[] values=diagnostics?fuse(times,contextual,tokens,qualityArr,meanArr,stdArr,
                         0,n,tokenDim,mobile,samples,sampleStart):null;
                 if(diagnostics) writeFloats(file(spec.getString("id")+"-features.f32"),values);
                 report.put("featureRows",n).put("featureDimension",dimension);
@@ -181,7 +232,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                         int end=Math.min(n,core+128),left=Math.max(0,core-62),right=Math.min(n,end+62),count=right-left;
                         checkCancelled();
                         FloatBuffer chunk=FloatBuffer.wrap(diagnostics?Arrays.copyOfRange(values,left*dimension,right*dimension):
-                                fuse(times,contextual,tokens,quality,mean,std,left,right,tokenDim,mobile,samples,sampleStart));
+                                fuse(times,contextual,tokens,qualityArr,meanArr,stdArr,left,right,tokenDim,mobile,samples,sampleStart));
                         try(OnnxTensor input=OnnxTensor.createTensor(env,chunk,new long[]{1,count,dimension});
                             OrtSession.Result output=temporal.run(Map.of("features",input))) {
                             FloatBuffer logits=((OnnxTensor)output.get(0)).getFloatBuffer();
@@ -205,23 +256,27 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             }
         }catch(Exception error){throw new IOException("Neural pipeline failed",error);}
     }
-    static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,JSONArray quality,
-            JSONArray mean,JSONArray std,int left,int right,int tokenDim,boolean mobile,int samples,
-            double sampleStart) throws IOException,JSONException {
+    static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,float[][] qualityArr,
+            double[] meanArr,double[] stdArr,int left,int right,int tokenDim,boolean mobile,int samples,
+            double sampleStart) throws IOException {
         int dimension=104+tokenDim+(mobile?8:0);
         float[] values=new float[(right-left)*dimension];
+        FloatBuffer tokenView=tokens.duplicate();
+        double sampleRate=mobile?2:4;
         for(int row=left;row<right;row++) {
             int dst=(row-left)*dimension;
-            for(int c=0;c<104;c++) values[dst+c]=scale(contextual[row*520+208+c],mean,std,c);
-            int sample=(int)Math.floor((times[row]-sampleStart)*(mobile?2:4)+1e-8);
+            int contextOffset=row*520+208;
+            for(int c=0;c<104;c++) values[dst+c]=scale(contextual[contextOffset+c],meanArr,stdArr,c);
+            int sample=(int)Math.floor((times[row]-sampleStart)*sampleRate+1e-8);
             if(sample<0 || sample>=samples) throw new IOException("Uncovered AV timestamp");
-            for(int c=0;c<tokenDim;c++) values[dst+104+c]=tokens.get(sample*tokenDim+c);
+            tokenView.position(sample*tokenDim);
+            tokenView.get(values,dst+104,tokenDim);
             if(mobile) {
-                JSONArray q=quality.getJSONArray(sample);
-                for(int c=0;c<8;c++) {
-                    float v=c<6?(float)q.getDouble(c):c==6?(float)(times[row]-(sampleStart+sample/2.0)):1f;
-                    values[dst+104+tokenDim+c]=scale(v,mean,std,104+c);
-                }
+                float[] q=qualityArr[sample];
+                int qualityDst=dst+104+tokenDim;
+                for(int c=0;c<6;c++) values[qualityDst+c]=scale(q[c],meanArr,stdArr,104+c);
+                values[qualityDst+6]=scale((float)(times[row]-(sampleStart+sample/2.0)),meanArr,stdArr,110);
+                values[qualityDst+7]=scale(1f,meanArr,stdArr,111);
             }
         }
         return values;
