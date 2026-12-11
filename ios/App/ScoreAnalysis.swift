@@ -3,6 +3,46 @@ import CryptoKit
 
 enum ScoreAnalysis {
     struct Result: Sendable { var servingSide: ServingSideOutput; var sideSwitch: SideSwitchOutput?; var error: String? }
+
+    private final class SideSwitchProgressGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var buffered: [(Double, String)] = []
+        private let progress: @Sendable (Double, String) -> Void
+        private let stepProgress: @Sendable (AnalysisProgressEvent) -> Void
+
+        init(
+            progress: @escaping @Sendable (Double, String) -> Void,
+            stepProgress: @escaping @Sendable (AnalysisProgressEvent) -> Void
+        ) {
+            self.progress = progress
+            self.stepProgress = stepProgress
+        }
+
+        func emit(fraction: Double, detail: String) {
+            lock.lock()
+            if isOpen {
+                progress(0.86 + fraction * 0.14, detail)
+                stepProgress(.init(.sideSwitch, fraction: fraction * 0.98, detail: detail))
+            } else {
+                buffered.append((fraction, detail))
+            }
+            lock.unlock()
+        }
+
+        func open() {
+            lock.lock()
+            isOpen = true
+            let pending = buffered
+            buffered.removeAll(keepingCapacity: false)
+            for (fraction, detail) in pending {
+                progress(0.86 + fraction * 0.14, detail)
+                stepProgress(.init(.sideSwitch, fraction: fraction * 0.98, detail: detail))
+            }
+            lock.unlock()
+        }
+    }
+
     static func prepare(project: ProjectDocument, source: URL, cacheFolder: URL,
                         stepProgress: @escaping @Sendable (AnalysisProgressEvent) -> Void = { _ in },
                         progress: @escaping @Sendable (Double, String) -> Void) async throws -> Result {
@@ -26,12 +66,19 @@ enum ScoreAnalysis {
         let switches = feedback["source"]?["generateSideSwitchMarkers"]?.bool ?? true
         let rallyModel = ProjectArchive.rallyModel(feedback)
         let neural = rallyModel.isNeural
-        func evidence(_ id: String) throws -> ModelRunner.RunResult {
-            let model = try AnalysisPipeline.loadModel(id), end = Double(project.gameWindow.endMs) / 1000
-            return try neural && !switches ? model.runEvidence(times: analysis.timestamps, contextual: contextual, duration: end)
-                : model.run(times: analysis.timestamps, contextual: contextual, duration: end)
+        let timestamps = analysis.timestamps
+        let end = Double(project.gameWindow.endMs) / 1000
+        let runEvidenceOnly = neural && !switches
+        @Sendable func loadEvidence(_ id: String) async throws -> ModelRunner.RunResult {
+            try Task.checkCancellation()
+            let model = try AnalysisPipeline.loadModel(id)
+            return try runEvidenceOnly
+                ? model.runEvidence(times: timestamps, contextual: contextual, duration: end)
+                : model.run(times: timestamps, contextual: contextual, duration: end)
         }
-        let all = try evidence("model-1ca43e38eefc"), previous = try evidence("model-9c92b8e9333f")
+        async let allResult = loadEvidence("model-1ca43e38eefc")
+        async let previousResult = loadEvidence("model-9c92b8e9333f")
+        let (all, previous) = try await (allResult, previousResult)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         let safeID = project.id.filter { $0.isLetter || $0.isNumber || $0 == "-" }
         let sourceKey = try ProjectArchive.sampledFingerprint(url: source)
@@ -79,11 +126,12 @@ enum ScoreAnalysis {
         }
         let plan = try ServingSideInference.framePlan(ranges: ranges, duration: media.duration, ids: candidateIDs)
         let modelURL = Bundle.main.url(forResource: "serving-side-85bc3325fbd4", withExtension: "json")!
-        let model = try ServingSideInference(data: Data(contentsOf: modelURL))
+        let model = try ServingSideInference.cached(url: modelURL)
         let switchModel: SideSwitchInference?
         let switchPlan: SideSwitchInference.FramePlan?
         if let switchInput {
-            let model = try SideSwitchInference(data: Data(contentsOf: Bundle.main.url(forResource: "side-switch-c2570481c30d", withExtension: "json")!))
+            let switchModelURL = Bundle.main.url(forResource: "side-switch-c2570481c30d", withExtension: "json")!
+            let model = try SideSwitchInference.cached(url: switchModelURL)
             switchModel = model
             switchPlan = try model.framePlan(input: switchInput, duration: media.duration)
         } else {
@@ -112,29 +160,90 @@ enum ScoreAnalysis {
                 stepProgress(.init(.servingSide, fraction: $0 * 0.68, detail: $1))
             }
             let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-            for (index, candidate) in pending.enumerated() {
-                try Task.checkCancellation()
-                cache.rawFeatures += try ServingSideFeatureExtractor.extract(candidate: candidate, duration: media.duration, grayByTime: frames.servingGray)
+            if !pending.isEmpty {
+                let pendingCount = pending.count
+                let totalCandidates = plan.candidates.count
+                let extracted = try ServingSideFeatureExtractor.extractBatch(
+                    candidates: pending,
+                    duration: media.duration,
+                    grayByTime: frames.servingGray
+                ) { fraction, _ in
+                    let done = min(pendingCount, max(1, Int((fraction * Double(pendingCount)).rounded())))
+                    progress(0.6 + fraction * 0.25, "Serving side \(completed + done)/\(totalCandidates)")
+                    stepProgress(.init(.servingSide, fraction: 0.68 + fraction * 0.30,
+                                       detail: "Serve markers \(completed + done)/\(totalCandidates)"))
+                }
+                cache.rawFeatures += extracted
                 try encoder.encode(cache).write(to: cacheURL, options: .atomic)
-                progress(0.6 + Double(index + 1) / Double(pending.count) * 0.25, "Serving side \(completed + index + 1)/\(plan.candidates.count)")
-                stepProgress(.init(.servingSide, fraction: 0.68 + Double(index + 1) / Double(pending.count) * 0.30,
-                                   detail: "Serve markers \(completed + index + 1)/\(plan.candidates.count)"))
             }
-            // Evaluate serves before starting the separate team-switch step.
+            // Evaluate serves before emitting team-switch progress; overlap neural serving with side-switch extraction.
             stepProgress(.init(.servingSide, fraction: 0.99, detail: "Checking serve markers"))
-            let serving = try await evaluate(model.evaluate(candidates: plan.candidates, rawFeatures: cache.rawFeatures, allLabelsV2: all, previousProduction: previous))
-            stepProgress(.init(.servingSide, fraction: 1, detail: "Serve markers ready"))
-            if let switchPlan, switchVisual == nil {
+            let specialist = try model.evaluate(candidates: plan.candidates, rawFeatures: cache.rawFeatures, allLabelsV2: all, previousProduction: previous)
+            let serving: ServingSideOutput
+            if let switchPlan, switchVisual == nil, rallyModel.isNeural {
+                let switchGate = SideSwitchProgressGate(progress: progress, stepProgress: stepProgress)
+                let bgrByTime = frames.sideSwitchBGR
+                let duration = media.duration
+                let switchTask = Task<Swift.Result<[Double], Error>, Never> {
+                    do {
+                        let visual = try SideSwitchFeatureExtractor.visualFeatures(
+                            plan: switchPlan,
+                            duration: duration,
+                            bgrByTime: bgrByTime
+                        ) { fraction, detail in
+                            switchGate.emit(fraction: fraction, detail: detail)
+                        }
+                        return .success(visual)
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                do {
+                    serving = try await evaluate(specialist)
+                } catch {
+                    switchTask.cancel()
+                    _ = await switchTask.value
+                    throw error
+                }
+                stepProgress(.init(.servingSide, fraction: 1, detail: "Serve markers ready"))
                 progress(0.86, "Generating team-switch features")
                 stepProgress(.init(.sideSwitch, fraction: 0, detail: "Generating team-switch features"))
-                do {
-                    switchVisual = try SideSwitchFeatureExtractor.visualFeatures(plan: switchPlan, duration: media.duration, bgrByTime: frames.sideSwitchBGR) {
-                        progress(0.86 + $0 * 0.14, $1)
-                        stepProgress(.init(.sideSwitch, fraction: $0 * 0.98, detail: $1))
+                switchGate.open()
+                let switchOutcome = await withTaskCancellationHandler {
+                    await switchTask.value
+                } onCancel: {
+                    switchTask.cancel()
+                }
+                switch switchOutcome {
+                case .success(let visual):
+                    try Task.checkCancellation()
+                    switchVisual = visual
+                    do {
+                        try encoder.encode(SwitchCache(plan: switchPlan, visual: visual)).write(to: switchCacheURL, options: .atomic)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        switchError = "Team-switch features: \(error)"
                     }
-                    try encoder.encode(SwitchCache(plan: switchPlan, visual: switchVisual!)).write(to: switchCacheURL, options: .atomic)
-                } catch is CancellationError { throw CancellationError() }
-                catch { switchError = "Team-switch features: \(error)" }
+                case .failure(let error):
+                    if error is CancellationError { throw CancellationError() }
+                    switchError = "Team-switch features: \(error)"
+                }
+            } else {
+                serving = try await evaluate(specialist)
+                stepProgress(.init(.servingSide, fraction: 1, detail: "Serve markers ready"))
+                if let switchPlan, switchVisual == nil {
+                    progress(0.86, "Generating team-switch features")
+                    stepProgress(.init(.sideSwitch, fraction: 0, detail: "Generating team-switch features"))
+                    do {
+                        switchVisual = try SideSwitchFeatureExtractor.visualFeatures(plan: switchPlan, duration: media.duration, bgrByTime: frames.sideSwitchBGR) {
+                            progress(0.86 + $0 * 0.14, $1)
+                            stepProgress(.init(.sideSwitch, fraction: $0 * 0.98, detail: $1))
+                        }
+                        try encoder.encode(SwitchCache(plan: switchPlan, visual: switchVisual!)).write(to: switchCacheURL, options: .atomic)
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { switchError = "Team-switch features: \(error)" }
+                }
             }
             return try finish(serving: serving, switchModel: switchModel, switchPlan: switchPlan, switchInput: switchInput,
                               switchVisual: switchVisual, switchError: switchError, stepProgress: stepProgress)
