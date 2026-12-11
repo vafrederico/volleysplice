@@ -767,16 +767,21 @@ final class ServingSideFeatureExtractor {
      * Mutates {@code values[0..length-1]} in place.
      */
     static double quantileInPlace(double[] values, int length, double probability) {
+        return quantileInPlace(values, length, probability, false);
+    }
+
+    static double quantileInPlace(
+            double[] values, int length, double probability, boolean upperWeightFromCeiling
+    ) {
         if (length == 0) return 0;
         if (length == 1) return values[0];
         double position = (length - 1) * Math.max(0, Math.min(1, probability));
         int lower = (int) Math.floor(position);
         int upper = (int) Math.ceil(position);
-        double fraction = position - lower;
         int equalEnd = quickSelect3Way(values, 0, length - 1, lower);
         double lowerVal = values[lower];
         if (lower == upper) {
-            return lowerVal * (1 - fraction) + lowerVal * fraction;
+            return lowerVal;
         }
         double upperVal;
         if (upper <= equalEnd) {
@@ -787,7 +792,9 @@ final class ServingSideFeatureExtractor {
                 if (values[i] < upperVal) upperVal = values[i];
             }
         }
-        return lowerVal * (1 - fraction) + upperVal * fraction;
+        double fraction = position - lower;
+        double lowerWeight = upperWeightFromCeiling ? (upper - position) : (1 - fraction);
+        return lowerVal * lowerWeight + upperVal * fraction;
     }
 
     /**
