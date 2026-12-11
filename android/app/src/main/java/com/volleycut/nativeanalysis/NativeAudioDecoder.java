@@ -1,7 +1,6 @@
 package com.volleycut.nativeanalysis;
 
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -15,17 +14,13 @@ import android.os.HandlerThread;
 
 import androidx.annotation.RequiresApi;
 
+import com.volleycut.video.Mp4ContainerSource;
 import com.volleycut.video.Mp4SampleReader;
-import com.volleycut.video.Mp4TrackIndex;
 
 import java.io.Closeable;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
@@ -65,7 +60,7 @@ final class NativeAudioDecoder {
     private interface AudioPacketSource extends Closeable {
         long sampleTimeUs();
         long sampleSize();
-        int sampleFlags();
+        int codecInputFlags();
         int readSampleData(ByteBuffer dst, int offset) throws IOException;
         boolean advance();
         @Override void close();
@@ -80,56 +75,34 @@ final class NativeAudioDecoder {
 
         @Override public long sampleTimeUs() { return extractor.getSampleTime(); }
         @Override public long sampleSize() { return extractor.getSampleSize(); }
-        @Override public int sampleFlags() { return extractor.getSampleFlags(); }
-
-        @Override
-        public int readSampleData(ByteBuffer dst, int offset) {
-            return extractor.readSampleData(dst, offset);
-        }
-
+        @Override public int codecInputFlags() { return CodecThreading.codecInputFlags(extractor.getSampleFlags()); }
+        @Override public int readSampleData(ByteBuffer dst, int offset) { return extractor.readSampleData(dst, offset); }
         @Override public boolean advance() { return extractor.advance(); }
         @Override public void close() { extractor.release(); }
     }
 
     private static final class Mp4AudioPacketSource implements AudioPacketSource {
+        private final Mp4ContainerSource container;
         private final Mp4SampleReader reader;
-        private final FileInputStream ownedStream;
-        private final AssetFileDescriptor ownedAfd;
 
-        Mp4AudioPacketSource(
-                Mp4SampleReader reader,
-                FileInputStream ownedStream,
-                AssetFileDescriptor ownedAfd
-        ) {
-            this.reader = reader;
-            this.ownedStream = ownedStream;
-            this.ownedAfd = ownedAfd;
+        Mp4AudioPacketSource(Mp4ContainerSource container, long startUs) {
+            this.container = container;
+            this.reader = new Mp4SampleReader(container.channel(), container.track(), false);
+            this.reader.seekToSample(container.track().findPreviousSyncIndex(startUs));
         }
 
         @Override public long sampleTimeUs() { return reader.sampleTimeUs(); }
         @Override public long sampleSize() { return reader.sampleSize(); }
-
-        @Override
-        public int sampleFlags() {
-            return reader.isSyncSample() ? MediaExtractor.SAMPLE_FLAG_SYNC : 0;
-        }
-
-        @Override
-        public int readSampleData(ByteBuffer dst, int offset) throws IOException {
+        @Override public int codecInputFlags() { return 0; }
+        @Override public int readSampleData(ByteBuffer dst, int offset) throws IOException {
             return reader.readSampleData(dst, offset);
         }
-
         @Override public boolean advance() { return reader.advance(); }
 
         @Override
         public void close() {
             try { reader.close(); } catch (IOException ignored) {}
-            if (ownedStream != null) {
-                try { ownedStream.close(); } catch (IOException ignored) {}
-            }
-            if (ownedAfd != null) {
-                try { ownedAfd.close(); } catch (IOException ignored) {}
-            }
+            try { container.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -185,8 +158,11 @@ final class NativeAudioDecoder {
                 );
             }
             MediaFormat inputFormat = extractor.getTrackFormat(track);
-            packetSource = tryOpenMp4AudioSource(uri, startUs);
-            if (packetSource != null) {
+            String mime = inputFormat.getString(MediaFormat.KEY_MIME);
+            if (mime == null) throw new IOException("Audio track has no MIME type");
+            Mp4ContainerSource mp4Container = Mp4ContainerSource.tryOpenAudio(context, uri, mime);
+            if (mp4Container != null) {
+                packetSource = new Mp4AudioPacketSource(mp4Container, startUs);
                 extractor.release();
                 extractor = null;
             } else {
@@ -195,8 +171,6 @@ final class NativeAudioDecoder {
                 packetSource = new ExtractorAudioPacketSource(extractor);
                 extractor = null;
             }
-            String mime = inputFormat.getString(MediaFormat.KEY_MIME);
-            if (mime == null) throw new IOException("Audio track has no MIME type");
             int sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE);
             int codecOperatingRate = Math.round(sampleRate * CODEC_OPERATING_RATE_MULTIPLIER);
             inputFormat.setFloat(MediaFormat.KEY_OPERATING_RATE, codecOperatingRate);
@@ -261,17 +235,14 @@ final class NativeAudioDecoder {
                                 ? -1
                                 : packetSource.readSampleData(input, 0);
                         long sampleTime = sampleSize < 0 ? 0 : nextSampleTime;
-                        int sampleFlags = sampleSize < 0 ? 0 : packetSource.sampleFlags();
+                        int codecFlags = sampleSize < 0 ? 0 : packetSource.codecInputFlags();
                         profiler.add("demux_read", System.nanoTime() - operationStarted);
                         operationStarted = System.nanoTime();
                         if (sampleSize < 0) {
                             codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             inputEnded = true;
                         } else {
-                            codec.queueInputBuffer(
-                                    inputIndex, 0, sampleSize, sampleTime,
-                                    codecInputFlags(sampleFlags)
-                            );
+                            codec.queueInputBuffer(inputIndex, 0, sampleSize, sampleTime, codecFlags);
                             inputAccessUnits++;
                             profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
                             operationStarted = System.nanoTime();
@@ -308,11 +279,7 @@ final class NativeAudioDecoder {
                         }
                     }
                     float[] mono = pcmToMono(buffer, info.offset, info.size, channels, encoding, pcmScratch);
-                    long remainingUs = endUs - info.presentationTimeUs;
-                    int framesToKeep = (int) Math.min(
-                            mono.length,
-                            Math.max(0, (remainingUs * sampleRate + 999_999) / 1_000_000)
-                    );
+                    int framesToKeep = outputFramesToKeep(mono.length, info.presentationTimeUs, endUs, sampleRate);
                     if (framesToKeep != mono.length) {
                         mono = java.util.Arrays.copyOf(mono, framesToKeep);
                     }
@@ -348,35 +315,13 @@ final class NativeAudioDecoder {
                 codec.releaseOutputBuffer(outputIndex, false);
                 profiler.add("codec_output_release", System.nanoTime() - operationStarted);
             }
-            long finishStarted = System.nanoTime();
-            double[] relativeTimes = new double[analysisTimes.length];
-            for (int index = 0; index < analysisTimes.length; index++) {
-                relativeTimes[index] = analysisTimes[index] - analysisWindow.start();
-            }
-            float[] features = accumulator.finishAndPool(
-                    relativeTimes,
-                    (fraction, detail) -> progress.onProgress("audio", fraction, detail)
-            );
-            profiler.add("dsp_finish_and_pool_call", System.nanoTime() - finishStarted);
-            profiler.appendMilliseconds("dsp/", accumulator.performanceMilliseconds());
-            profiler.add("audio_pipeline_wall", System.nanoTime() - pipelineStartedNanos);
-            return new Result(
-                    features,
-                    decoderName,
-                    decodedPcmFrames,
-                    accumulator.resampledOutputSamples(),
-                    accumulator.audioFeatureFrameCount(),
-                    codecOperatingRate,
-                    CODEC_PRIORITY,
-                    multipleFramesSupported,
-                    AnalysisTypes.AudioDecoderMode.SINGLE_ACCESS_UNIT.wireName(),
-                    inputAccessUnits,
-                    inputAccessUnits,
-                    outputAccessUnits,
-                    outputAccessUnits,
-                    featureSha256(features),
-                    (Debug.threadCpuTimeNanos() - threadCpuStartedNanos) / 1_000_000.0,
-                    profiler.milliseconds()
+            return finishAndBuildResult(
+                    accumulator, analysisWindow, analysisTimes, decoderName, decodedPcmFrames,
+                    codecOperatingRate, multipleFramesSupported,
+                    AnalysisTypes.AudioDecoderMode.SINGLE_ACCESS_UNIT,
+                    inputAccessUnits, inputAccessUnits, outputAccessUnits, outputAccessUnits,
+                    pipelineStartedNanos, Debug.threadCpuTimeNanos() - threadCpuStartedNanos,
+                    profiler, progress
             );
         } finally {
             if (codec != null) {
@@ -392,54 +337,43 @@ final class NativeAudioDecoder {
         }
     }
 
-    private AudioPacketSource tryOpenMp4AudioSource(Uri uri, long startUs) {
-        FileChannel channel = null;
-        FileInputStream fis = null;
-        AssetFileDescriptor afd = null;
-        try {
-            long baseOffset;
-            long length;
-            if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
-                File file = new File(uri.getPath());
-                if (!file.isFile()) return null;
-                channel = FileChannel.open(file.toPath(), StandardOpenOption.READ);
-                baseOffset = 0L;
-                length = channel.size();
-            } else {
-                afd = context.getContentResolver().openAssetFileDescriptor(uri, "r");
-                if (afd == null) return null;
-                fis = new FileInputStream(afd.getFileDescriptor());
-                channel = fis.getChannel();
-                baseOffset = afd.getStartOffset();
-                length = afd.getLength();
-            }
-            Mp4TrackIndex.ContainerIndex index = Mp4TrackIndex.parse(channel, baseOffset, length);
-            if (index == null || index.audioTrack() == null || index.audioTrack().sampleCount() <= 0) {
-                closeQuietly(channel, fis, afd);
-                return null;
-            }
-            Mp4TrackIndex.TrackIndex audioTrack = index.audioTrack();
-            Mp4SampleReader reader = new Mp4SampleReader(channel, audioTrack, true);
-            int seekIdx = audioTrack.findPreviousSyncIndex(startUs);
-            reader.seekToSample(seekIdx);
-            return new Mp4AudioPacketSource(reader, fis, afd);
-        } catch (IOException | SecurityException | IllegalArgumentException ignored) {
-            closeQuietly(channel, fis, afd);
-            return null;
+    private static Result finishAndBuildResult(
+            AudioFeatureExtractor accumulator,
+            AnalysisTypes.AnalysisWindow analysisWindow,
+            double[] analysisTimes,
+            String decoderName,
+            long decodedPcmFrames,
+            int codecOperatingRate,
+            boolean multipleFramesSupported,
+            AnalysisTypes.AudioDecoderMode mode,
+            long inputAccessUnits,
+            long inputBatches,
+            long outputAccessUnits,
+            long outputBatches,
+            long pipelineStartedNanos,
+            long cpuNanos,
+            NanoProfiler profiler,
+            AnalysisTypes.ProgressListener progress
+    ) {
+        long finishStarted = System.nanoTime();
+        double[] relativeTimes = new double[analysisTimes.length];
+        for (int index = 0; index < analysisTimes.length; index++) {
+            relativeTimes[index] = analysisTimes[index] - analysisWindow.start();
         }
-    }
-
-    private static void closeQuietly(
-            FileChannel channel, FileInputStream fis, AssetFileDescriptor afd) {
-        if (channel != null) {
-            try { channel.close(); } catch (IOException ignored) {}
-        }
-        if (fis != null) {
-            try { fis.close(); } catch (IOException ignored) {}
-        }
-        if (afd != null) {
-            try { afd.close(); } catch (IOException ignored) {}
-        }
+        float[] features = accumulator.finishAndPool(
+                relativeTimes,
+                (fraction, detail) -> progress.onProgress("audio", fraction, detail)
+        );
+        profiler.add("dsp_finish_and_pool_call", System.nanoTime() - finishStarted);
+        profiler.appendMilliseconds("dsp/", accumulator.performanceMilliseconds());
+        profiler.add("audio_pipeline_wall", System.nanoTime() - pipelineStartedNanos);
+        return new Result(
+                features, decoderName, decodedPcmFrames,
+                accumulator.resampledOutputSamples(), accumulator.audioFeatureFrameCount(),
+                codecOperatingRate, CODEC_PRIORITY, multipleFramesSupported, mode.wireName(),
+                inputAccessUnits, inputBatches, outputAccessUnits, outputBatches,
+                featureSha256(features), cpuNanos / 1_000_000.0, profiler.milliseconds()
+        );
     }
 
     @RequiresApi(35)
@@ -510,58 +444,19 @@ final class NativeAudioDecoder {
                 throw new BatchFramingException("Batched audio discarded unexplained overlapping PCM");
             }
 
-            long finishStarted = System.nanoTime();
-            double[] relativeTimes = new double[analysisTimes.length];
-            for (int index = 0; index < analysisTimes.length; index++) {
-                relativeTimes[index] = analysisTimes[index] - analysisWindow.start();
-            }
-            float[] features = accumulator.finishAndPool(
-                    relativeTimes,
-                    (fraction, detail) -> progress.onProgress("audio", fraction, detail)
-            );
-            profiler.add("dsp_finish_and_pool_call", System.nanoTime() - finishStarted);
-            profiler.appendMilliseconds("dsp/", accumulator.performanceMilliseconds());
-            profiler.add("audio_pipeline_wall", System.nanoTime() - pipelineStartedNanos);
-            return new Result(
-                    features,
-                    decoderName,
-                    state.decodedPcmFrames,
-                    accumulator.resampledOutputSamples(),
-                    accumulator.audioFeatureFrameCount(),
-                    codecOperatingRate,
-                    CODEC_PRIORITY,
-                    multipleFramesSupported,
-                    AnalysisTypes.AudioDecoderMode.BATCHED_ACCESS_UNITS.wireName(),
-                    state.inputAccessUnits,
-                    state.inputBatches,
-                    state.outputAccessUnits,
-                    state.outputBatches,
-                    featureSha256(features),
-                    (Debug.threadCpuTimeNanos() - threadCpuStartedNanos
-                            + state.callbackCpuNanos) / 1_000_000.0,
-                    profiler.milliseconds()
+            return finishAndBuildResult(
+                    accumulator, analysisWindow, analysisTimes, decoderName, state.decodedPcmFrames,
+                    codecOperatingRate, multipleFramesSupported,
+                    AnalysisTypes.AudioDecoderMode.BATCHED_ACCESS_UNITS,
+                    state.inputAccessUnits, state.inputBatches,
+                    state.outputAccessUnits, state.outputBatches,
+                    pipelineStartedNanos,
+                    Debug.threadCpuTimeNanos() - threadCpuStartedNanos + state.callbackCpuNanos,
+                    profiler, progress
             );
         } finally {
             codecThread.quitSafely();
-            joinHandlerThread(codecThread);
-        }
-    }
-
-    /** Join a codec callback thread without allowing executor cancellation to skip the join. */
-    private static void joinHandlerThread(HandlerThread thread) {
-        boolean interrupted = false;
-        try {
-            while (thread.isAlive()) {
-                try {
-                    thread.join(5_000);
-                } catch (InterruptedException error) {
-                    // shutdownNow() interrupts the analysis thread while callback teardown still
-                    // needs to finish. Preserve the flag after the callback thread is quiescent.
-                    interrupted = true;
-                }
-            }
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
+            CodecThreading.joinHandlerThread(codecThread);
         }
     }
 
@@ -603,12 +498,7 @@ final class NativeAudioDecoder {
             this.encoderPaddingFrames = Math.max(0, encoderPaddingFrames);
         }
 
-        int accept(
-                float[] frames,
-                long fallbackTimeUs,
-                int sampleRate,
-            Consumer consumer
-        ) {
+        int accept(float[] frames, Consumer consumer) {
             if (frames.length == 0) return 0;
             if (framesPerUnit == 0) {
                 throw new BatchFramingException("Decoded audio frame size was not established");
@@ -628,8 +518,7 @@ final class NativeAudioDecoder {
             int offset = 0;
             while (offset < frames.length) {
                 if (pendingLength == 0) {
-                    long offsetUs = Math.round(offset * 1_000_000.0 / sampleRate);
-                    pendingTimeUs = takeTime(fallbackTimeUs + offsetUs);
+                    pendingTimeUs = takeTime();
                 }
                 int copied = Math.min(
                         pendingTargetLength - pendingLength,
@@ -670,7 +559,7 @@ final class NativeAudioDecoder {
             }
         }
 
-        private long takeTime(long fallbackTimeUs) {
+        private long takeTime() {
             Long inputTimeUs = inputTimes.poll();
             if (inputTimeUs == null) throw new BatchFramingException("Decoded PCM has no input timestamp");
             return inputTimeUs;
@@ -778,12 +667,7 @@ final class NativeAudioDecoder {
                         break;
                     }
                     MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                    info.set(
-                            offset,
-                            sampleSize,
-                            sampleTime,
-                            codecInputFlags(packetSource.sampleFlags())
-                    );
+                    info.set(offset, sampleSize, sampleTime, packetSource.codecInputFlags());
                     infos.add(info);
                     offset += sampleSize;
                     operationStarted = System.nanoTime();
@@ -868,12 +752,7 @@ final class NativeAudioDecoder {
                     float[] mono = pcmToMono(buffer, info.offset, info.size, channels, encoding, pcmScratch);
                     profiler.add("pcm_copy_and_downmix", System.nanoTime() - operationStarted);
                     operationStarted = System.nanoTime();
-                    pcmAssembler.accept(
-                            mono,
-                            info.presentationTimeUs,
-                            sampleRate,
-                            this::pushOutputAccessUnit
-                    );
+                    pcmAssembler.accept(mono, this::pushOutputAccessUnit);
                     profiler.add("accumulator_push", System.nanoTime() - operationStarted);
                     reportProgress(info.presentationTimeUs);
                 }
@@ -1029,13 +908,6 @@ final class NativeAudioDecoder {
         StringBuilder result = new StringBuilder(64);
         for (byte value : digest.digest()) result.append(String.format("%02x", value));
         return result.toString();
-    }
-
-    /** MediaExtractor flags are not the same bit field as MediaCodec flags. */
-    private static int codecInputFlags(int extractorFlags) {
-        return (extractorFlags & MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
-                ? MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
-                : 0;
     }
 
     static float[] pcmToMono(ByteBuffer source, int offset, int size, int channels, int encoding)

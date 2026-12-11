@@ -77,7 +77,7 @@ internal object ScoreSpecialistInference {
             progress, cancelled, sortedVideoPresentationUs,
         ) else decoder.decode(
             uri, media, roi, servingPlan.requestedTimes, switchPlan?.requestedTimes ?: doubleArrayOf(),
-            progress, cancelled, sortedVideoPresentationUs,
+            progress, cancelled,
         )
         val servingStarted = System.nanoTime()
         val neuralProgress = if (RallyModels.isNeural(modelId)) NeuralServingProgress(progress) else null

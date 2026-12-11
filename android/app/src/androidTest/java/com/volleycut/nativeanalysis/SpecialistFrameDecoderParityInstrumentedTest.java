@@ -21,7 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.volleycut.video.AnalysisVideoDecoder;
 import com.volleycut.video.DecodedVideoColor;
-import com.volleycut.video.Mp4TrackIndex;
+import com.volleycut.video.Mp4ContainerSource;
 import com.volleycut.video.NearestFrameSelection;
 import com.volleycut.video.YuvColorConversion;
 
@@ -98,10 +98,11 @@ public final class SpecialistFrameDecoderParityInstrumentedTest {
             assertByteMapParity("decode sideSwitchBgr", refSwitch, fastDecode.sideSwitchBgr());
 
             // Verify decodePrecedingServing with both null and pre-indexed sortedVideoPresentationUs.
-            Mp4TrackIndex.ContainerIndex index = Mp4TrackIndex.parse(mp4);
-            assertNotNull("Synthetic MP4 must parse cleanly", index);
-            assertNotNull("Synthetic MP4 video track must parse cleanly", index.videoTrack());
-            long[] sortedPts = index.videoTrack().sortedPresentationUs();
+            long[] sortedPts;
+            try (Mp4ContainerSource source = Mp4ContainerSource.tryOpenVideo(context, uri, null)) {
+                assertNotNull("Synthetic MP4 must parse cleanly", source);
+                sortedPts = source.track().sortedPresentationUs();
+            }
 
             progressFractions.clear();
             SpecialistFrameDecoder.Samples fastPrecedingAuto = decoder.decodePrecedingServing(
