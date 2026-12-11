@@ -88,13 +88,15 @@ try {
   const serving = await server.ssrLoadModule("/src/lib/on-device/serving-side-cache.ts");
   const neural = await server.ssrLoadModule("/src/lib/on-device/neural-serving-model.ts");
   const switches = await server.ssrLoadModule("/src/lib/on-device/side-switch-model.ts");
-  const { createCutDraft, cutDraftStorageKey } = await server.ssrLoadModule("/src/lib/cut-draft.ts");
+  const { createCutDraft } = await server.ssrLoadModule("/src/lib/cut-draft.ts");
   const { addServeMarker, addSideSwitchMarker } = await server.ssrLoadModule("/src/lib/score-tracking.ts");
   const read = async () => (await store.listProjects())[0];
   const mount = async (project, reset = true, extras = []) => {
     if (root) await act(async () => { root.unmount(); await new Promise((resolve) => setTimeout(resolve, 30)); });
     if (reset) {
-      globalThis.indexedDB = new IDBFactory(); window.localStorage.clear(); window.localStorage.setItem("volleysplice:review-workspace", "editor");
+      globalThis.indexedDB = new IDBFactory(); window.localStorage.clear();
+      window.localStorage.setItem("volleysplice:review-workspace", "editor");
+      window.localStorage.setItem("volleycut:rallies-tour:v1", "dismissed");
       Object.assign(project, await store.putProject(project, { expectedSource: null }));
       for (const extra of extras) Object.assign(extra, await store.putProject(extra, { expectedSource: null }));
       window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, project.id);

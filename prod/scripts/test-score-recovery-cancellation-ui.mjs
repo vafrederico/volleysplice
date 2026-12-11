@@ -44,6 +44,7 @@ async function withApp(test) {
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
   window.cv = {};
   window.localStorage.setItem("volleysplice:review-workspace", "editor");
+  window.localStorage.setItem("volleycut:rallies-tour:v1", "dismissed");
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.scrollTo = () => {};
   window.isSecureContext = true;

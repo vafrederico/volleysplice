@@ -44,6 +44,7 @@ const waitFor = async condition => {
 const click = async selector => { const target = document.querySelector(selector); assert.ok(target, selector); await act(async () => target.click()); };
 const attach = async file => {
   const input = document.querySelector('.td-reconnect input[type="file"]'); assert.ok(input);
+  assert.ok(input.accept.split(",").includes(".hevc"), "Allow HEVC sources without a browser MIME type");
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
 };

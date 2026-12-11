@@ -6,6 +6,7 @@ import {
   type AnalysisWindow,
 } from "./analysis-window";
 import { extractAudioFeatures } from "./audio-features";
+import { awaitWithAbort } from "./abortable";
 import {
   audioFeatureCacheKey,
   FEATURE_CACHE_CHUNK_ROWS,
@@ -35,10 +36,13 @@ import {
   type OnDeviceRuntimeVariant,
 } from "./runtime-variants";
 import {
+  type ImageSamplingPlan,
   nearestSamplesAtTimestampsFromSequentialPass,
+  sampleMotionAndImages,
   samplesAtTimestampsFromSequentialPass,
 } from "./sequential-samples";
 import { nearestFrameTimestamps } from "./nearest-frame-timestamps";
+import { createSparseVideoSource } from "./sparse-video-source";
 import { visualCrop } from "./visual-crop";
 import type {
   AnalysisProgress,
@@ -194,6 +198,7 @@ export async function extractBrowserFeatures(
   onProgress?: (progress: AnalysisProgress) => void,
   cacheSource?: LocalFeatureSource,
   options: FeatureExtractionOptions = {},
+  images?: ImageSamplingPlan<VideoSample>,
 ): Promise<ExtractedBrowserFeatures> {
   const detailedProfiling = options.detailedProfiling ?? true;
   const areaNearest = options.visualPreprocessing === "opencv-area-nearest-grid-v1";
@@ -226,6 +231,7 @@ export async function extractBrowserFeatures(
     reductionKernelLoadMs: 0,
     decoderCanvasMs: 0,
     decoderWaitMs: 0,
+    imageQueueWaitMs: 0,
     decoderOverlapMs: 0,
     canvasDrawMs: 0,
     canvasDrawFrames: 0,
@@ -324,6 +330,47 @@ export async function extractBrowserFeatures(
   const times: number[] = Array.from(cachedTimes);
   const rows: Float32Array[] = rowsFromValues(cachedValues, cachedRows);
   let decoded = cachedRows;
+  let imagesSampled = false;
+  const countDecodedFrame = () => {
+    options.signal?.throwIfAborted();
+    timingTotals.decodedSourceFrames = (timingTotals.decodedSourceFrames ?? 0) + 1;
+  };
+  const sequentialSource = (targets: readonly number[]) =>
+    createSparseVideoSource(media.videoTrack, targets, decoderAcceleration, options.signal, countDecodedFrame);
+  const imagePlan = images && detailedProfiling ? {
+    ...images,
+    async encode(sample: VideoSample, index: number) {
+      const start = performance.now();
+      await images.encode(sample, index);
+      timingTotals.imageQueueWaitMs += performance.now() - start;
+    },
+  } : images;
+  // Audio can run early only when every output timestamp is already known.
+  // Hold its latest progress until the video stage has finished so the UI
+  // never marks video complete while the workers are still sampling.
+  let reportAudio: ((update: AnalysisProgress) => void) | undefined;
+  let latestAudio: AnalysisProgress | undefined;
+  const audioAbort = new AbortController();
+  const loadAudio = async (grid: Float64Array) => {
+    const key = cacheSource ? audioFeatureCacheKey(cacheSource, media.info, runtimeVariant, grid) : null;
+    const cached = key ? await readAudioFeatureCache(key).catch(() => null) : null;
+    const report = (update: AnalysisProgress) => {
+      options.signal?.throwIfAborted();
+      audioAbort.signal.throwIfAborted();
+      if (reportAudio) reportAudio(update);
+      else latestAudio = update;
+    };
+    if (cached && cached.length === grid.length * AUDIO_FEATURE_NAMES.length) {
+      report({ stage: "audio", completed: analysisDuration, total: analysisDuration,
+        detail: "Restored cached audio features" });
+      return { values: cached, saveKey: null };
+    }
+    options.signal?.throwIfAborted();
+    audioAbort.signal.throwIfAborted();
+    const values = await extractAudioFeatures(media.audioTrack, grid, analysisWindow, runtimeVariant, report);
+    return { values, saveKey: key };
+  };
+  let earlyAudio: ReturnType<typeof loadAudio> | undefined;
   if (!cachedComplete) {
     const resumeAfter = cachedRows > 0 ? cachedTimes[cachedRows - 1] : -Infinity;
     const warmupStart = Math.max(
@@ -429,9 +476,6 @@ export async function extractBrowserFeatures(
         timingTotals.workerActive = true;
         timingTotals.openCvLoadMs += workerClient.openCvLoadMs;
         timingTotals.reductionKernelLoadMs += workerClient.reductionKernelLoadMs;
-        const sink = new VideoSampleSink(media.videoTrack, {
-          hardwareAcceleration: decoderAcceleration,
-        });
         const requestedTimestamps = Array.from(
           analysisTimestampsBetween(
             media.info.duration,
@@ -440,6 +484,12 @@ export async function extractBrowserFeatures(
             analysisWindow.end,
           ),
         );
+        // A resumed visual cache or a preceding-frame run can have a
+        // different timeline. Keep those on the actual completed timestamps.
+        if (areaNearest && decodeStrategy === "sequential" && !cachedRows && cacheSource && media.audioTrack) {
+          earlyAudio = loadAudio(Float64Array.from(requestedTimestamps));
+          void earlyAudio.catch(() => {}); // Re-throw at the audio stage.
+        }
         const sparseTimestamps = decodeStrategy === "sparse" && areaNearest
           ? await nearestSparseTimestamps(media, requestedTimestamps, analysisWindow.end)
           : requestedTimestamps;
@@ -447,18 +497,17 @@ export async function extractBrowserFeatures(
         const selectSequential = areaNearest
           ? nearestSamplesAtTimestampsFromSequentialPass
           : samplesAtTimestampsFromSequentialPass;
-        const sampleIterator = decodeStrategy === "sequential"
-          ? selectSequential(sink, requestedTimestamps, () => {
-              timingTotals.decodedSourceFrames =
-                (timingTotals.decodedSourceFrames ?? 0) + 1;
-            }, analysisWindow.end)
-          : sink.samplesAtTimestamps(sparseTimestamps);
+        const sampleIterator = decodeStrategy !== "sequential"
+          ? new VideoSampleSink(media.videoTrack, { hardwareAcceleration: decoderAcceleration }).samplesAtTimestamps(sparseTimestamps)
+          : imagePlan && areaNearest
+            ? sampleMotionAndImages(sequentialSource, requestedTimestamps, analysisWindow.end, imagePlan, () => {})
+            : selectSequential(sequentialSource(requestedTimestamps), requestedTimestamps, () => {}, analysisWindow.end);
         const pendingFeatures: Promise<WorkerFeatureResult>[] = [];
         const consumeOldest = async () => {
           const pending = pendingFeatures.shift();
           if (!pending) return;
           const waitStartedAt = detailedProfiling ? performance.now() : 0;
-          const result = await pending;
+          const result = await awaitWithAbort(pending, options.signal);
           if (detailedProfiling) {
             timingTotals.workerBlockingMs += performance.now() - waitStartedAt;
           }
@@ -473,9 +522,11 @@ export async function extractBrowserFeatures(
           while (true) {
             options.signal?.throwIfAborted();
             const decoderStartedAt = detailedProfiling ? performance.now() : 0;
+            const imageWaitBefore = timingTotals.imageQueueWaitMs;
             const next = await sampleIterator.next();
             if (detailedProfiling) {
-              const decoderMs = performance.now() - decoderStartedAt;
+              const imageWait = timingTotals.imageQueueWaitMs - imageWaitBefore;
+              const decoderMs = Math.max(0, performance.now() - decoderStartedAt - imageWait);
               timingTotals.decoderCanvasMs += decoderMs;
               timingTotals.decoderWaitMs += decoderMs;
             }
@@ -486,14 +537,18 @@ export async function extractBrowserFeatures(
               if (areaNearest) throw new Error("The video decoder omitted a selected analysis frame.");
               continue;
             }
-            const frame = sample.toVideoFrame();
             const metadata = {
               timestamp: areaNearest ? timestamp : sample.timestamp,
               duration: sample.duration,
               rotation: sample.rotation,
               crop,
             };
-            sample.close();
+            let frame: VideoFrame;
+            try {
+              frame = sample.toVideoFrame();
+            } finally {
+              sample.close();
+            }
             const pending = workerClient.extract(frame, metadata);
             // Observe early rejection while the decoder or image worker is
             // still busy. consumeOldest propagates the error in row order.
@@ -502,6 +557,7 @@ export async function extractBrowserFeatures(
             if (pendingFeatures.length >= workerClient.maxInFlight) await consumeOldest();
           }
           while (pendingFeatures.length > 0) await consumeOldest();
+          imagesSampled = areaNearest && decodeStrategy === "sequential";
         } finally {
           const settling = Promise.allSettled(pendingFeatures);
           workerClient.dispose();
@@ -601,56 +657,34 @@ export async function extractBrowserFeatures(
         cacheEnabled = false;
       }
     } catch (error) {
+      audioAbort.abort();
       await writePendingRows(false).catch(() => undefined);
       throw error;
     }
   }
   if (rows.length === 0) throw new Error("The video decoder returned no analysis frames.");
+  if (imagePlan && !imagesSampled) {
+    // A complete visual checkpoint (e.g. switching neural models) or the
+    // canvas fallback has no worker pass to share with the image encoder.
+    const iterator = sampleMotionAndImages(sequentialSource, [], analysisWindow.end, imagePlan, () => {});
+    await iterator.next();
+  }
 
   const timeValues = Float64Array.from(times);
   const visual = new Float32Array(rows.length * FRAME_FEATURE_NAMES.length);
   rows.forEach((row, index) => visual.set(row, index * FRAME_FEATURE_NAMES.length));
   const temporal = temporalVisualFeatures(visual, rows.length);
   const finalPerformance = performanceSnapshot();
-  const audioCacheKey = cacheSource
-    ? audioFeatureCacheKey(cacheSource, media.info, runtimeVariant, timeValues)
-    : null;
-  let audio: Float32Array | null = null;
-  if (audioCacheKey) {
-    try {
-      audio = await readAudioFeatureCache(audioCacheKey);
-    } catch {
-      // Private browsing and storage quotas can disable caching without blocking analysis.
-    }
+  reportAudio = update => onProgress?.({
+    ...update, featureCache: featureCache(), performance: finalPerformance,
+  });
+  if (latestAudio) reportAudio(latestAudio);
+  const { values: audio, saveKey } = await (earlyAudio ?? loadAudio(timeValues));
+  if (audio.length !== rows.length * AUDIO_FEATURE_NAMES.length) {
+    throw new Error("The audio and video feature grids do not match.");
   }
-  if (audio) {
-    onProgress?.({
-      stage: "audio",
-      completed: analysisDuration,
-      total: analysisDuration,
-      detail: "Restored cached audio features",
-      featureCache: featureCache(),
-      performance: finalPerformance,
-    });
-    await yieldToBrowser();
-  } else {
-    audio = await extractAudioFeatures(
-      media.audioTrack,
-      timeValues,
-      analysisWindow,
-      runtimeVariant,
-      onProgress
-        ? (progress) => onProgress({
-            ...progress,
-            featureCache: featureCache(),
-            performance: finalPerformance,
-          })
-        : undefined,
-    );
-    if (audioCacheKey) {
-      await writeAudioFeatureCache(audioCacheKey, audio, rows.length).catch(() => undefined);
-    }
-  }
+  options.signal?.throwIfAborted();
+  if (saveKey) await writeAudioFeatureCache(saveKey, audio, rows.length).catch(() => undefined);
   const base = new Float32Array(rows.length * BASE_FEATURE_NAMES.length);
   for (let row = 0; row < rows.length; row += 1) {
     const outputOffset = row * BASE_FEATURE_NAMES.length;

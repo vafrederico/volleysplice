@@ -52,6 +52,7 @@ const select = async id => {
 };
 const choose = async file => {
   const input = document.querySelector('input[type="file"][accept^="video/"]'); assert.ok(input);
+  assert.ok(input.accept.split(",").includes(".hevc"), "Offer HEVC recordings in the source picker");
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
   await waitFor(() => document.querySelector('[aria-label="Rally detection model"]'));

@@ -25,6 +25,7 @@ import {
   normalizeAnalysisWindow,
 } from "@/lib/on-device/analysis-window";
 import { isIosBrowser, isUnsupportedSafariBrowser } from "@/lib/on-device/browser-support";
+import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
 import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isNeuralModelId, isRallyModelSelection, type RallyModelSelection } from "@/lib/on-device/rally-model";
 import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
@@ -1684,7 +1685,7 @@ function WebApp() {
                 {file ? "Choose a different video" : "Choose video"}
                 <input
                   type="file"
-                  accept="video/*,.mkv,.webm,.mov,.mp4,.m4v"
+                  accept={VIDEO_FILE_ACCEPT}
                   disabled={busy || safariUnsupported}
                   onChange={(event) =>
                     void chooseFile(event.currentTarget.files?.[0] ?? null)
@@ -1978,7 +1979,7 @@ function WebApp() {
                 Choose original video
                 <input
                   type="file"
-                  accept="video/*,.mkv,.webm,.mov,.mp4,.m4v"
+                  accept={VIDEO_FILE_ACCEPT}
                   onChange={(event) =>
                     void attachSource(
                       selectedProject,

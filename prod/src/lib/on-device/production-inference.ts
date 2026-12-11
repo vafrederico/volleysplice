@@ -101,12 +101,14 @@ function taggedIntervals(
 export async function runProductionInferenceFromFeatures(
   sequence: BaseFeatureSequence,
   analysisWindow: AnalysisWindow,
+  contextual?: ReturnType<typeof contextualizeFeatures>,
 ): Promise<OnDeviceAnalysis> {
   const models = await loadProductionRuntimeModels();
   return runProductionInferenceWithLoadedModels(
     sequence,
     analysisWindow,
     models,
+    contextual,
   );
 }
 
@@ -114,12 +116,8 @@ export function runProductionInferenceWithLoadedModels(
   sequence: BaseFeatureSequence,
   analysisWindow: AnalysisWindow,
   models: ProductionRuntimeModels,
+  contextual = contextualizeFeatures(sequence.times, sequence.values, sequence.names),
 ): OnDeviceAnalysis {
-  const contextual = contextualizeFeatures(
-    sequence.times,
-    sequence.values,
-    sequence.names,
-  );
   validateFeatureSignature(contextual.names, models);
   const allLabelsInference = runOnDeviceModel(
     models.allLabels,
