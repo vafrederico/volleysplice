@@ -16,7 +16,7 @@ test("production score specialists share one sequential video decode", async () 
     source("designs/taste/index.tsx"),
   ]);
 
-  assert.equal((sampler.match(/new VideoSampleSink/g) ?? []).length, 1);
+  assert.equal((sampler.match(/createSparseVideoSource\(/g) ?? []).length, 1);
   assert.match(sampler, /samplesAtTimestampsFromSequentialPass/);
   assert.match(sampler, /servingSideTimes/);
   assert.match(sampler, /sideSwitchTimes/);

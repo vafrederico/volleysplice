@@ -1,14 +1,15 @@
 import type { Mat } from "@techstark/opencv-js";
 
-import { runtimeAssetUrl } from "../runtime-assets";
-import { ANALYSIS_HEIGHT, ANALYSIS_WIDTH, FRAME_FEATURE_NAMES } from "./feature-schema";
+import { runtimeAssetUrl } from "../runtime-assets.ts";
+import { ANALYSIS_HEIGHT, ANALYSIS_WIDTH, FRAME_FEATURE_NAMES } from "./feature-schema.ts";
 import {
   finiteQuantile,
   finiteQuantileInPlace,
   mean,
   standardDeviation,
-} from "./feature-math";
+} from "./feature-math.ts";
 import type { WasmVisualFeatureReducer } from "./visual-feature-reductions-wasm";
+import { integerAreaRgba } from "./visual-area.ts";
 
 type CvRuntime = typeof import("@techstark/opencv-js");
 type CvThenable = {
@@ -145,7 +146,6 @@ export function phaseCorrelate(
   const first = new cv.Mat();
   const second = new cv.Mat();
   const correlation = new cv.Mat();
-  let cross: Mat | null = null;
   try {
     // OpenCV's native phaseCorrelate accepts only floating-point inputs. The
     // reference extractor explicitly casts both grayscale frames to float32.
@@ -155,32 +155,30 @@ export function phaseCorrelate(
     cv.dft(secondInput, second, cv.DFT_COMPLEX_OUTPUT);
     const left = first.data32F;
     const right = second.data32F;
-    const crossData = new Float32Array(left.length);
+    // The forward transform isn't needed again. Write cross-power in place in
+    // OpenCV's heap, avoiding two 192×108 complex buffers and a JS→WASM copy.
     for (let index = 0; index < left.length; index += 2) {
       const real = left[index] * right[index] + left[index + 1] * right[index + 1];
       const imaginary = left[index + 1] * right[index] - left[index] * right[index + 1];
       const magnitude = Math.hypot(real, imaginary);
-      if (magnitude > Number.EPSILON) {
-        crossData[index] = real / magnitude;
-        crossData[index + 1] = imaginary / magnitude;
-      }
+      left[index] = magnitude > Number.EPSILON ? real / magnitude : 0;
+      left[index + 1] = magnitude > Number.EPSILON ? imaginary / magnitude : 0;
     }
-    cross = cv.matFromArray(gray.rows, gray.cols, cv.CV_32FC2, crossData);
-    cv.dft(cross, correlation, cv.DFT_INVERSE | cv.DFT_REAL_OUTPUT);
+    cv.dft(first, correlation, cv.DFT_INVERSE | cv.DFT_REAL_OUTPUT);
 
     const source = correlation.data32F;
-    const shifted = new Float32Array(source.length);
-    const halfWidth = Math.floor(gray.cols / 2);
-    const halfHeight = Math.floor(gray.rows / 2);
+    // These properties cross the embind boundary. Read them once, then walk
+    // the shifted spectrum in the original order (including tied peaks).
+    const { rows, cols } = gray;
+    const halfWidth = Math.floor(cols / 2);
+    const halfHeight = Math.floor(rows / 2);
     let peakValue = Number.NEGATIVE_INFINITY;
     let peakX = 0;
     let peakY = 0;
-    for (let y = 0; y < gray.rows; y += 1) {
-      const sourceY = (y + halfHeight) % gray.rows;
-      for (let x = 0; x < gray.cols; x += 1) {
-        const sourceX = (x + halfWidth) % gray.cols;
-        const value = source[sourceY * gray.cols + sourceX];
-        shifted[y * gray.cols + x] = value;
+    for (let y = 0; y < rows; y += 1) {
+      const row = ((y + halfHeight) % rows) * cols;
+      for (let x = 0; x < cols; x += 1) {
+        const value = source[row + ((x + halfWidth) % cols)];
         if (value > peakValue) {
           peakValue = value;
           peakX = x;
@@ -192,9 +190,10 @@ export function phaseCorrelate(
     let weightedX = 0;
     let weightedY = 0;
     let weight = 0;
-    for (let y = Math.max(0, peakY - 2); y <= Math.min(gray.rows - 1, peakY + 2); y += 1) {
-      for (let x = Math.max(0, peakX - 2); x <= Math.min(gray.cols - 1, peakX + 2); x += 1) {
-        const value = shifted[y * gray.cols + x];
+    for (let y = Math.max(0, peakY - 2); y <= Math.min(rows - 1, peakY + 2); y += 1) {
+      const row = ((y + halfHeight) % rows) * cols;
+      for (let x = Math.max(0, peakX - 2); x <= Math.min(cols - 1, peakX + 2); x += 1) {
+        const value = source[row + ((x + halfWidth) % cols)];
         weightedX += x * value;
         weightedY += y * value;
         weight += value;
@@ -202,14 +201,13 @@ export function phaseCorrelate(
     }
     const centroidX = Math.abs(weight) > Number.EPSILON ? weightedX / weight : peakX;
     const centroidY = Math.abs(weight) > Number.EPSILON ? weightedY / weight : peakY;
-    const response = Math.min(1, Math.max(0, weight / (gray.rows * gray.cols)));
-    return [gray.cols / 2 - centroidX, gray.rows / 2 - centroidY, response];
+    const response = Math.min(1, Math.max(0, weight / (rows * cols)));
+    return [cols / 2 - centroidX, rows / 2 - centroidY, response];
   } finally {
     firstInput.delete();
     secondInput.delete();
     first.delete();
     second.delete();
-    cross?.delete();
     correlation.delete();
   }
 }
@@ -254,17 +252,25 @@ export function extractVisualFeaturesFromImageData(
   readbackMs: number,
   detailedProfiling = true,
   wasmReducer: WasmVisualFeatureReducer | null = null,
+  grayReady?: (gray: Uint8Array) => void,
 ): VisualFeatureResult {
+  const resizeStartedAt = detailedProfiling ? performance.now() : 0;
+  const area = integerAreaRgba(imageData);
   const conversionStartedAt = detailedProfiling ? performance.now() : 0;
-  const rgba = cv.matFromImageData(imageData);
-  return extractVisualFeaturesFromRgba(
+  const rgba = area
+    ? cv.matFromArray(ANALYSIS_HEIGHT, ANALYSIS_WIDTH, cv.CV_8UC4, area)
+    : cv.matFromImageData(imageData);
+  const result = extractVisualFeaturesFromRgba(
     cv,
     rgba,
     previousGray,
     detailedProfiling ? readbackMs + performance.now() - conversionStartedAt : 0,
     detailedProfiling,
     wasmReducer,
+    grayReady,
   );
+  result.timing.imageOperationsMs += conversionStartedAt - resizeStartedAt;
+  return result;
 }
 
 function extractVisualFeaturesFromRgba(
@@ -274,11 +280,11 @@ function extractVisualFeaturesFromRgba(
   canvasReadbackMs: number,
   detailedProfiling: boolean,
   wasmReducer: WasmVisualFeatureReducer | null,
+  grayReady?: (gray: Uint8Array) => void,
 ): VisualFeatureResult {
   const now = detailedProfiling ? () => performance.now() : () => 0;
-  const resized = new cv.Mat();
+  const resized = rgba.cols === ANALYSIS_WIDTH && rgba.rows === ANALYSIS_HEIGHT ? rgba : new cv.Mat();
   const gray = new cv.Mat();
-  const rgb = new cv.Mat();
   const hsv = new cv.Mat();
   const edges = new cv.Mat();
   const laplacian = new cv.Mat();
@@ -291,7 +297,7 @@ function extractVisualFeaturesFromRgba(
   let javascriptMs = 0;
   try {
     const imageOperationsStartedAt = now();
-    if (rgba.cols !== ANALYSIS_WIDTH || rgba.rows !== ANALYSIS_HEIGHT) {
+    if (rgba !== resized) {
       cv.resize(
         rgba,
         resized,
@@ -300,12 +306,10 @@ function extractVisualFeaturesFromRgba(
         0,
         cv.INTER_AREA,
       );
-    } else {
-      rgba.copyTo(resized);
     }
     cv.cvtColor(resized, gray, cv.COLOR_RGBA2GRAY);
-    cv.cvtColor(resized, rgb, cv.COLOR_RGBA2RGB);
-    cv.cvtColor(rgb, hsv, cv.COLOR_RGB2HSV);
+    grayReady?.(gray.data);
+    cv.cvtColor(resized, hsv, cv.COLOR_RGB2HSV);
     cv.Canny(gray, edges, 60, 140);
     cv.Laplacian(gray, laplacian, cv.CV_32F);
     cv.Sobel(gray, gradientX, cv.CV_32F, 1, 0, 3);
@@ -582,9 +586,8 @@ function extractVisualFeaturesFromRgba(
     return result;
   } finally {
     rgba.delete();
-    resized.delete();
+    if (rgba !== resized) resized.delete();
     gray.delete();
-    rgb.delete();
     hsv.delete();
     edges.delete();
     laplacian.delete();

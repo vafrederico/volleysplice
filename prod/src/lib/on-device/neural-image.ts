@@ -1,16 +1,19 @@
-import { geometry, normalizedLetterbox, regionalPoolWeights, INPUT_SIZE } from "./neural-contract";
+import { type geometry, normalizedLetterbox, INPUT_SIZE } from "./neural-contract.ts";
 
-export function prepareImage(cv: typeof import("@techstark/opencv-js"), imageData: ImageData, roi: readonly number[] = [0, 0, 1, 1], ptsOffset = 0) {
-  const shape = geometry(imageData.width, imageData.height, roi);
+/** Fill the encoder's reusable CHW input from a source-resolution ROI and return this frame's quality row. */
+export function prepareImage(cv: typeof import("@techstark/opencv-js"), imageData: ImageData,
+  shape: ReturnType<typeof geometry>, ptsOffset: number, image: Float32Array) {
+  if (imageData.width !== shape.cropWidth || imageData.height !== shape.cropHeight) throw new Error("Image crop dimensions changed.");
   const source = cv.matFromImageData(imageData);
-  const crop = source.roi(new cv.Rect(shape.x, shape.y, shape.cropWidth, shape.cropHeight));
   const rgb = new cv.Mat(), resized = new cv.Mat(), gray = new cv.Mat();
   const floatGray = new cv.Mat(), laplacian = new cv.Mat();
   try {
-    cv.cvtColor(crop, rgb, cv.COLOR_RGBA2RGB);
-    cv.resize(rgb, resized, new cv.Size(shape.resizedWidth, shape.resizedHeight), 0, 0, cv.INTER_LINEAR);
-    const image = normalizedLetterbox(resized.data, shape);
-    cv.cvtColor(resized, gray, cv.COLOR_RGB2GRAY);
+    // INTER_LINEAR works channel by channel. Drop alpha after resizing to avoid
+    // converting and storing a second source-resolution image in the WASM heap.
+    cv.resize(source, resized, new cv.Size(shape.resizedWidth, shape.resizedHeight), 0, 0, cv.INTER_LINEAR);
+    cv.cvtColor(resized, rgb, cv.COLOR_RGBA2RGB);
+    normalizedLetterbox(rgb.data, shape, image);
+    cv.cvtColor(rgb, gray, cv.COLOR_RGB2GRAY);
     // Convert with the same float32 division as NumPy, not convertTo's double scale.
     floatGray.create(gray.rows, gray.cols, cv.CV_32FC1);
     const grayBytes = gray.data, grayFloats = floatGray.data32F;
@@ -22,18 +25,18 @@ export function prepareImage(cv: typeof import("@techstark/opencv-js"), imageDat
     }
     const average = sum / grayBytes.length;
     let variance = 0;
-    for (const value of grayFloats) variance += (value - average) ** 2;
+    for (let i = 0; i < grayFloats.length; i++) variance += (grayFloats[i] - average) ** 2;
     cv.Laplacian(floatGray, laplacian, cv.CV_32F, 1, 1, 0, cv.BORDER_DEFAULT);
+    const lap = laplacian.data32F;
     let lapSum = 0;
-    for (const value of laplacian.data32F) lapSum += value;
-    const lapMean = lapSum / laplacian.data32F.length;
+    for (let i = 0; i < lap.length; i++) lapSum += lap[i];
+    const lapMean = lapSum / lap.length;
     let lapVariance = 0;
-    for (const value of laplacian.data32F) lapVariance += (value - lapMean) ** 2;
-    const quality = new Float32Array([shape.resizedWidth * shape.resizedHeight / INPUT_SIZE ** 2,
-      average, Math.sqrt(variance / grayBytes.length), lapVariance / laplacian.data32F.length,
+    for (let i = 0; i < lap.length; i++) lapVariance += (lap[i] - lapMean) ** 2;
+    return new Float32Array([shape.resizedWidth * shape.resizedHeight / INPUT_SIZE ** 2,
+      average, Math.sqrt(variance / grayBytes.length), lapVariance / lap.length,
       clipped / grayBytes.length, ptsOffset]);
-    return { image, quality, poolWeights: regionalPoolWeights(shape.box), shape };
   } finally {
-    laplacian.delete(); floatGray.delete(); gray.delete(); resized.delete(); rgb.delete(); crop.delete(); source.delete();
+    laplacian.delete(); floatGray.delete(); gray.delete(); resized.delete(); rgb.delete(); source.delete();
   }
 }

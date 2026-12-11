@@ -14,6 +14,10 @@ export const FUSED_DIMENSION = 3952;
 export const INPUT_SIZE = 224;
 const mean = new Float32Array([.485, .456, .406]);
 const std = new Float32Array([.229, .224, .225]);
+// All possible byte inputs, with exactly the training pipeline's float32 steps.
+const normalizedBytes = Array.from(mean, (mu, channel) =>
+  Float32Array.from({ length: 256 }, (_, value) =>
+    Math.fround(Math.fround(Math.fround(value / 255) - mu) / std[channel])));
 
 export function roundEven(value: number) {
   const floor = Math.floor(value), fraction = value - floor;
@@ -57,16 +61,18 @@ export function regionalPoolWeights(box: readonly number[]) {
   return weights;
 }
 
-export function normalizedLetterbox(rgb: Uint8Array, shape: ReturnType<typeof geometry>) {
+export function normalizedLetterbox(rgb: Uint8Array, shape: ReturnType<typeof geometry>,
+  output: Float32Array = new Float32Array(INPUT_SIZE * INPUT_SIZE * 3)) {
   const { resizedWidth: width, resizedHeight: height, left, top } = shape;
-  if (rgb.length !== width * height * 3) throw new Error('RGB content shape differs');
-  const plane = INPUT_SIZE * INPUT_SIZE, output = new Float32Array(plane * 3);
+  const plane = INPUT_SIZE * INPUT_SIZE;
+  if (rgb.length !== width * height * 3 || output.length !== plane * 3) throw new Error('RGB content shape differs');
   for (let channel = 0; channel < 3; channel++) {
-    output.fill(Math.fround(-mean[channel] / std[channel]), channel * plane, (channel + 1) * plane);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      const value = Math.fround(rgb[(y * width + x) * 3 + channel] / 255);
-      output[channel * plane + (y + top) * INPUT_SIZE + x + left] =
-        Math.fround(Math.fround(value - mean[channel]) / std[channel]);
+    const lookup = normalizedBytes[channel];
+    output.fill(lookup[0], channel * plane, (channel + 1) * plane);
+    let input = channel;
+    for (let y = 0; y < height; y++) {
+      const row = channel * plane + (y + top) * INPUT_SIZE + left;
+      for (let x = 0; x < width; x++, input += 3) output[row + x] = lookup[rgb[input]];
     }
   }
   return output;
@@ -75,6 +81,15 @@ export function normalizedLetterbox(rgb: Uint8Array, shape: ReturnType<typeof ge
 /** Exact binary16 round-to-nearest-even, returned as representable float32. */
 export function roundTokensToFloat16(values: ArrayLike<number>) {
   const output = new Float32Array(values.length);
+  const f16round = (Math as Math & { f16round?: (value: number) => number }).f16round;
+  if (f16round) {
+    for (let index = 0; index < values.length; index++) {
+      const rounded = f16round(Math.fround(values[index]));
+      if (!Number.isFinite(rounded)) throw new Error('Token cannot be stored as finite float16');
+      output[index] = rounded;
+    }
+    return output;
+  }
   for (let index = 0; index < values.length; index++) {
     const value = Math.fround(values[index]), magnitude = Math.abs(value);
     if (!Number.isFinite(value) || magnitude >= 65520) throw new Error('Token cannot be stored as finite float16');

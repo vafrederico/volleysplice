@@ -34,7 +34,7 @@
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .metrics span { display: grid; gap: 2px; color: #17201d; font: 800 11px ui-monospace, "SFMono-Regular", Consolas, monospace; }
 .metrics b { color: #65716c; font-size: 8px; letter-spacing: .8px; text-transform: uppercase; }
-.step > small { color: #5b6863; font-size: 9px; line-height: 1.4; }
+.step > small { color: #5b6863; font-size: 11px; line-height: 1.4; white-space: pre-line; font-variant-numeric: tabular-nums; }
 .panel footer { display: flex; justify-content: space-between; gap: 16px; margin-top: 12px; color: #5b6863; font-size: 9px; letter-spacing: .6px; text-transform: uppercase; }
 .panel[data-compact] { margin: 8px 0 0; padding: 10px; border-color: #d2b25f; background: #fff9e8; }
 .panel[data-compact] .header output { color: #795b14; font-size: 20px; }
