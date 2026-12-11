@@ -19,18 +19,23 @@ type PendingFrame = {
 export class VisualFeatureWorkerClient {
   readonly openCvLoadMs: number;
   readonly reductionKernelLoadMs: number;
-  private readonly worker: Worker;
+  readonly maxInFlight: number;
+  private readonly workers: Worker[];
+  private previousGray?: MessagePort;
   private readonly pending = new Map<number, PendingFrame>();
   private nextId = 0;
   private stopped = false;
 
-  private constructor(worker: Worker, openCvLoadMs: number, reductionKernelLoadMs: number) {
-    this.worker = worker;
-    this.openCvLoadMs = openCvLoadMs;
-    this.reductionKernelLoadMs = reductionKernelLoadMs;
-    worker.addEventListener("message", this.handleMessage);
-    worker.addEventListener("error", this.handleWorkerError);
-    worker.addEventListener("messageerror", this.handleWorkerError);
+  private constructor(ready: { worker: Worker; openCvLoadMs: number; reductionKernelLoadMs: number }[]) {
+    this.workers = ready.map(({ worker }) => worker);
+    this.maxInFlight = 2 * this.workers.length;
+    this.openCvLoadMs = Math.max(...ready.map((item) => item.openCvLoadMs));
+    this.reductionKernelLoadMs = Math.max(...ready.map((item) => item.reductionKernelLoadMs));
+    for (const worker of this.workers) {
+      worker.addEventListener("message", this.handleMessage);
+      worker.addEventListener("error", this.handleWorkerError);
+      worker.addEventListener("messageerror", this.handleWorkerError);
+    }
   }
 
   static async create(
@@ -41,6 +46,23 @@ export class VisualFeatureWorkerClient {
     if (!("Worker" in globalThis) || !("OffscreenCanvas" in globalThis)) {
       throw new Error("Dedicated extraction workers are unavailable.");
     }
+    // A second source-resolution canvas and OpenCV heap are expensive. Keep
+    // the original path for low-memory or unreported devices and legacy draws.
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0;
+    const parallel = areaResize && memory >= 8 && navigator.hardwareConcurrency >= 8 &&
+      typeof MessageChannel !== "undefined";
+    const start = () => this.startWorker(detailedProfiling, reductionKernel, areaResize);
+    const results = await Promise.allSettled(parallel ? [start(), start()] : [start()]);
+    const ready = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    if (!ready.length && results[0].status === "rejected") throw results[0].reason;
+    return new VisualFeatureWorkerClient(ready);
+  }
+
+  private static async startWorker(
+    detailedProfiling: boolean,
+    reductionKernel: FeatureReductionKernel,
+    areaResize: boolean,
+  ) {
     const worker = new Worker(new URL("./visual-feature-worker.ts", import.meta.url), {
       type: "module",
       name: "volleycut-visual-features",
@@ -78,11 +100,7 @@ export class VisualFeatureWorkerClient {
         };
         worker.postMessage(request);
       });
-      return new VisualFeatureWorkerClient(
-        worker,
-        ready.openCvLoadMs,
-        ready.reductionKernelLoadMs,
-      );
+      return { worker, ...ready };
     } catch (error) {
       worker.terminate();
       throw error;
@@ -106,41 +124,54 @@ export class VisualFeatureWorkerClient {
     this.nextId += 1;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      const request: VisualFeatureWorkerRequest = { type: "frame", id, frame, ...metadata };
+      // One channel per adjacent pair, including checkpoint warm-up frames.
+      // Only 192×108 gray bytes cross workers. The main thread owns the input
+      // end until it submits the next frame, so a slow consumer can't miss it.
+      const channel = this.workers.length > 1 ? new MessageChannel() : null;
+      const request: VisualFeatureWorkerRequest = {
+        type: "frame", id, frame, ...metadata,
+        previousGray: this.previousGray,
+        nextGray: channel?.port1,
+      };
+      const transfer: Transferable[] = [frame];
+      if (this.previousGray) transfer.push(this.previousGray);
+      if (channel) transfer.push(channel.port1);
       try {
-        this.worker.postMessage(request, [frame]);
+        this.workers[id % this.workers.length].postMessage(request, transfer);
+        this.previousGray = channel?.port2;
       } catch (error) {
-        this.pending.delete(id);
+        channel?.port1.close();
+        channel?.port2.close();
         frame.close();
-        reject(error instanceof Error ? error : new Error(String(error)));
+        this.stop(error instanceof Error ? error : new Error(String(error)));
       }
     });
   }
 
   dispose(): void {
+    this.stop(new Error("The extraction worker was disposed."));
+  }
+
+  private stop(error: Error): void {
     if (this.stopped) return;
     this.stopped = true;
-    const error = new Error("The extraction worker was disposed.");
+    this.previousGray?.close();
     for (const request of this.pending.values()) request.reject(error);
     this.pending.clear();
-    this.worker.removeEventListener("message", this.handleMessage);
-    this.worker.removeEventListener("error", this.handleWorkerError);
-    this.worker.removeEventListener("messageerror", this.handleWorkerError);
-    this.worker.terminate();
+    for (const worker of this.workers) {
+      worker.removeEventListener("message", this.handleMessage);
+      worker.removeEventListener("error", this.handleWorkerError);
+      worker.removeEventListener("messageerror", this.handleWorkerError);
+      worker.terminate();
+    }
   }
 
   private handleMessage = (event: MessageEvent<VisualFeatureWorkerResponse>) => {
     const response = event.data;
     if (response.type === "ready") return;
     if (response.type === "error") {
-      const error = new Error(response.message);
-      if (response.id !== null) {
-        const request = this.pending.get(response.id);
-        this.pending.delete(response.id);
-        request?.reject(error);
-      } else {
-        this.rejectAll(error);
-      }
+      // Later requests may be waiting for this frame's grayscale image.
+      this.stop(new Error(response.message));
       return;
     }
     const request = this.pending.get(response.id);
@@ -149,11 +180,6 @@ export class VisualFeatureWorkerClient {
   };
 
   private handleWorkerError = () => {
-    this.rejectAll(new Error("The extraction worker stopped unexpectedly."));
+    this.stop(new Error("The extraction worker stopped unexpectedly."));
   };
-
-  private rejectAll(error: Error) {
-    for (const request of this.pending.values()) request.reject(error);
-    this.pending.clear();
-  }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { nearestSamplesAtTimestampsFromSequentialPass as samplesAtTimestampsFromSequentialPass } from "../../lib/on-device/sequential-samples.ts";
-import { nearestSamplesAtTimestampsFromSequentialPass as productionSelect, samplesAtTimestampsFromSequentialPass as specialistSelect } from "../../prod/src/lib/on-device/sequential-samples.ts";
+import { nearestSamplesAtTimestampsFromSequentialPass as productionSelect, samplesAtTimestampsFromSequentialPass as specialistSelect, sampleMotionAndImages } from "../../prod/src/lib/on-device/sequential-samples.ts";
 import { nearestFrameTimestamps } from "../../prod/src/lib/on-device/nearest-frame-timestamps.ts";
 
 class FakeSample {
@@ -120,4 +120,68 @@ test("score specialists retain their frozen preceding-frame choices", async () =
   }
   assert.deepEqual(result, [null, 0.1, 0.4, 0.7]);
   assert.ok(source.yielded.every(sample => sample.closed));
+});
+
+test("one pass preserves independent neural context and exclusive motion bounds", async () => {
+  // The nearest frame at 1.0 is outside the game window but valid for the
+  // image head. The 0.5 tie should resolve to the earlier frame for both.
+  const source = new FakeSource([0.1, 0.4, 0.6, 0.88, 1.02, 1.4]);
+  const images: FakeSample[] = [];
+  const motion: number[] = [];
+  let opened = 0;
+  const iterator = sampleMotionAndImages(targets => {
+    opened++;
+    assert.deepEqual(targets, [0, 0.5, 0.5, 0.75, 1, 1, 1.5]);
+    return source;
+  }, [0.5, 0.75, 1], 1.01, {
+    times: Float64Array.of(0, 0.5, 1, 1.5),
+    end: 1.75,
+    async encode(sample, index) {
+      assert.equal(sample.closed, false);
+      assert.equal(images.length, index);
+      images.push(sample);
+    },
+  }, () => {});
+  for await (const sample of iterator) {
+    assert.ok(sample && !sample.closed);
+    motion.push(sample.timestamp);
+    sample.close();
+  }
+  assert.equal(opened, 1);
+  assert.deepEqual(images.map(sample => sample.timestamp), [0.1, 0.4, 1.02, 1.4]);
+  assert.deepEqual(motion, [0.4, 0.88, 0.88]);
+  assert.ok([...images, ...source.yielded].every(sample => sample.closed));
+});
+
+test("complete or partial motion caches still let the entire image grid run", async () => {
+  for (const resumed of [[], [1, 1.25, 1.5]]) {
+    const source = new FakeSource([0, 0.5, 1, 1.25, 1.5]);
+    const images: number[] = [];
+    const motion: number[] = [];
+    const iterator = sampleMotionAndImages(() => source, resumed, 2, {
+      times: Float64Array.of(0, 0.5, 1, 1.5), end: 2,
+      async encode(sample) { images.push(sample.timestamp); },
+    }, () => {});
+    for await (const sample of iterator) {
+      assert.ok(sample);
+      motion.push(sample.timestamp);
+      sample.close();
+    }
+    assert.deepEqual(motion, resumed);
+    assert.deepEqual(images, [0, 0.5, 1, 1.5]);
+    assert.ok(source.yielded.every(sample => sample.closed));
+  }
+});
+
+test("encoder failure closes its clone and both bracketing frames", async () => {
+  const source = new FakeSource([0.4, 0.6, 0.8]);
+  const clones: FakeSample[] = [];
+  const iterator = sampleMotionAndImages(() => source, [0.5], 1, {
+    times: Float64Array.of(0.5), end: 1,
+    async encode(sample) { clones.push(sample); throw new Error("Encoder failed"); },
+  }, () => {});
+  await assert.rejects(iterator.next(), /Encoder failed/);
+  assert.equal(clones.length, 1);
+  assert.equal(source.yielded.length, 2);
+  assert.ok([...clones, ...source.yielded].every(sample => sample.closed));
 });

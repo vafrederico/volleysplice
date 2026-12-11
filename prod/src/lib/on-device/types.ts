@@ -51,6 +51,8 @@ export type FeatureExtractionPerformance = {
   reductionKernelLoadMs: number;
   decoderCanvasMs: number;
   decoderWaitMs: number;
+  /** Time waiting on the image encoder queue, including initialization and cache flush. */
+  imageQueueWaitMs: number;
   decoderOverlapMs: number;
   canvasDrawMs: number;
   canvasDrawFrames: number;

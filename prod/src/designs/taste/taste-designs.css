@@ -648,10 +648,8 @@
   gap: 6px 12px;
 }
 .rd-analysis-popover article > div { min-width: 0; display: grid; gap: 2px; }
-.rd-analysis-popover article strong,
-.rd-analysis-popover article small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rd-analysis-popover article strong { font-size: 11px; }
-.rd-analysis-popover article small { color: var(--td-muted); font-size: 9px; }
+.rd-analysis-popover article strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.rd-analysis-popover article small { color: var(--td-muted); font-size: 11px; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .rd-analysis-popover article em { color: #477f1e; font: 800 10px ui-monospace, "SFMono-Regular", Consolas, monospace; font-style: normal; }
 .rd-analysis-popover article > span { grid-column: 1 / -1; height: 5px; overflow: hidden; background: var(--td-panel-2); }
 .rd-analysis-popover article > span > i { display: block; height: 100%; background: var(--td-accent); }

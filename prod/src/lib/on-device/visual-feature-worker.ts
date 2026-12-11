@@ -2,10 +2,12 @@ import { VideoSample } from "mediabunny";
 
 import { ANALYSIS_HEIGHT, ANALYSIS_WIDTH } from "./feature-schema";
 import { WasmVisualFeatureReducer } from "./visual-feature-reductions-wasm";
-import type {
-  VisualFeatureWorkerRequest,
-  VisualFeatureWorkerResponse,
-  WorkerCrop,
+import {
+  receiveGray,
+  sendGray,
+  type VisualFeatureWorkerRequest,
+  type VisualFeatureWorkerResponse,
+  type WorkerCrop,
 } from "./visual-feature-worker-protocol";
 import { extractVisualFeaturesFromImageData } from "./visual-features";
 
@@ -108,6 +110,15 @@ async function processFrame(
     const readbackStartedAt = detailedProfiling ? performance.now() : 0;
     const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
     const readbackMs = detailedProfiling ? performance.now() - readbackStartedAt : 0;
+    // Both workers can draw and read back concurrently. Only the motion
+    // calculations depend on the preceding frame, so release the video surface
+    // before waiting for it and publish our own gray image as soon as it exists.
+    sample.close();
+    if (request.previousGray) {
+      const bytes = await receiveGray(request.previousGray);
+      previousGray = cv.matFromArray(ANALYSIS_HEIGHT, ANALYSIS_WIDTH, cv.CV_8UC1, bytes);
+    }
+    const next = request.nextGray;
     const result = extractVisualFeaturesFromImageData(
       cv,
       imageData,
@@ -115,9 +126,13 @@ async function processFrame(
       readbackMs,
       detailedProfiling,
       wasmReducer,
+      next ? (gray) => sendGray(next, gray) : undefined,
     );
     previousGray?.delete();
-    previousGray = result.gray;
+    if (next) {
+      result.gray.delete();
+      previousGray = null;
+    } else previousGray = result.gray;
     const values = new Float32Array(result.values);
     post(
       {
@@ -132,6 +147,7 @@ async function processFrame(
       [values.buffer],
     );
   } finally {
+    request.nextGray?.close();
     if (sample) sample.close();
     else request.frame.close();
   }
