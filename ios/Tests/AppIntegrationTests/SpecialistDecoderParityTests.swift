@@ -219,10 +219,10 @@ final class SpecialistDecoderParityTests: XCTestCase {
         let secondEnd = min(duration - 0.05, secondStart + 0.4)
         let ranges: [Interval] = secondEnd > secondStart
             ? [
-                Interval(start: 0.1, end: firstEnd, confidence: 0.9, agreement: "both"),
-                Interval(start: secondStart, end: secondEnd, confidence: 0.9, agreement: "both")
+                Interval(start: 0.1, end: firstEnd, confidence: 0.9, agreement: "neural"),
+                Interval(start: secondStart, end: secondEnd, confidence: 0.9, agreement: "neural")
             ]
-            : [Interval(start: 0.1, end: max(0.3, duration - 0.1), confidence: 0.9, agreement: "both")]
+            : [Interval(start: 0.1, end: max(0.3, duration - 0.1), confidence: 0.9, agreement: "neural")]
 
         let all = ProductionServeOutput(modelId: "model-1ca43e38eefc", times: times, probabilities: zeros, detections: [])
         let previous = ProductionServeOutput(modelId: "model-9c92b8e9333f", times: times, probabilities: zeros, detections: [])
