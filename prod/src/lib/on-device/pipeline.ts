@@ -231,6 +231,7 @@ export async function extractBrowserFeatures(
     reductionKernelLoadMs: 0,
     decoderCanvasMs: 0,
     decoderWaitMs: 0,
+    imageQueueWaitMs: 0,
     decoderOverlapMs: 0,
     canvasDrawMs: 0,
     canvasDrawFrames: 0,
@@ -336,6 +337,14 @@ export async function extractBrowserFeatures(
   };
   const sequentialSource = (targets: readonly number[]) =>
     createSparseVideoSource(media.videoTrack, targets, decoderAcceleration, options.signal, countDecodedFrame);
+  const imagePlan = images && detailedProfiling ? {
+    ...images,
+    async encode(sample: VideoSample, index: number) {
+      const start = performance.now();
+      await images.encode(sample, index);
+      timingTotals.imageQueueWaitMs += performance.now() - start;
+    },
+  } : images;
   // Audio can run early only when every output timestamp is already known.
   // Hold its latest progress until the video stage has finished so the UI
   // never marks video complete while the workers are still sampling.
@@ -490,8 +499,8 @@ export async function extractBrowserFeatures(
           : samplesAtTimestampsFromSequentialPass;
         const sampleIterator = decodeStrategy !== "sequential"
           ? new VideoSampleSink(media.videoTrack, { hardwareAcceleration: decoderAcceleration }).samplesAtTimestamps(sparseTimestamps)
-          : images && areaNearest
-            ? sampleMotionAndImages(sequentialSource, requestedTimestamps, analysisWindow.end, images, () => {})
+          : imagePlan && areaNearest
+            ? sampleMotionAndImages(sequentialSource, requestedTimestamps, analysisWindow.end, imagePlan, () => {})
             : selectSequential(sequentialSource(requestedTimestamps), requestedTimestamps, () => {}, analysisWindow.end);
         const pendingFeatures: Promise<WorkerFeatureResult>[] = [];
         const consumeOldest = async () => {
@@ -513,9 +522,11 @@ export async function extractBrowserFeatures(
           while (true) {
             options.signal?.throwIfAborted();
             const decoderStartedAt = detailedProfiling ? performance.now() : 0;
+            const imageWaitBefore = timingTotals.imageQueueWaitMs;
             const next = await sampleIterator.next();
             if (detailedProfiling) {
-              const decoderMs = performance.now() - decoderStartedAt;
+              const imageWait = timingTotals.imageQueueWaitMs - imageWaitBefore;
+              const decoderMs = Math.max(0, performance.now() - decoderStartedAt - imageWait);
               timingTotals.decoderCanvasMs += decoderMs;
               timingTotals.decoderWaitMs += decoderMs;
             }
@@ -652,10 +663,10 @@ export async function extractBrowserFeatures(
     }
   }
   if (rows.length === 0) throw new Error("The video decoder returned no analysis frames.");
-  if (images && !imagesSampled) {
+  if (imagePlan && !imagesSampled) {
     // A complete visual checkpoint (e.g. switching neural models) or the
     // canvas fallback has no worker pass to share with the image encoder.
-    const iterator = sampleMotionAndImages(sequentialSource, [], analysisWindow.end, images, () => {});
+    const iterator = sampleMotionAndImages(sequentialSource, [], analysisWindow.end, imagePlan, () => {});
     await iterator.next();
   }
 
