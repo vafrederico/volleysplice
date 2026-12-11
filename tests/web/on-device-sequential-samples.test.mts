@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { nearestSamplesAtTimestampsFromSequentialPass as samplesAtTimestampsFromSequentialPass } from "../../lib/on-device/sequential-samples.ts";
 import { nearestSamplesAtTimestampsFromSequentialPass as productionSelect, samplesAtTimestampsFromSequentialPass as specialistSelect, sampleMotionAndImages } from "../../prod/src/lib/on-device/sequential-samples.ts";
@@ -8,14 +9,19 @@ import { nearestFrameTimestamps } from "../../prod/src/lib/on-device/nearest-fra
 class FakeSample {
   closed = false;
   readonly timestamp: number;
+  readonly sourceIndex: number;
+  prepared = false;
 
-  constructor(timestamp: number) {
+  constructor(timestamp: number, sourceIndex: number) {
     this.timestamp = timestamp;
+    this.sourceIndex = sourceIndex;
   }
 
   clone(): FakeSample {
     assert.equal(this.closed, false);
-    return new FakeSample(this.timestamp);
+    const copy = new FakeSample(this.timestamp, this.sourceIndex);
+    copy.prepared = this.prepared;
+    return copy;
   }
 
   close(): void {
@@ -35,7 +41,7 @@ class FakeSource {
   async *samples(startTimestamp?: number): AsyncGenerator<FakeSample, void, unknown> {
     this.startTimestamp = startTimestamp;
     for (const timestamp of this.timestamps) {
-      const sample = new FakeSample(timestamp);
+      const sample = new FakeSample(timestamp, this.yielded.length);
       this.yielded.push(sample);
       yield sample;
     }
@@ -184,4 +190,142 @@ test("encoder failure closes its clone and both bracketing frames", async () => 
   assert.equal(clones.length, 1);
   assert.equal(source.yielded.length, 2);
   assert.ok([...clones, ...source.yielded].every(sample => sample.closed));
+});
+
+function frameProcessor(source: FakeSource, delay?: (index: number) => Promise<void>) {
+  const inputs: FakeSample[] = [];
+  const outputs: FakeSample[] = [];
+  return {
+    depth: 3,
+    inputs,
+    outputs,
+    async prepare(input: FakeSample) {
+      assert.notEqual(input, source.yielded[input.sourceIndex], "processor owns a clone");
+      inputs.push(input);
+      try {
+        await delay?.(input.sourceIndex);
+        const output = input.clone();
+        output.prepared = true;
+        outputs.push(output);
+        return output;
+      } finally {
+        input.close();
+      }
+    },
+  };
+}
+
+test("motion and image rows share one preparation per selected frame, including repeated tail rows", async () => {
+  const source = new FakeSource([0, 0.2, 0.25, 0.5, 1]);
+  const processor = frameProcessor(source);
+  const images: FakeSample[] = [];
+  const motion: FakeSample[] = [];
+  const iterator = sampleMotionAndImages(() => source, [0, 0.01, 0.25, 0.5, 0.51, 1, 1.25], 1.5, {
+    times: Float64Array.of(0, 0.5, 1), end: 1.5,
+    async encode(sample, index) {
+      assert.ok(sample.prepared && !sample.closed);
+      assert.equal(index, images.length);
+      images.push(sample);
+    },
+  }, () => {}, processor);
+  for await (const sample of iterator) {
+    assert.ok(sample?.prepared && !sample.closed);
+    motion.push(sample);
+    sample.close();
+  }
+  assert.deepEqual(processor.inputs.map(frame => frame.sourceIndex), [0, 2, 3, 4]);
+  assert.deepEqual(images.map(frame => frame.sourceIndex), [0, 3, 4]);
+  assert.deepEqual(motion.map(frame => frame.sourceIndex), [0, 0, 2, 3, 3, 4, 4]);
+  assert.ok([...images, ...source.yielded, ...processor.inputs, ...processor.outputs].every(frame => frame.closed));
+});
+
+test("distinct selected frames with the same PTS get separate preparations", async () => {
+  const source = new FakeSource([0, 0, 0.5]);
+  const processor = frameProcessor(source);
+  const rows: number[] = [];
+  // The exact target uses the first frame. The next target uses the last preceding frame.
+  for await (const sample of productionSelect(source, [0, 0.1, 0.5], () => {}, undefined, processor)) {
+    assert.ok(sample?.prepared && !sample.closed);
+    rows.push(sample.sourceIndex);
+    sample.close();
+  }
+  assert.deepEqual(rows, [0, 1, 2]);
+  assert.deepEqual(processor.inputs.map(frame => frame.sourceIndex), rows);
+  assert.ok([...source.yielded, ...processor.inputs, ...processor.outputs].every(frame => frame.closed));
+});
+
+test("preparation stays bounded and delivers rows in order when the first result is late", async () => {
+  const pts = [0, 1, 2, 3, 4];
+  const source = new FakeSource(pts);
+  const first = Promise.withResolvers<void>();
+  const processor = frameProcessor(source, index => index === 0 ? first.promise : Promise.resolve());
+  const iterator = productionSelect(source, pts, () => {}, undefined, processor);
+  const rows: number[] = [];
+  const drain = (async () => {
+    for await (const sample of iterator) {
+      assert.ok(sample?.prepared && !sample.closed);
+      rows.push(sample.timestamp);
+      sample.close();
+    }
+  })();
+  await setImmediate();
+  assert.equal(processor.inputs.length, processor.depth);
+  assert.deepEqual(processor.outputs.map(frame => frame.sourceIndex), [1, 2]);
+  assert.deepEqual(rows, []);
+  first.resolve();
+  await drain;
+  assert.deepEqual(rows, pts);
+  assert.ok([...source.yielded, ...processor.inputs, ...processor.outputs].every(frame => frame.closed));
+});
+
+test("early stop closes queued results, including frames prepared after the consumer stops", async () => {
+  const pts = [0, 1, 2, 3, 4];
+  const source = new FakeSource(pts);
+  const second = Promise.withResolvers<void>();
+  const processor = frameProcessor(source, index => index === 1 ? second.promise : Promise.resolve());
+  const iterator = productionSelect(source, pts, () => {}, undefined, processor);
+  const first = await iterator.next();
+  assert.ok(!first.done && first.value?.prepared);
+  first.value.close();
+  const stopped = iterator.return(undefined);
+  await setImmediate();
+  assert.ok(processor.inputs.length >= 2);
+  second.resolve();
+  await stopped;
+  await setImmediate();
+  assert.equal(processor.outputs.length, processor.inputs.length);
+  assert.ok([...source.yielded, ...processor.inputs, ...processor.outputs].every(frame => frame.closed));
+});
+
+test("worker fallback drains retained surfaces even while the decoder is blocked", { timeout: 2000 }, async () => {
+  const fallback = new AbortController();
+  const released = Promise.withResolvers<void>();
+  const source = {
+    async *samples() {
+      yield new FakeSample(0, 0);
+      yield new FakeSample(1, 1);
+      // No third decoder surface until the first held original is released.
+      fallback.abort();
+      await released.promise;
+      yield new FakeSample(2, 2);
+    },
+  };
+  const prepared: FakeSample[] = [];
+  const rows: number[] = [];
+  const processor = {
+    depth: 4, fallback: fallback.signal,
+    async prepare(frame: FakeSample) {
+      prepared.push(frame);
+      if (!frame.sourceIndex) frame.close = () => { frame.closed = true; released.resolve(); };
+      return frame;
+    },
+  };
+  for await (const sample of productionSelect(source, [0, 1, 2], () => {}, undefined, processor)) {
+    assert.ok(sample && !sample.closed);
+    rows.push(sample.timestamp);
+    sample.close();
+  }
+  assert.deepEqual(rows, [0, 1, 2]);
+  assert.equal(prepared.length, 2);
+  assert.ok(prepared.every(frame => frame.closed));
 });

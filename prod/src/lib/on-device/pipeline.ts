@@ -7,6 +7,7 @@ import {
 } from "./analysis-window";
 import { extractAudioFeatures } from "./audio-features";
 import { awaitWithAbort } from "./abortable";
+import { createHdrFramePool } from "./hdr-frame-pool";
 import {
   audioFeatureCacheKey,
   FEATURE_CACHE_CHUNK_ROWS,
@@ -232,6 +233,8 @@ export async function extractBrowserFeatures(
     decoderCanvasMs: 0,
     decoderWaitMs: 0,
     imageQueueWaitMs: 0,
+    hdrFrames: 0,
+    hdrWaitMs: 0,
     decoderOverlapMs: 0,
     canvasDrawMs: 0,
     canvasDrawFrames: 0,
@@ -345,6 +348,21 @@ export async function extractBrowserFeatures(
       timingTotals.imageQueueWaitMs += performance.now() - start;
     },
   } : images;
+  async function* nearestFrames(targets: readonly number[]) {
+    const hdr = await createHdrFramePool(media, options.signal,
+      () => timingTotals.hdrFrames++,
+      detailedProfiling ? ms => { timingTotals.hdrWaitMs += ms; } : undefined);
+    try {
+      if (imagePlan) {
+        yield* sampleMotionAndImages(sequentialSource, targets, analysisWindow.end, imagePlan, () => {}, hdr);
+      } else {
+        yield* nearestSamplesAtTimestampsFromSequentialPass(
+          sequentialSource(targets), targets, () => {}, analysisWindow.end, hdr);
+      }
+    } finally {
+      hdr?.dispose();
+    }
+  }
   // Audio can run early only when every output timestamp is already known.
   // Hold its latest progress until the video stage has finished so the UI
   // never marks video complete while the workers are still sampling.
@@ -494,14 +512,11 @@ export async function extractBrowserFeatures(
           ? await nearestSparseTimestamps(media, requestedTimestamps, analysisWindow.end)
           : requestedTimestamps;
         let targetIndex = 0;
-        const selectSequential = areaNearest
-          ? nearestSamplesAtTimestampsFromSequentialPass
-          : samplesAtTimestampsFromSequentialPass;
         const sampleIterator = decodeStrategy !== "sequential"
           ? new VideoSampleSink(media.videoTrack, { hardwareAcceleration: decoderAcceleration }).samplesAtTimestamps(sparseTimestamps)
-          : imagePlan && areaNearest
-            ? sampleMotionAndImages(sequentialSource, requestedTimestamps, analysisWindow.end, imagePlan, () => {})
-            : selectSequential(sequentialSource(requestedTimestamps), requestedTimestamps, () => {}, analysisWindow.end);
+          : areaNearest
+            ? nearestFrames(requestedTimestamps)
+            : samplesAtTimestampsFromSequentialPass(sequentialSource(requestedTimestamps), requestedTimestamps, () => {});
         const pendingFeatures: Promise<WorkerFeatureResult>[] = [];
         const consumeOldest = async () => {
           const pending = pendingFeatures.shift();
@@ -523,10 +538,12 @@ export async function extractBrowserFeatures(
             options.signal?.throwIfAborted();
             const decoderStartedAt = detailedProfiling ? performance.now() : 0;
             const imageWaitBefore = timingTotals.imageQueueWaitMs;
+            const hdrWaitBefore = timingTotals.hdrWaitMs;
             const next = await sampleIterator.next();
             if (detailedProfiling) {
               const imageWait = timingTotals.imageQueueWaitMs - imageWaitBefore;
-              const decoderMs = Math.max(0, performance.now() - decoderStartedAt - imageWait);
+              const hdrWait = timingTotals.hdrWaitMs - hdrWaitBefore;
+              const decoderMs = Math.max(0, performance.now() - decoderStartedAt - imageWait - hdrWait);
               timingTotals.decoderCanvasMs += decoderMs;
               timingTotals.decoderWaitMs += decoderMs;
             }
@@ -666,7 +683,7 @@ export async function extractBrowserFeatures(
   if (imagePlan && !imagesSampled) {
     // A complete visual checkpoint (e.g. switching neural models) or the
     // canvas fallback has no worker pass to share with the image encoder.
-    const iterator = sampleMotionAndImages(sequentialSource, [], analysisWindow.end, imagePlan, () => {});
+    const iterator = nearestFrames([]);
     await iterator.next();
   }
 
