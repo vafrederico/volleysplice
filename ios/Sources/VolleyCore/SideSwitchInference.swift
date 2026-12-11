@@ -52,6 +52,63 @@ public struct SideSwitchInference: Sendable {
         let schemaVersion: Int, modelId: String, fingerprint: String, featureVersion: String
         let classifier: Classifier, candidateGenerator: Generator, decoder: Policy
     }
+    private final class AssetCache: @unchecked Sendable {
+        struct FileKey: Hashable {
+            let path: String
+            let size: UInt64
+            let modifiedAt: TimeInterval
+        }
+        private let lock = NSLock()
+        private var byData: [Data: SideSwitchInference] = [:]
+        private var byFile: [FileKey: SideSwitchInference] = [:]
+
+        func load(data: Data) throws -> SideSwitchInference {
+            lock.lock()
+            if let cached = byData[data] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            let instance = try SideSwitchInference(data: data)
+            lock.lock()
+            if byData.count >= 8 { byData.removeAll(keepingCapacity: true) }
+            byData[data] = instance
+            lock.unlock()
+            return instance
+        }
+
+        func load(url: URL) throws -> SideSwitchInference {
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+            let attributes = try FileManager.default.attributesOfItem(atPath: canonical.path)
+            let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+            let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+            let key = FileKey(path: canonical.path, size: size, modifiedAt: modified)
+            lock.lock()
+            if let cached = byFile[key] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            let data = try Data(contentsOf: canonical)
+            let instance = try load(data: data)
+            lock.lock()
+            if byFile.count >= 16 { byFile.removeAll(keepingCapacity: true) }
+            byFile[key] = instance
+            lock.unlock()
+            return instance
+        }
+    }
+
+    private static let cache = AssetCache()
+
+    public static func cached(data: Data) throws -> SideSwitchInference {
+        try cache.load(data: data)
+    }
+
+    public static func cached(url: URL) throws -> SideSwitchInference {
+        try cache.load(url: url)
+    }
+
     private let runtime: Runtime
     public init(data: Data) throws {
         guard let string = String(data: data, encoding: .utf8) else { throw AnalysisError.invalid("Invalid side-switch asset encoding") }
@@ -117,10 +174,20 @@ public struct SideSwitchInference: Sendable {
                 sourceRangeIds: [before.id, after.id], beforeStart: before.start, beforeEnd: before.end, afterStart: after.start, afterEnd: after.end))
         } }
         for range in ranges {
-            let eligible = state.times.indices.filter { i in
-                state.times[i] >= range.start + config.internalPeakRangeEdgeExclusionSeconds &&
-                state.times[i] <= range.end - config.internalPeakRangeEdgeExclusionSeconds && Double(state.deadStateProbabilities[i]) >= config.internalPeakThreshold
-            }.sorted { a, b in
+            let minTime = range.start + config.internalPeakRangeEdgeExclusionSeconds
+            let maxTime = range.end - config.internalPeakRangeEdgeExclusionSeconds
+            var eligible: [Int] = []
+            if minTime <= maxTime {
+                let startIdx = Self.lowerBound(state.times, target: minTime)
+                var i = startIdx
+                while i < state.times.count && state.times[i] <= maxTime {
+                    if Double(state.deadStateProbabilities[i]) >= config.internalPeakThreshold {
+                        eligible.append(i)
+                    }
+                    i += 1
+                }
+            }
+            eligible.sort { a, b in
                 if state.deadStateProbabilities[a] != state.deadStateProbabilities[b] { return state.deadStateProbabilities[a] > state.deadStateProbabilities[b] }
                 return (state.times[a], a) < (state.times[b], b)
             }
@@ -137,47 +204,128 @@ public struct SideSwitchInference: Sendable {
         }
         return candidates.sorted { ($0.transitionTime, $0.kind.rawValue, $0.id) < ($1.transitionTime, $1.kind.rawValue, $1.id) }
     }
-    private static func window(_ state: ProductionStateOutput, values: [Float], start: Double, end: Double) -> [Double] {
-        let selected = state.times.indices.filter { state.times[$0] >= start && state.times[$0] < end }.map { Double(values[$0]) }
-        if !selected.isEmpty { return selected }
+    private static func lowerBound(_ sorted: [Double], target: Double) -> Int {
+        var lo = 0, hi = sorted.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if sorted[mid] < target { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+    private static func windowStats(times: [Double], values: [Float], start: Double, end: Double) -> (mean: Double, max: Double) {
+        let count = times.count
+        let lo = lowerBound(times, target: start)
+        if lo < count && times[lo] < end {
+            var sum = 0.0
+            var peak = -Double.infinity
+            var items = 0
+            var i = lo
+            while i < count && times[i] < end {
+                let value = Double(values[i])
+                sum += value
+                if value > peak { peak = value }
+                items += 1
+                i += 1
+            }
+            return (mean: sum / Double(items), max: peak)
+        }
         let center = (start + end) / 2
-        var nearest = 0
-        for i in state.times.indices where abs(state.times[i] - center) < abs(state.times[nearest] - center) { nearest = i }
-        return [Double(values[nearest])]
+        let pos = lowerBound(times, target: center)
+        let nearest: Int
+        if pos == 0 {
+            nearest = 0
+        } else if pos == count {
+            nearest = count - 1
+        } else {
+            let leftDist = abs(times[pos - 1] - center)
+            let rightDist = abs(times[pos] - center)
+            nearest = rightDist < leftDist ? pos : (pos - 1)
+        }
+        let value = Double(values[nearest])
+        return (mean: value, max: value)
+    }
+    private struct StateContext {
+        let namedById: [String: (id: String, start: Double, end: Double)]
+        let evidenceById: [String: (count: Double, peak: Double)]
+        let times: [Double]
+        let maxRally: [Float]
+        let maxDead: [Float]
+        let combinedComponents: [Interval]
+
+        init(input: SideSwitchAnalysisInput) throws {
+            try SideSwitchInference.validateStateOutputs(input)
+            let named = SideSwitchInference.ranges(input.intervals)
+            var byId: [String: (id: String, start: Double, end: Double)] = [:]
+            byId.reserveCapacity(named.count)
+            var evidence: [String: (count: Double, peak: Double)] = [:]
+            evidence.reserveCapacity(named.count)
+            let allState = input.allLabelsV2State
+            let prevState = input.previousProductionState
+            for range in named {
+                byId[range.id] = range
+                var count = 0
+                var minPeak = Double.infinity
+                if input.allLabelsV2Components.contains(where: { min(range.end, $0.end) > max(range.start, $0.start) }) {
+                    let peak = SideSwitchInference.windowStats(times: allState.times, values: allState.rallyProbabilities,
+                                                               start: range.start, end: range.end).max
+                    count += 1
+                    if peak < minPeak { minPeak = peak }
+                }
+                if input.previousProductionComponents.contains(where: { min(range.end, $0.end) > max(range.start, $0.start) }) {
+                    let peak = SideSwitchInference.windowStats(times: prevState.times, values: prevState.rallyProbabilities,
+                                                               start: range.start, end: range.end).max
+                    count += 1
+                    if peak < minPeak { minPeak = peak }
+                }
+                evidence[range.id] = (Double(count), count > 0 ? minPeak : 0)
+            }
+            self.namedById = byId
+            self.evidenceById = evidence
+            self.times = allState.times
+            let n = allState.times.count
+            var rally = [Float](repeating: 0, count: n)
+            var dead = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                rally[i] = max(allState.rallyProbabilities[i], prevState.rallyProbabilities[i])
+                dead[i] = max(allState.deadStateProbabilities[i], prevState.deadStateProbabilities[i])
+            }
+            self.maxRally = rally
+            self.maxDead = dead
+            self.combinedComponents = input.allLabelsV2Components + input.previousProductionComponents
+        }
+
+        func features(for candidate: SideSwitchCandidateProposal) throws -> [Double] {
+            guard let beforeId = candidate.sourceRangeIds.first,
+                  let afterId = candidate.sourceRangeIds.last,
+                  namedById[beforeId] != nil,
+                  namedById[afterId] != nil,
+                  let a = evidenceById[beforeId],
+                  let b = evidenceById[afterId] else {
+                throw AnalysisError.invalid("Side-switch candidate source range missing")
+            }
+            let rw = SideSwitchInference.windowStats(times: times, values: maxRally, start: candidate.gapStart, end: candidate.gapEnd)
+            let dw = SideSwitchInference.windowStats(times: times, values: maxDead, start: candidate.gapStart, end: candidate.gapEnd)
+            var clipped: [(Double, Double)] = []
+            for component in combinedComponents {
+                let start = max(candidate.gapStart, component.start)
+                let end = min(candidate.gapEnd, component.end)
+                if end > start { clipped.append((start, end)) }
+            }
+            clipped.sort { ($0.0, $0.1) < ($1.0, $1.1) }
+            var total = 0.0, span: (Double, Double)?
+            for item in clipped {
+                if let old = span {
+                    if item.0 <= old.1 { span = (old.0, max(old.1, item.1)) }
+                    else { total += old.1 - old.0; span = item }
+                } else { span = item }
+            }
+            if let span { total += span.1 - span.0 }
+            return [a.count, b.count, min(a.count, b.count), min(a.peak, b.peak), total / max(candidate.gapEnd - candidate.gapStart, 1e-6),
+                    rw.mean, rw.max, dw.mean, dw.max, candidate.gapEnd - candidate.gapStart]
+        }
     }
     public static func stateFeatures(candidate: SideSwitchCandidateProposal, input: SideSwitchAnalysisInput) throws -> [Double] {
-        try validateStateOutputs(input)
-        let named = ranges(input.intervals)
-        guard let before = named.first(where: { $0.id == candidate.sourceRangeIds.first }),
-              let after = named.first(where: { $0.id == candidate.sourceRangeIds.last }) else { throw AnalysisError.invalid("Side-switch candidate source range missing") }
-        func evidence(_ range: (id: String, start: Double, end: Double)) -> (count: Double, peak: Double) {
-            var peaks: [Double] = []
-            for (ranges, state) in [(input.allLabelsV2Components, input.allLabelsV2State), (input.previousProductionComponents, input.previousProductionState)] {
-                if ranges.contains(where: { min(range.end, $0.end) > max(range.start, $0.start) }) {
-                    peaks.append(window(state, values: state.rallyProbabilities, start: range.start, end: range.end).max() ?? 0)
-                }
-            }
-            return (Double(peaks.count), peaks.min() ?? 0)
-        }
-        let a = evidence(before), b = evidence(after), all = input.allLabelsV2State, previous = input.previousProductionState
-        let rally = all.times.indices.map { max(all.rallyProbabilities[$0], previous.rallyProbabilities[$0]) }
-        let dead = all.times.indices.map { max(all.deadStateProbabilities[$0], previous.deadStateProbabilities[$0]) }
-        let rw = window(all, values: rally, start: candidate.gapStart, end: candidate.gapEnd)
-        let dw = window(all, values: dead, start: candidate.gapStart, end: candidate.gapEnd)
-        let clipped: [(Double, Double)] = (input.allLabelsV2Components + input.previousProductionComponents).compactMap {
-            let start = max(candidate.gapStart, $0.start), end = min(candidate.gapEnd, $0.end)
-            return end > start ? (start, end) : nil
-        }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
-        var total = 0.0, span: (Double, Double)?
-        for item in clipped {
-            if let old = span {
-                if item.0 <= old.1 { span = (old.0, max(old.1, item.1)) }
-                else { total += old.1 - old.0; span = item }
-            } else { span = item }
-        }
-        if let span { total += span.1 - span.0 }
-        return [a.count, b.count, min(a.count, b.count), min(a.peak, b.peak), total / max(candidate.gapEnd - candidate.gapStart, 1e-6),
-            rw.reduce(0, +) / Double(rw.count), rw.max() ?? 0, dw.reduce(0, +) / Double(dw.count), dw.max() ?? 0, candidate.gapEnd - candidate.gapStart]
+        try StateContext(input: input).features(for: candidate)
     }
     public func predict(features: [Double]) throws -> [Double] {
         guard features.count % 34 == 0 else { throw AnalysisError.invalid("Side-switch matrix width mismatch") }
@@ -215,11 +363,13 @@ public struct SideSwitchInference: Sendable {
     }
     public func evaluate(input: SideSwitchAnalysisInput, plan: FramePlan, visualFeatures: [Double]) throws -> SideSwitchOutput {
         guard visualFeatures.count == plan.candidates.count * 22, visualFeatures.allSatisfy(\.isFinite) else { throw AnalysisError.invalid("Side-switch visual bank must contain 22 finite columns") }
+        let context = plan.candidates.isEmpty ? nil : try Self.StateContext(input: input)
         var features: [Double] = []
+        features.reserveCapacity(plan.candidates.count * 34)
         for (row, candidate) in plan.candidates.enumerated() {
             try Task.checkCancellation()
             features += visualFeatures[(row * 22)..<((row + 1) * 22)]
-            features += try Self.stateFeatures(candidate: candidate, input: input)
+            features += try context!.features(for: candidate)
             features += [candidate.kind == .internalDeadStatePeak ? 1 : 0, candidate.generatorScore]
         }
         let probabilities = try predict(features: features), selected = try decode(candidates: plan.candidates, probabilities: probabilities)
