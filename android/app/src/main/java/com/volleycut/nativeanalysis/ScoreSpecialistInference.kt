@@ -55,7 +55,7 @@ internal object ScoreSpecialistInference {
         modelId: String = FeatureSchema.MODEL_ID,
         pipeline: NeuralRallyPipeline? = null,
         rangeIds: List<String>? = null,
-        @Suppress("UNUSED_PARAMETER") sortedVideoPresentationUs: LongArray? = null,
+        sortedVideoPresentationUs: LongArray? = null,
     ): Result {
         val started = System.nanoTime()
         val duration = media.durationSeconds()
@@ -73,9 +73,11 @@ internal object ScoreSpecialistInference {
         )
         val decoder = SpecialistFrameDecoder(context)
         val sampled = if (RallyModels.isNeural(modelId)) decoder.decodePrecedingServing(
-            uri, media, roi, servingPlan.requestedTimes, switchPlan?.requestedTimes ?: doubleArrayOf(), progress, cancelled,
+            uri, media, roi, servingPlan.requestedTimes, switchPlan?.requestedTimes ?: doubleArrayOf(),
+            progress, cancelled, sortedVideoPresentationUs,
         ) else decoder.decode(
-            uri, media, roi, servingPlan.requestedTimes, switchPlan?.requestedTimes ?: doubleArrayOf(), progress, cancelled,
+            uri, media, roi, servingPlan.requestedTimes, switchPlan?.requestedTimes ?: doubleArrayOf(),
+            progress, cancelled,
         )
         val servingStarted = System.nanoTime()
         val neuralProgress = if (RallyModels.isNeural(modelId)) NeuralServingProgress(progress) else null

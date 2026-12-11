@@ -47,20 +47,6 @@ final class FeatureMath {
         return total / (end - start);
     }
 
-    static double standardDeviation(float[] values) {
-        return standardDeviation(values, mean(values));
-    }
-
-    static double standardDeviation(float[] values, double average) {
-        if (values.length == 0) return 0;
-        double sumSquares = 0;
-        for (float value : values) {
-            double delta = value - average;
-            sumSquares += delta * delta;
-        }
-        return Math.sqrt(sumSquares / values.length);
-    }
-
     static float quantile(float[] values, double percentile) {
         if (values.length == 0) return 0;
         float[] work = values.clone();
