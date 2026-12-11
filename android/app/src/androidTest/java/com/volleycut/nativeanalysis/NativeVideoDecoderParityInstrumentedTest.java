@@ -17,6 +17,7 @@ import android.os.Bundle;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.volleycut.video.Mp4ContainerSource;
 import com.volleycut.video.Mp4TrackIndex;
 
 import org.junit.Test;
@@ -32,7 +33,7 @@ import java.util.List;
  * Instrumented parity test verifying that the optimized {@link NativeVideoDecoder#decode} path
  * (in-process MP4 index, non-reference frame skipping, partial-window bounds, and multi-chunk
  * closed-GOP parallel decoding with cross-chunk boundary recomputation) matches
- * {@link NativeVideoDecoder#decodeSynchronous} across full and partial windows.
+ * matches {@link VideoDecoderTestSupport#decodeSynchronous} across full and partial windows.
  */
 @RunWith(AndroidJUnit4.class)
 public final class NativeVideoDecoderParityInstrumentedTest {
@@ -46,14 +47,14 @@ public final class NativeVideoDecoderParityInstrumentedTest {
             // Satisfies >= 240 packets and >= 8 analysis rows so multi-chunk parallel decode activates.
             synthesizeMultiGopAvcMp4(fixture, 320, 180, 30, 300, 2);
 
-            Mp4TrackIndex.ContainerIndex index = Mp4TrackIndex.parse(fixture);
-            assertNotNull("Synthesized MP4 must parse via Mp4TrackIndex", index);
-            assertNotNull(index.videoTrack());
-            assertTrue("Expected >= 240 samples", index.videoTrack().sampleCount() >= 240);
-            assertTrue("Expected multiple closed-GOP cuts",
-                    index.videoTrack().cleanClosedGopCutIndices().length >= 3);
-
             Uri uri = Uri.fromFile(fixture);
+            try (Mp4ContainerSource source = Mp4ContainerSource.tryOpenVideo(context, uri, null)) {
+                assertNotNull("Synthesized MP4 must parse via Mp4ContainerSource", source);
+                Mp4TrackIndex.TrackIndex track = source.track();
+                assertTrue("Expected >= 240 samples", track.sampleCount() >= 240);
+                assertTrue("Expected multiple closed-GOP cuts",
+                        track.cleanClosedGopCutIndices().length >= 3);
+            }
             AnalysisTypes.MediaInfo media = new AnalysisEngine(context).probe(uri);
             AnalysisTypes.Roi roi = AnalysisTypes.Roi.fullFrame();
             AnalysisTypes.VideoDecoderOptions options = AnalysisTypes.VideoDecoderOptions.defaults();
@@ -70,8 +71,8 @@ public final class NativeVideoDecoderParityInstrumentedTest {
                 }
             };
 
-            AnalysisTypes.VideoFeatures sync = decoder.decodeSynchronous(
-                    uri, media, roi, fullTimes, Integer.MAX_VALUE,
+            AnalysisTypes.VideoFeatures sync = VideoDecoderTestSupport.decodeSynchronous(
+                    context, uri, media, roi, fullTimes, Integer.MAX_VALUE,
                     options, (s, f, d) -> {}, () -> false
             );
             AnalysisTypes.VideoFeatures optimized = decoder.decode(
@@ -97,8 +98,8 @@ public final class NativeVideoDecoderParityInstrumentedTest {
 
             // 2. Partial game window [4.0s, 8.0s] verifying leading/trailing GOP skipping parity.
             double[] subWindowTimes = buildGrid(4.0, 8.0, FeatureSchema.ANALYSIS_FPS);
-            AnalysisTypes.VideoFeatures syncSub = decoder.decodeSynchronous(
-                    uri, media, roi, subWindowTimes, Integer.MAX_VALUE,
+            AnalysisTypes.VideoFeatures syncSub = VideoDecoderTestSupport.decodeSynchronous(
+                    context, uri, media, roi, subWindowTimes, Integer.MAX_VALUE,
                     options, (s, f, d) -> {}, () -> false
             );
             AnalysisTypes.VideoFeatures optSub = decoder.decode(
@@ -134,8 +135,8 @@ public final class NativeVideoDecoderParityInstrumentedTest {
         AnalysisTypes.VideoDecoderOptions options = AnalysisTypes.VideoDecoderOptions.defaults();
         NativeVideoDecoder decoder = new NativeVideoDecoder(context);
 
-        AnalysisTypes.VideoFeatures sync = decoder.decodeSynchronous(
-                uri, media, roi, times, Integer.MAX_VALUE, options, (s, f, d) -> {}, () -> false);
+        AnalysisTypes.VideoFeatures sync = VideoDecoderTestSupport.decodeSynchronous(
+                context, uri, media, roi, times, Integer.MAX_VALUE, options, (s, f, d) -> {}, () -> false);
         AnalysisTypes.VideoFeatures optimized = decoder.decode(
                 uri, media, roi, times, Integer.MAX_VALUE, options,
                 NativeFeatureCache.LoadedVisual.empty(), null, (s, f, d) -> {}, () -> false);

@@ -1,7 +1,6 @@
 package com.volleycut.nativeanalysis;
 
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.media.Image;
@@ -20,22 +19,17 @@ import org.opencv.core.Mat;
 import com.volleycut.video.AnalysisVideoDecoder;
 import com.volleycut.video.BitstreamFrameClassifier;
 import com.volleycut.video.DecodedVideoColor;
+import com.volleycut.video.Mp4ContainerSource;
 import com.volleycut.video.Mp4SampleReader;
 import com.volleycut.video.Mp4TrackIndex;
 import com.volleycut.video.NearestFrameSelection;
 import com.volleycut.video.YuvAreaResampler;
 import com.volleycut.video.YuvColorConversion;
 
-import java.io.Closeable;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -52,7 +46,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 
 final class NativeVideoDecoder {
-    private static final long CODEC_TIMEOUT_US = 10_000;
     private static final int SAMPLE_PLAN_REORDER_LOOKAHEAD = 64;
     static final int MIN_PARALLEL_TOTAL_PACKETS = 240;
     static final int MIN_PARALLEL_ANALYSIS_ROWS = 8;
@@ -95,7 +88,7 @@ final class NativeVideoDecoder {
         long threadCpuStartedNanos = Debug.threadCpuTimeNanos();
         NanoProfiler profiler = new NanoProfiler();
         MediaExtractor extractor = new MediaExtractor();
-        Mp4Source mp4Source = null;
+        Mp4ContainerSource mp4Source = null;
         MediaCodec primaryCodec = null;
         try {
             long setupStarted = System.nanoTime();
@@ -109,7 +102,7 @@ final class NativeVideoDecoder {
 
             progress.onProgress("video-preparing", 0, "Reading video timestamps before scanning frames");
             long operationStarted = System.nanoTime();
-            mp4Source = openMp4Source(context, uri, mime);
+            mp4Source = Mp4ContainerSource.tryOpenVideo(context, uri, mime);
             SamplePlan samplePlan;
             if (mp4Source != null) {
                 samplePlan = buildSamplePlanFromTrackIndex(
@@ -145,9 +138,9 @@ final class NativeVideoDecoder {
             }
 
             PacketBounds bounds;
-            List<ChunkPlan> chunks;
+            List<ChunkPlan> chunks = null;
             if (mp4Source != null) {
-                Mp4Source source = mp4Source;
+                Mp4ContainerSource source = mp4Source;
                 try (Mp4SampleReader probeReader = new Mp4SampleReader(source.channel(), source.track())) {
                     IntPredicate isIdrAt = index -> isSampleIdr(probeReader, index, mime);
                     bounds = computePacketBounds(
@@ -165,19 +158,18 @@ final class NativeVideoDecoder {
                     int maxWorkers = parallelEligible
                             ? computeMaxParallelWorkers(primaryCodec, mime)
                             : 1;
-                    long[] sharedPts = shared != null ? shared.plannedPresentationUs() : null;
-                    chunks = maxWorkers >= 2
-                            ? planChunks(
-                                    bounds.startPacketIdx(),
-                                    bounds.endPacketIdx(),
-                                    samplePlan.decodeOrderPresentationUs(),
-                                    source.track().cleanClosedGopCutIndices(),
-                                    samplePlan.selectedPresentationUs(),
-                                    sharedPts,
-                                    materializedPresentationUs,
-                                    maxWorkers,
-                                    isIdrAt)
-                            : singleChunkPlan(bounds, samplePlan.sampleCount(), sharedPts);
+                    if (maxWorkers >= 2) {
+                        chunks = planChunks(
+                                bounds.startPacketIdx(),
+                                bounds.endPacketIdx(),
+                                samplePlan.decodeOrderPresentationUs(),
+                                source.track().cleanClosedGopCutIndices(),
+                                samplePlan.selectedPresentationUs(),
+                                shared != null ? shared.plannedPresentationUs() : null,
+                                materializedPresentationUs,
+                                maxWorkers,
+                                isIdrAt);
+                    }
                 }
             } else {
                 bounds = computePacketBounds(
@@ -188,11 +180,10 @@ final class NativeVideoDecoder {
                         materializedPresentationUs,
                         index -> false
                 );
-                chunks = singleChunkPlan(bounds, samplePlan.sampleCount(), null);
             }
 
             DecodeOutcome outcome;
-            if (mp4Source != null && chunks.size() > 1) {
+            if (mp4Source != null && chunks != null && chunks.size() > 1) {
                 outcome = decodeParallelChunks(
                         mp4Source, extractor, videoTrackIndex, decoderOptions, mime,
                         primaryCodec, decoderName, chunks, samplePlan, media, roi, times,
@@ -259,7 +250,7 @@ final class NativeVideoDecoder {
     }
 
     private DecodeOutcome decodeSingleCodec(
-            Mp4Source mp4Source,
+            Mp4ContainerSource mp4Source,
             MediaExtractor extractor,
             MediaFormat format,
             String mime,
@@ -296,15 +287,12 @@ final class NativeVideoDecoder {
             codecThread.start();
             ProgressTracker tracker = new ProgressTracker(
                     progress, samplePlan, System.nanoTime(), resumedRows, false);
-            long[] sharedPts = shared != null ? shared.plannedPresentationUs() : null;
             AsyncDecodeState state = new AsyncDecodeState(
                     extractor, mp4Reader, mime, format, samplePlan, media, roi, times,
                     tracker, cancelled, profiler, featureWorker, decoderName,
                     bounds.startPacketIdx(), bounds.endPacketIdx(),
                     resumeStartRow, samplePlan.sampleCount(), resumedRows,
-                    materializedPresentationUs, shared, false,
-                    sharedPts, 0, sharedPts == null ? 0 : sharedPts.length,
-                    null
+                    materializedPresentationUs, shared, false, null, 0, 0, null
             );
             codec.setCallback(state, new Handler(codecThread.getLooper()));
             codec.configure(format, null, null, 0);
@@ -333,7 +321,7 @@ final class NativeVideoDecoder {
             // Drain the callback looper before touching the codec, reader, extractor, or worker.
             if (codecThread != null) {
                 codecThread.quitSafely();
-                joinHandlerThread(codecThread);
+                CodecThreading.joinHandlerThread(codecThread);
             }
             if (codec != null) {
                 try { codec.stop(); } catch (RuntimeException ignored) {}
@@ -347,7 +335,7 @@ final class NativeVideoDecoder {
     }
 
     private DecodeOutcome decodeParallelChunks(
-            Mp4Source mp4Source,
+            Mp4ContainerSource mp4Source,
             MediaExtractor extractor,
             int videoTrackIndex,
             AnalysisTypes.VideoDecoderOptions decoderOptions,
@@ -386,27 +374,10 @@ final class NativeVideoDecoder {
         boolean fallbackToSingle = false;
         try {
             for (int i = 1; i < k; i++) {
-                ChunkPlan chunk = chunks.get(i);
-                MediaFormat chunkFormat = configuredFormat(extractor, videoTrackIndex, decoderOptions);
-                chunkProfilers[i] = new NanoProfiler();
-                readers[i] = new Mp4SampleReader(mp4Source.channel(), mp4Source.track());
-                readers[i].seekToSample(chunk.startPacketIdx());
-                workers[i] = new ChunkFeatureWorker(output, chunk.chunkIndex(), chunk.rowStart(), chunk.rowEnd());
-                threads[i] = new HandlerThread("VolleySplice-MediaCodec-" + i);
-                threads[i].start();
-                states[i] = new AsyncDecodeState(
-                        null, readers[i], mime, chunkFormat, samplePlan, media, roi, times,
-                        tracker, chunkCancelled, chunkProfilers[i], workers[i], decoderName,
-                        chunk.startPacketIdx(), chunk.endPacketIdx(),
-                        chunk.rowStart(), chunk.rowEnd(), 0,
-                        materializedPresentationUs, shared, shared != null,
-                        sharedPts, chunk.sharedStart(), chunk.sharedEnd(),
-                        anyChunkFailed
-                );
-                codecs[i] = AnalysisVideoDecoder.create(chunkFormat);
-                codecs[i].setCallback(states[i], new Handler(threads[i].getLooper()));
-                codecs[i].configure(chunkFormat, null, null, 0);
-                AnalysisVideoDecoder.requireConfiguration(codecs[i], chunkFormat);
+                initChunk(i, null, chunks.get(i), mp4Source, extractor, videoTrackIndex, decoderOptions,
+                        mime, samplePlan, media, roi, times, output, tracker, chunkCancelled,
+                        decoderName, materializedPresentationUs, shared, sharedPts, anyChunkFailed,
+                        codecs, threads, readers, workers, states, chunkProfilers);
             }
         } catch (RuntimeException | IOException error) {
             fallbackToSingle = true;
@@ -427,28 +398,11 @@ final class NativeVideoDecoder {
             );
         }
 
-        codecs[0] = primaryCodec;
         try {
-            ChunkPlan chunk0 = chunks.get(0);
-            MediaFormat format0 = configuredFormat(extractor, videoTrackIndex, decoderOptions);
-            chunkProfilers[0] = new NanoProfiler();
-            readers[0] = new Mp4SampleReader(mp4Source.channel(), mp4Source.track());
-            readers[0].seekToSample(chunk0.startPacketIdx());
-            workers[0] = new ChunkFeatureWorker(output, 0, chunk0.rowStart(), chunk0.rowEnd());
-            threads[0] = new HandlerThread("VolleySplice-MediaCodec-0");
-            threads[0].start();
-            states[0] = new AsyncDecodeState(
-                    null, readers[0], mime, format0, samplePlan, media, roi, times,
-                    tracker, chunkCancelled, chunkProfilers[0], workers[0], decoderName,
-                    chunk0.startPacketIdx(), chunk0.endPacketIdx(),
-                    chunk0.rowStart(), chunk0.rowEnd(), 0,
-                    materializedPresentationUs, shared, shared != null,
-                    sharedPts, chunk0.sharedStart(), chunk0.sharedEnd(),
-                    anyChunkFailed
-            );
-            codecs[0].setCallback(states[0], new Handler(threads[0].getLooper()));
-            codecs[0].configure(format0, null, null, 0);
-            AnalysisVideoDecoder.requireConfiguration(codecs[0], format0);
+            initChunk(0, primaryCodec, chunks.get(0), mp4Source, extractor, videoTrackIndex, decoderOptions,
+                    mime, samplePlan, media, roi, times, output, tracker, chunkCancelled,
+                    decoderName, materializedPresentationUs, shared, sharedPts, anyChunkFailed,
+                    codecs, threads, readers, workers, states, chunkProfilers);
 
             for (int i = 0; i < k; i++) {
                 codecs[i].start();
@@ -533,6 +487,56 @@ final class NativeVideoDecoder {
         }
     }
 
+    private static void initChunk(
+            int i,
+            MediaCodec existingCodec,
+            ChunkPlan chunk,
+            Mp4ContainerSource mp4Source,
+            MediaExtractor extractor,
+            int videoTrackIndex,
+            AnalysisTypes.VideoDecoderOptions decoderOptions,
+            String mime,
+            SamplePlan samplePlan,
+            AnalysisTypes.MediaInfo media,
+            AnalysisTypes.Roi roi,
+            double[] times,
+            float[] output,
+            ProgressTracker tracker,
+            BooleanSupplier chunkCancelled,
+            String decoderName,
+            Set<Long> materializedPresentationUs,
+            SharedVideoFrameConsumer shared,
+            long[] sharedPts,
+            AtomicBoolean anyChunkFailed,
+            MediaCodec[] codecs,
+            HandlerThread[] threads,
+            Mp4SampleReader[] readers,
+            ChunkFeatureWorker[] workers,
+            AsyncDecodeState[] states,
+            NanoProfiler[] chunkProfilers
+    ) throws IOException {
+        MediaFormat chunkFormat = configuredFormat(extractor, videoTrackIndex, decoderOptions);
+        chunkProfilers[i] = new NanoProfiler();
+        readers[i] = new Mp4SampleReader(mp4Source.channel(), mp4Source.track());
+        readers[i].seekToSample(chunk.startPacketIdx());
+        workers[i] = new ChunkFeatureWorker(output, chunk.chunkIndex(), chunk.rowStart(), chunk.rowEnd());
+        threads[i] = new HandlerThread("VolleySplice-MediaCodec-" + i);
+        threads[i].start();
+        states[i] = new AsyncDecodeState(
+                null, readers[i], mime, chunkFormat, samplePlan, media, roi, times,
+                tracker, chunkCancelled, chunkProfilers[i], workers[i], decoderName,
+                chunk.startPacketIdx(), chunk.endPacketIdx(),
+                chunk.rowStart(), chunk.rowEnd(), 0,
+                materializedPresentationUs, shared, shared != null,
+                sharedPts, chunk.sharedStart(), chunk.sharedEnd(),
+                anyChunkFailed
+        );
+        codecs[i] = existingCodec != null ? existingCodec : AnalysisVideoDecoder.create(chunkFormat);
+        codecs[i].setCallback(states[i], new Handler(threads[i].getLooper()));
+        codecs[i].configure(chunkFormat, null, null, 0);
+        AnalysisVideoDecoder.requireConfiguration(codecs[i], chunkFormat);
+    }
+
     private static void awaitAllChunks(
             AsyncDecodeState[] states,
             ChunkFeatureWorker[] workers,
@@ -580,7 +584,7 @@ final class NativeVideoDecoder {
         for (int i = from; i < to; i++) {
             if (threads[i] != null) {
                 threads[i].quitSafely();
-                joinHandlerThread(threads[i]);
+                CodecThreading.joinHandlerThread(threads[i]);
                 threads[i] = null;
             }
         }
@@ -626,17 +630,9 @@ final class NativeVideoDecoder {
     }
 
     private static int computeMaxParallelWorkers(MediaCodec codec, String mime) {
-        int maxInstances = 1;
-        try {
-            MediaCodecInfo.CodecCapabilities caps = codec.getCodecInfo().getCapabilitiesForType(mime);
-            if (caps != null) {
-                maxInstances = caps.getMaxSupportedInstances();
-            }
-        } catch (RuntimeException ignored) {
-            maxInstances = 1;
-        }
+        int maxInstances = CodecThreading.maxSupportedInstances(codec, mime);
         int cpuBudget = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
-        return Math.min(MAX_PARALLEL_CHUNKS, Math.min(cpuBudget, Math.max(1, maxInstances)));
+        return Math.min(MAX_PARALLEL_CHUNKS, Math.min(cpuBudget, maxInstances));
     }
 
     private static boolean isSampleIdr(Mp4SampleReader reader, int sampleIndex, String mime) {
@@ -645,55 +641,6 @@ final class NativeVideoDecoder {
             return reader.isCurrentSampleIdr(mime);
         } catch (IOException | RuntimeException error) {
             return false;
-        }
-    }
-
-    private static Mp4Source openMp4Source(Context context, Uri uri, String expectedMime) {
-        AssetFileDescriptor afd = null;
-        FileInputStream stream = null;
-        FileChannel channel = null;
-        try {
-            afd = context.getContentResolver().openAssetFileDescriptor(uri, "r");
-            long baseOffset;
-            long length;
-            if (afd != null) {
-                stream = new FileInputStream(afd.getFileDescriptor());
-                channel = stream.getChannel();
-                baseOffset = afd.getStartOffset();
-                length = afd.getLength();
-            } else if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
-                File file = new File(uri.getPath());
-                if (!file.isFile()) return null;
-                channel = FileChannel.open(file.toPath(), StandardOpenOption.READ);
-                baseOffset = 0L;
-                length = channel.size();
-            } else {
-                return null;
-            }
-            Mp4TrackIndex.ContainerIndex container = Mp4TrackIndex.parse(channel, baseOffset, length);
-            if (container != null && isCompatibleVideoTrack(container.videoTrack(), expectedMime)) {
-                return new Mp4Source(container.videoTrack(), channel, stream, afd);
-            }
-        } catch (IOException | RuntimeException ignored) {
-            // Fall back seamlessly to MediaExtractor.
-        }
-        closeQuietly(stream);
-        if (stream == null) closeQuietly(channel);
-        closeQuietly(afd);
-        return null;
-    }
-
-    static boolean isCompatibleVideoTrack(Mp4TrackIndex.TrackIndex track, String expectedMime) {
-        if (track == null || track.sampleCount() <= 0 || track.naluLengthSize() <= 0) {
-            return false;
-        }
-        String trackMime = track.mimeType();
-        return trackMime == null || trackMime.equals(expectedMime);
-    }
-
-    private static void closeQuietly(Closeable closeable) {
-        if (closeable != null) {
-            try { closeable.close(); } catch (IOException | RuntimeException ignored) {}
         }
     }
 
@@ -716,289 +663,6 @@ final class NativeVideoDecoder {
             double maxSampleTimestampErrorMilliseconds
     ) {}
 
-    private static final class Mp4Source implements Closeable {
-        private final Mp4TrackIndex.TrackIndex track;
-        private final FileChannel channel;
-        private final FileInputStream stream;
-        private final AssetFileDescriptor afd;
-
-        Mp4Source(
-                Mp4TrackIndex.TrackIndex track,
-                FileChannel channel,
-                FileInputStream stream,
-                AssetFileDescriptor afd
-        ) {
-            this.track = track;
-            this.channel = channel;
-            this.stream = stream;
-            this.afd = afd;
-        }
-
-        Mp4TrackIndex.TrackIndex track() { return track; }
-        FileChannel channel() { return channel; }
-
-        @Override
-        public void close() throws IOException {
-            IOException first = null;
-            if (stream != null) {
-                try { stream.close(); } catch (IOException e) { first = e; }
-            } else if (channel != null) {
-                try { channel.close(); } catch (IOException e) { first = e; }
-            }
-            if (afd != null) {
-                try { afd.close(); } catch (IOException e) { if (first == null) first = e; }
-            }
-            if (first != null) throw first;
-        }
-    }
-
-    // Retained as an in-tree control implementation for direct synchronous/async A/B work.
-    AnalysisTypes.VideoFeatures decodeSynchronous(
-            Uri uri,
-            AnalysisTypes.MediaInfo media,
-            AnalysisTypes.Roi roi,
-            double[] times,
-            int sourceFrameLimit,
-            AnalysisTypes.VideoDecoderOptions decoderOptions,
-            AnalysisTypes.ProgressListener progress,
-            BooleanSupplier cancelled
-    ) throws IOException {
-        long pipelineStartedNanos = System.nanoTime();
-        long threadCpuStartedNanos = Debug.threadCpuTimeNanos();
-        NanoProfiler profiler = new NanoProfiler();
-        MediaExtractor extractor = new MediaExtractor();
-        MediaCodec codec = null;
-        FeatureWorker featureWorker = null;
-        try {
-            long setupStarted = System.nanoTime();
-            extractor.setDataSource(context, uri, null);
-            int trackIndex = findTrack(extractor, "video/");
-            if (trackIndex < 0) throw new IOException("The selected file has no video track");
-            extractor.selectTrack(trackIndex);
-            MediaFormat format = extractor.getTrackFormat(trackIndex);
-            String mime = format.getString(MediaFormat.KEY_MIME);
-            if (mime == null) throw new IOException("Video track has no MIME type");
-            progress.onProgress("video-preparing", 0, "Reading video timestamps before scanning frames");
-            long planStarted = System.nanoTime();
-            SamplePlan samplePlan = buildSamplePlan(extractor, times, sourceFrameLimit, media.durationSeconds(), progress, cancelled);
-            profiler.add("sample_plan_scan", System.nanoTime() - planStarted);
-            progress.onProgress("video-preparing", 0, "Starting the video decoder. Frame scanning starts next.");
-            if (samplePlan.sourceFrameCount() == 0 || samplePlan.sampleCount() == 0) {
-                throw new IOException("Video has no decodable frames in the analysis window");
-            }
-            extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
-            if (decoderOptions.operatingRate() > 0) {
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE, decoderOptions.operatingRate());
-            }
-            if (decoderOptions.priority() >= 0) {
-                format.setInteger(MediaFormat.KEY_PRIORITY, decoderOptions.priority());
-            }
-            codec = AnalysisVideoDecoder.create(format);
-            String decoderName = codec.getName();
-            boolean hardware = !codec.getCodecInfo().isSoftwareOnly();
-            codec.configure(format, null, null, 0);
-            AnalysisVideoDecoder.requireConfiguration(codec, format);
-            codec.start();
-            profiler.add("setup", System.nanoTime() - setupStarted);
-
-            long videoStartedNanos = System.nanoTime();
-            long lastProgressNanos = 0;
-            float[] output = new float[times.length * FeatureSchema.FRAME.size()];
-            featureWorker = new FeatureWorker(output);
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            boolean inputEnded = false;
-            boolean outputEnded = false;
-            int target = 0;
-            int decodedSourceFrames = 0;
-            int queuedSourceFrames = 0;
-            double sampleTimestampErrorTotalMs = 0;
-            double sampleTimestampErrorMaxMs = 0;
-            while (!outputEnded
-                    && target < samplePlan.sampleCount()) {
-                if (cancelled.getAsBoolean()) throw new InterruptedExceptionAsIo();
-                featureWorker.throwIfFailed();
-                if (!inputEnded) {
-                    long operationStarted = System.nanoTime();
-                    int inputIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US);
-                    profiler.add("codec_input_dequeue", System.nanoTime() - operationStarted);
-                    if (inputIndex >= 0) {
-                        ByteBuffer input = codec.getInputBuffer(inputIndex);
-                        if (input == null) throw new IOException("Video decoder returned no input buffer");
-                        operationStarted = System.nanoTime();
-                        int sampleSize = queuedSourceFrames >= samplePlan.inputFrameCount()
-                                ? -1 : extractor.readSampleData(input, 0);
-                        long sampleTime = sampleSize < 0 ? 0 : extractor.getSampleTime();
-                        int sampleFlags = sampleSize < 0 ? 0 : extractor.getSampleFlags();
-                        profiler.add("demux_read", System.nanoTime() - operationStarted);
-                        operationStarted = System.nanoTime();
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inputEnded = true;
-                        } else {
-                            codec.queueInputBuffer(
-                                    inputIndex, 0, sampleSize, sampleTime,
-                                    codecInputFlags(sampleFlags)
-                            );
-                            queuedSourceFrames++;
-                            profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                            operationStarted = System.nanoTime();
-                            extractor.advance();
-                            profiler.add("demux_advance", System.nanoTime() - operationStarted);
-                            operationStarted = 0;
-                        }
-                        if (operationStarted != 0) profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                    }
-                }
-
-                long operationStarted = System.nanoTime();
-                int outputIndex = codec.dequeueOutputBuffer(info, CODEC_TIMEOUT_US);
-                profiler.add("codec_output_dequeue_wait", System.nanoTime() - operationStarted);
-                if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) continue;
-                if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
-                if (outputIndex < 0) continue;
-                boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                long presentationUs = info.presentationTimeUs;
-                if (info.size > 0) {
-                    decodedSourceFrames++;
-                }
-                boolean sampleThisFrame = info.size > 0
-                        && target < samplePlan.sampleCount()
-                        && presentationUs == samplePlan.selectedPresentationUs()[target];
-                if (sampleThisFrame) {
-                    long sampleStarted = System.nanoTime();
-                    operationStarted = System.nanoTime();
-                    Image image = codec.getOutputImage(outputIndex);
-                    profiler.add("output_image_acquire", System.nanoTime() - operationStarted);
-                    if (image == null || image.getFormat() != ImageFormat.YUV_420_888) {
-                        if (image != null) image.close();
-                        throw new IOException(
-                                "The device decoder did not expose YUV_420_888 output. "
-                                        + "Decoder: " + decoderName
-                        );
-                    }
-                    try {
-                        AnalysisVideoDecoder.requireOutput(codec.getOutputFormat(outputIndex), format);
-                        operationStarted = System.nanoTime();
-                        Mat rgba = imageToAnalysisRgba(image, roi, media.rotation(),
-                                DecodedVideoColor.resolve(codec.getOutputFormat(outputIndex), format).conversion());
-                        profiler.add("yuv_crop_scale_color", System.nanoTime() - operationStarted);
-                        try {
-                            while (target < samplePlan.sampleCount()
-                                    && samplePlan.selectedPresentationUs()[target] == presentationUs) {
-                                Mat submitted = rgba.clone();
-                                try {
-                                    operationStarted = System.nanoTime();
-                                    featureWorker.submit(target, submitted, cancelled);
-                                    profiler.add("feature_queue_backpressure", System.nanoTime() - operationStarted);
-                                    submitted = null;
-                                } finally {
-                                    if (submitted != null) submitted.release();
-                                }
-                                double timestampErrorMs = Math.abs(
-                                        presentationUs / 1000.0 - times[target] * 1000.0);
-                                sampleTimestampErrorTotalMs += timestampErrorMs;
-                                sampleTimestampErrorMaxMs = Math.max(sampleTimestampErrorMaxMs, timestampErrorMs);
-                                target++;
-                            }
-                        } finally {
-                            rgba.release();
-                        }
-                    } finally {
-                        image.close();
-                    }
-                    long now = System.nanoTime();
-                    if (now - lastProgressNanos >= 250_000_000L || target == times.length) {
-                        lastProgressNanos = now;
-                        double elapsedSeconds = (now - videoStartedNanos) / 1_000_000_000.0;
-                        double framesPerSecond = target / Math.max(elapsedSeconds, 1e-9);
-                        double generatedVideoSeconds = target / (double) FeatureSchema.ANALYSIS_FPS;
-                        double realtimeRatio = generatedVideoSeconds / Math.max(elapsedSeconds, 1e-9);
-                        double sourceFramesPerSecond = decodedSourceFrames
-                                / Math.max(elapsedSeconds, 1e-9);
-                        double etaSeconds = sourceFramesPerSecond > 0
-                                ? (sourceFrameLimit - decodedSourceFrames)
-                                        / sourceFramesPerSecond
-                                : Double.NaN;
-                        Runtime runtime = Runtime.getRuntime();
-                        progress.onPerformance(new AnalysisTypes.PerformanceStats(
-                                target,
-                                sourceFrameLimit,
-                                decodedSourceFrames,
-                                generatedVideoSeconds,
-                                elapsedSeconds,
-                                framesPerSecond,
-                                realtimeRatio,
-                                etaSeconds,
-                                runtime.totalMemory() - runtime.freeMemory(),
-                                runtime.maxMemory()
-                        ));
-                        progress.onProgress(
-                                "video",
-                                decodedSourceFrames
-                                        / (double) sourceFrameLimit,
-                                String.format(Locale.US,
-                                        "Native decode + OpenCV · %.2f× real time · %.1f frames/s",
-                                        realtimeRatio,
-                                        framesPerSecond)
-                        );
-                    }
-                    profiler.add("sampled_frame_total", System.nanoTime() - sampleStarted);
-                }
-                operationStarted = System.nanoTime();
-                codec.releaseOutputBuffer(outputIndex, false);
-                profiler.add("codec_output_release", System.nanoTime() - operationStarted);
-                outputEnded = eos;
-            }
-            long operationStarted = System.nanoTime();
-            featureWorker.finish(cancelled);
-            profiler.add("feature_worker_finish_wait", System.nanoTime() - operationStarted);
-            mergeProfilerMilliseconds(profiler, "", featureWorker.performanceMilliseconds());
-            boolean sourceFrameLimitReached = samplePlan.sourceFrameLimitReached();
-            if (target != samplePlan.sampleCount()) {
-                throw new IOException("Video ended after " + target + " of "
-                        + samplePlan.sampleCount() + " planned analysis frames");
-            }
-            double analyzedDurationSeconds;
-            if (sourceFrameLimitReached) {
-                analyzedDurationSeconds = Math.min(
-                        media.durationSeconds(),
-                        (samplePlan.lastPresentationUs() + samplePlan.frameDurationUs()) / 1_000_000.0
-                );
-            } else {
-                analyzedDurationSeconds = media.durationSeconds();
-            }
-            profiler.add("video_pipeline_wall", System.nanoTime() - pipelineStartedNanos);
-            double workerCpuMilliseconds = featureWorker.performanceMilliseconds()
-                    .getOrDefault("feature_worker_thread_cpu", 0.0);
-            return new AnalysisTypes.VideoFeatures(
-                    Arrays.copyOf(output, target * FeatureSchema.FRAME.size()),
-                    Arrays.copyOf(times, target),
-                    analyzedDurationSeconds,
-                    sourceFrameLimitReached,
-                    decoderName,
-                    hardware,
-                    samplePlan.sourceFrameCount(),
-                    0,
-                    decodedSourceFrames,
-                    (Debug.threadCpuTimeNanos() - threadCpuStartedNanos) / 1_000_000.0
-                            + workerCpuMilliseconds,
-                    target > 0 ? sampleTimestampErrorTotalMs / target : 0,
-                    sampleTimestampErrorMaxMs,
-                    profiler.milliseconds(),
-                    samplePlan.sortedPresentationUs().clone()
-            );
-        } finally {
-            if (featureWorker != null) featureWorker.close();
-            if (codec != null) {
-                try { codec.stop(); } catch (RuntimeException ignored) {}
-                codec.release();
-            }
-            extractor.release();
-        }
-    }
-
     static SamplePlan buildSamplePlanFromTrackIndex(
             Mp4TrackIndex.TrackIndex track,
             double[] times,
@@ -1013,40 +677,15 @@ final class NativeVideoDecoder {
                 ? Integer.MAX_VALUE : sourceFrameLimit + SAMPLE_PLAN_REORDER_LOOKAHEAD;
         int scanned = Math.min(allPts.length, scanLimit);
         long[] decodeOrderPts = scanned == allPts.length ? allPts : Arrays.copyOf(allPts, scanned);
-        long[] sortedAll;
-        if (scanned == allPts.length) {
-            sortedAll = track.sortedPresentationUs();
-        } else {
-            sortedAll = Arrays.copyOf(decodeOrderPts, scanned);
-            Arrays.sort(sortedAll);
-        }
-        int sourceFrameCount = Math.min(sourceFrameLimit, sortedAll.length);
-        long[] sortedPresentationUs = sourceFrameCount == sortedAll.length
-                ? sortedAll : Arrays.copyOf(sortedAll, sourceFrameCount);
-        int inputFrameCount;
-        if (sourceFrameCount == scanned) {
-            inputFrameCount = scanned;
-        } else {
-            HashSet<Long> sourceWindowPresentationUs = new HashSet<>(Math.max(16, sourceFrameCount * 2));
-            for (long pts : sortedPresentationUs) sourceWindowPresentationUs.add(pts);
-            int lastIdx = 0;
-            for (int index = 0; index < scanned; index++) {
-                if (sourceWindowPresentationUs.contains(decodeOrderPts[index])) {
-                    lastIdx = index + 1;
-                }
-            }
-            inputFrameCount = lastIdx;
-        }
-        SamplePlan plan = finalizeSamplePlan(
-                decodeOrderPts, sortedPresentationUs, inputFrameCount,
-                scanned, sourceFrameLimit, mediaDurationSeconds, times
-        );
+        long[] preSorted = scanned == allPts.length ? track.sortedPresentationUs() : null;
+        SamplePlan plan = buildSamplePlanFromDecodeOrder(
+                decodeOrderPts, preSorted, scanned, sourceFrameLimit, mediaDurationSeconds, times);
         progress.onProgress("video-indexing", 1,
                 String.format(Locale.US, "Video timestamps ready: %,d frame entries", scanned));
         return plan;
     }
 
-    private static SamplePlan buildSamplePlan(
+    static SamplePlan buildSamplePlan(
             MediaExtractor extractor,
             double[] times,
             int sourceFrameLimit,
@@ -1054,9 +693,6 @@ final class NativeVideoDecoder {
             AnalysisTypes.ProgressListener progress,
             BooleanSupplier cancelled
     ) throws IOException {
-        // Inventory actual PTS. A short CFR probe cannot establish timestamps for
-        // the remainder of a file; synthetic PTS can discard selected frames when
-        // decode-only flags are assigned. The scan is measured separately.
         extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
         int scanLimit = sourceFrameLimit > Integer.MAX_VALUE - SAMPLE_PLAN_REORDER_LOOKAHEAD
                 ? Integer.MAX_VALUE : sourceFrameLimit + SAMPLE_PLAN_REORDER_LOOKAHEAD;
@@ -1073,36 +709,39 @@ final class NativeVideoDecoder {
         int scanned = presentationTimes.size();
         long[] decodeOrderPts = new long[scanned];
         for (int i = 0; i < scanned; i++) decodeOrderPts[i] = presentationTimes.get(i);
-        long[] sorted = Arrays.copyOf(decodeOrderPts, scanned);
-        Arrays.sort(sorted);
-        int sourceFrameCount = Math.min(sourceFrameLimit, sorted.length);
-        long[] sortedPresentationUs = sourceFrameCount == sorted.length
-                ? sorted : Arrays.copyOf(sorted, sourceFrameCount);
-        HashSet<Long> sourceWindowPresentationUs = new HashSet<>(Math.max(16, sourceFrameCount * 2));
-        for (long pts : sortedPresentationUs) sourceWindowPresentationUs.add(pts);
-        int inputFrameCount = 0;
-        for (int index = 0; index < scanned; index++) {
-            if (sourceWindowPresentationUs.contains(decodeOrderPts[index])) {
-                inputFrameCount = index + 1;
-            }
-        }
         preparation.complete();
-        return finalizeSamplePlan(
-                decodeOrderPts, sortedPresentationUs, inputFrameCount,
-                scanned, sourceFrameLimit, mediaDurationSeconds, times
-        );
+        return buildSamplePlanFromDecodeOrder(
+                decodeOrderPts, null, scanned, sourceFrameLimit, mediaDurationSeconds, times);
     }
 
-    private static SamplePlan finalizeSamplePlan(
+    private static SamplePlan buildSamplePlanFromDecodeOrder(
             long[] decodeOrderPts,
-            long[] sortedPresentationUs,
-            int inputFrameCount,
-            int scannedCount,
+            long[] preSortedAll,
+            int scanned,
             int sourceFrameLimit,
             double mediaDurationSeconds,
             double[] times
     ) {
-        int sourceFrameCount = sortedPresentationUs.length;
+        long[] sortedAll = preSortedAll;
+        if (sortedAll == null) {
+            sortedAll = Arrays.copyOf(decodeOrderPts, scanned);
+            Arrays.sort(sortedAll);
+        }
+        int sourceFrameCount = Math.min(sourceFrameLimit, sortedAll.length);
+        long[] sortedPresentationUs = sourceFrameCount == sortedAll.length
+                ? sortedAll : Arrays.copyOf(sortedAll, sourceFrameCount);
+        int inputFrameCount;
+        if (sourceFrameCount == scanned) {
+            inputFrameCount = scanned;
+        } else {
+            HashSet<Long> sourceWindowPresentationUs = new HashSet<>(Math.max(16, sourceFrameCount * 2));
+            for (long pts : sortedPresentationUs) sourceWindowPresentationUs.add(pts);
+            int lastIdx = 0;
+            for (int index = 0; index < scanned; index++) {
+                if (sourceWindowPresentationUs.contains(decodeOrderPts[index])) lastIdx = index + 1;
+            }
+            inputFrameCount = lastIdx;
+        }
         long lastPresentationUs = sourceFrameCount == 0 ? -1 : sortedPresentationUs[sourceFrameCount - 1];
         long frameDurationUs = Math.round(1_000_000.0 / 30);
         for (int index = sourceFrameCount - 2; index >= 0; index--) {
@@ -1111,7 +750,7 @@ final class NativeVideoDecoder {
                 break;
             }
         }
-        boolean sourceFrameLimitReached = scannedCount >= sourceFrameLimit;
+        boolean sourceFrameLimitReached = scanned >= sourceFrameLimit;
         double windowEndSeconds = sourceFrameLimitReached
                 ? Math.min(mediaDurationSeconds, (lastPresentationUs + frameDurationUs) / 1_000_000.0)
                 : mediaDurationSeconds;
@@ -1182,14 +821,6 @@ final class NativeVideoDecoder {
             }
         }
         return new PacketBounds(startPacketIdx, endPacketIdx);
-    }
-
-    static List<ChunkPlan> singleChunkPlan(
-            PacketBounds bounds, int sampleCount, long[] sharedPresentationUs
-    ) {
-        int sharedCount = sharedPresentationUs == null ? 0 : sharedPresentationUs.length;
-        return List.of(new ChunkPlan(
-                0, bounds.startPacketIdx(), bounds.endPacketIdx(), 0, sampleCount, 0, sharedCount));
     }
 
     /**
@@ -1475,7 +1106,6 @@ final class NativeVideoDecoder {
         private boolean inputEnded;
         private int currentPacketIdx;
         private int decodeOnlySourceFrames;
-        private int skippedNonRefFrames;
         private int decoderOutputFrames;
         private int target;
         private int sharedTarget;
@@ -1543,11 +1173,7 @@ final class NativeVideoDecoder {
             long cpuStarted = Debug.threadCpuTimeNanos();
             try {
                 if (completion.getCount() == 0 || inputEnded) return;
-                if (mp4Reader != null) {
-                    feedFromMp4Reader(codec, inputIndex);
-                } else {
-                    feedFromExtractor(codec, inputIndex);
-                }
+                feedInputBuffer(codec, inputIndex);
             } catch (Throwable error) {
                 fail(error);
             } finally {
@@ -1556,120 +1182,101 @@ final class NativeVideoDecoder {
             }
         }
 
-        private void feedFromMp4Reader(MediaCodec codec, int inputIndex) throws IOException {
-            while (true) {
-                if (completion.getCount() == 0 || inputEnded) return;
-                if (cancelled.getAsBoolean()) throw new InterruptedExceptionAsIo();
-                if (currentPacketIdx >= endPacketIdx || mp4Reader.sampleIndex() < 0) {
-                    long operationStarted = System.nanoTime();
-                    codec.queueInputBuffer(
-                            inputIndex, 0, 0,
-                            Math.max(0, samplePlan.lastPresentationUs() + samplePlan.frameDurationUs()),
-                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                    );
-                    profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                    inputEnded = true;
-                    return;
-                }
-                long sampleTime = mp4Reader.sampleTimeUs();
-                boolean needed = materializedPresentationUs.contains(sampleTime);
-                if (!needed && !mp4Reader.isSyncSample()) {
-                    long classifyStarted = System.nanoTime();
-                    boolean disposable = mp4Reader.isCurrentSampleDisposableNonReference(mime);
-                    profiler.add("non_ref_classify", System.nanoTime() - classifyStarted);
-                    if (disposable) {
-                        mp4Reader.advance();
-                        currentPacketIdx++;
-                        skippedNonRefFrames++;
-                        decodeOnlySourceFrames++;
-                        continue;
-                    }
-                }
-                ByteBuffer input = codec.getInputBuffer(inputIndex);
-                if (input == null) throw new IOException("Video decoder returned no input buffer");
-                input.clear();
-                long operationStarted = System.nanoTime();
-                int sampleSize = mp4Reader.readSampleData(input, 0);
-                profiler.add("demux_read", System.nanoTime() - operationStarted);
-                if (sampleSize < 0) {
-                    operationStarted = System.nanoTime();
-                    codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                    profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                    inputEnded = true;
-                    return;
-                }
-                int sampleFlags = 0;
-                if (!needed) {
-                    sampleFlags |= MediaCodec.BUFFER_FLAG_DECODE_ONLY;
-                    decodeOnlySourceFrames++;
-                }
-                operationStarted = System.nanoTime();
-                codec.queueInputBuffer(inputIndex, 0, sampleSize, sampleTime, sampleFlags);
-                profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                mp4Reader.advance();
-                currentPacketIdx++;
-                return;
-            }
+        private void queueEndOfStream(MediaCodec codec, int inputIndex, long pts) {
+            long operationStarted = System.nanoTime();
+            codec.queueInputBuffer(inputIndex, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
+            inputEnded = true;
         }
 
-        private void feedFromExtractor(MediaCodec codec, int inputIndex) throws IOException {
-            ByteBuffer input = codec.getInputBuffer(inputIndex);
-            if (input == null) throw new IOException("Video decoder returned no input buffer");
+        private void feedInputBuffer(MediaCodec codec, int inputIndex) throws IOException {
+            ByteBuffer input = null;
             while (true) {
                 if (completion.getCount() == 0 || inputEnded) return;
                 if (cancelled.getAsBoolean()) throw new InterruptedExceptionAsIo();
-                if (currentPacketIdx >= endPacketIdx) {
-                    long operationStarted = System.nanoTime();
-                    codec.queueInputBuffer(
-                            inputIndex, 0, 0,
-                            Math.max(0, samplePlan.lastPresentationUs() + samplePlan.frameDurationUs()),
-                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                    );
-                    profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                    inputEnded = true;
+                if (currentPacketIdx >= endPacketIdx
+                        || (mp4Reader != null && mp4Reader.sampleIndex() < 0)) {
+                    queueEndOfStream(codec, inputIndex,
+                            Math.max(0, samplePlan.lastPresentationUs() + samplePlan.frameDurationUs()));
                     return;
                 }
-                input.clear();
-                long operationStarted = System.nanoTime();
-                int sampleSize = extractor.readSampleData(input, 0);
-                long sampleTime = sampleSize < 0 ? 0 : extractor.getSampleTime();
-                int extractorFlags = sampleSize < 0 ? 0 : extractor.getSampleFlags();
-                profiler.add("demux_read", System.nanoTime() - operationStarted);
-                if (sampleSize < 0) {
-                    operationStarted = System.nanoTime();
-                    codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                    profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
-                    inputEnded = true;
-                    return;
-                }
-                boolean needed = materializedPresentationUs.contains(sampleTime);
-                if (!needed && (extractorFlags & MediaExtractor.SAMPLE_FLAG_SYNC) == 0) {
-                    long classifyStarted = System.nanoTime();
-                    boolean disposable = BitstreamFrameClassifier.isNonReferenceAnnexB(
-                            mime, input, 0, sampleSize);
-                    profiler.add("non_ref_classify", System.nanoTime() - classifyStarted);
-                    if (disposable) {
-                        operationStarted = System.nanoTime();
-                        extractor.advance();
-                        profiler.add("demux_advance", System.nanoTime() - operationStarted);
+                long sampleTime;
+                int sampleSize;
+                int extraCodecFlags = 0;
+                PacketAction action;
+                if (mp4Reader != null) {
+                    sampleTime = mp4Reader.sampleTimeUs();
+                    boolean needed = materializedPresentationUs.contains(sampleTime);
+                    boolean isSync = mp4Reader.isSyncSample();
+                    boolean disposable = false;
+                    if (!needed && !isSync) {
+                        long classifyStarted = System.nanoTime();
+                        disposable = mp4Reader.isCurrentSampleDisposableNonReference(mime);
+                        profiler.add("non_ref_classify", System.nanoTime() - classifyStarted);
+                    }
+                    action = classifyPacketAction(needed, isSync, disposable);
+                    if (action == PacketAction.SKIP_DISPOSABLE_NON_REF) {
+                        mp4Reader.advance();
                         currentPacketIdx++;
-                        skippedNonRefFrames++;
                         decodeOnlySourceFrames++;
                         continue;
                     }
+                    if (input == null) {
+                        input = codec.getInputBuffer(inputIndex);
+                        if (input == null) throw new IOException("Video decoder returned no input buffer");
+                    }
+                    input.clear();
+                    long readStarted = System.nanoTime();
+                    sampleSize = mp4Reader.readSampleData(input, 0);
+                    profiler.add("demux_read", System.nanoTime() - readStarted);
+                    if (sampleSize < 0) {
+                        queueEndOfStream(codec, inputIndex, 0);
+                        return;
+                    }
+                    mp4Reader.advance();
+                } else {
+                    if (input == null) {
+                        input = codec.getInputBuffer(inputIndex);
+                        if (input == null) throw new IOException("Video decoder returned no input buffer");
+                    }
+                    input.clear();
+                    long readStarted = System.nanoTime();
+                    sampleSize = extractor.readSampleData(input, 0);
+                    sampleTime = sampleSize < 0 ? 0 : extractor.getSampleTime();
+                    int extractorFlags = sampleSize < 0 ? 0 : extractor.getSampleFlags();
+                    profiler.add("demux_read", System.nanoTime() - readStarted);
+                    if (sampleSize < 0) {
+                        queueEndOfStream(codec, inputIndex, 0);
+                        return;
+                    }
+                    boolean needed = materializedPresentationUs.contains(sampleTime);
+                    boolean isSync = (extractorFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0;
+                    boolean disposable = false;
+                    if (!needed && !isSync) {
+                        long classifyStarted = System.nanoTime();
+                        disposable = BitstreamFrameClassifier.isNonReferenceAnnexB(mime, input, 0, sampleSize);
+                        profiler.add("non_ref_classify", System.nanoTime() - classifyStarted);
+                    }
+                    action = classifyPacketAction(needed, isSync, disposable);
+                    long advStarted = System.nanoTime();
+                    extractor.advance();
+                    profiler.add("demux_advance", System.nanoTime() - advStarted);
+                    if (action == PacketAction.SKIP_DISPOSABLE_NON_REF) {
+                        currentPacketIdx++;
+                        decodeOnlySourceFrames++;
+                        continue;
+                    }
+                    extraCodecFlags = CodecThreading.codecInputFlags(extractorFlags);
                 }
-                int sampleFlags = codecInputFlags(extractorFlags);
-                if (!needed) {
+                int sampleFlags = extraCodecFlags;
+                if (action == PacketAction.QUEUE_DECODE_ONLY) {
                     sampleFlags |= MediaCodec.BUFFER_FLAG_DECODE_ONLY;
                     decodeOnlySourceFrames++;
                 }
-                operationStarted = System.nanoTime();
+                long queueStarted = System.nanoTime();
                 codec.queueInputBuffer(inputIndex, 0, sampleSize, sampleTime, sampleFlags);
-                profiler.add("codec_input_queue", System.nanoTime() - operationStarted);
+                profiler.add("codec_input_queue", System.nanoTime() - queueStarted);
                 currentPacketIdx++;
-                operationStarted = System.nanoTime();
-                extractor.advance();
-                profiler.add("demux_advance", System.nanoTime() - operationStarted);
                 return;
             }
         }
@@ -1845,68 +1452,21 @@ final class NativeVideoDecoder {
 
         int targetCount() { return target; }
         int decodeOnlySourceFrames() { return decodeOnlySourceFrames; }
-        int skippedNonRefFrames() { return skippedNonRefFrames; }
         int decoderOutputFrames() { return decoderOutputFrames; }
         double sampleTimestampErrorTotalMs() { return sampleTimestampErrorTotalMs; }
         double maxSampleTimestampErrorMilliseconds() { return sampleTimestampErrorMaxMs; }
     }
 
-    static Mat imageToAnalysisRgba(Image image, AnalysisTypes.Roi roi, int rotation,
-            YuvColorConversion color) {
-        return new YuvCropSampler(image, roi, rotation).convert(image, color);
-    }
-
     static final class YuvCropSampler {
         private final Rect crop;
-        private final int yRowStride;
-        private final int yPixelStride;
-        private final int uRowStride;
-        private final int uPixelStride;
-        private final int vRowStride;
-        private final int vPixelStride;
-        private final int outputWidth;
-        private final int outputHeight;
-        private final int pixelCount;
-        private final int[] yOffsets;
-        private final int[] uOffsets;
-        private final int[] vOffsets;
-        private final byte[] rgba;
+        private final int yRowStride, yPixelStride, uRowStride, uPixelStride, vRowStride, vPixelStride;
         private final YuvAreaResampler areaResampler;
 
         YuvCropSampler(Image image, AnalysisTypes.Roi roi, int rotation) {
-            this(
-                    image, roi, rotation,
-                    FeatureSchema.ANALYSIS_WIDTH, FeatureSchema.ANALYSIS_HEIGHT, true
-            );
-        }
-
-        YuvCropSampler(
-                Image image,
-                AnalysisTypes.Roi roi,
-                int rotation,
-                int outputWidth,
-                int outputHeight
-        ) {
-            // Specialist serving-side/switch models retain their existing sampler.
-            this(image, roi, rotation, outputWidth, outputHeight, false);
-        }
-
-        private YuvCropSampler(Image image, AnalysisTypes.Roi roi, int rotation,
-                int outputWidth, int outputHeight, boolean area) {
-            if (outputWidth <= 0 || outputHeight <= 0) {
-                throw new IllegalArgumentException("Output dimensions must be positive");
-            }
             Image.Plane[] planes = image.getPlanes();
             if (planes.length < 3) {
                 throw new IllegalArgumentException("YUV image has fewer than three planes");
             }
-            this.outputWidth = outputWidth;
-            this.outputHeight = outputHeight;
-            pixelCount = outputWidth * outputHeight;
-            yOffsets = area ? null : new int[pixelCount];
-            uOffsets = area ? null : new int[pixelCount];
-            vOffsets = area ? null : new int[pixelCount];
-            rgba = area ? null : new byte[pixelCount * 4];
             crop = new Rect(image.getCropRect());
             yRowStride = planes[0].getRowStride();
             yPixelStride = planes[0].getPixelStride();
@@ -1914,49 +1474,17 @@ final class NativeVideoDecoder {
             uPixelStride = planes[1].getPixelStride();
             vRowStride = planes[2].getRowStride();
             vPixelStride = planes[2].getPixelStride();
-            areaResampler = area ? new YuvAreaResampler(
+            areaResampler = new YuvAreaResampler(
                     crop.left, crop.top, crop.width(), crop.height(), rotation,
-                    roi.x(), roi.y(), roi.width(), roi.height(), outputWidth, outputHeight
-            ) : null;
-            if (area) return;
-
-            int index = 0;
-            for (int y = 0; y < outputHeight; y++) {
-                double displayV = roi.y()
-                        + (y + 0.5) / outputHeight * roi.height();
-                for (int x = 0; x < outputWidth; x++) {
-                    double displayU = roi.x()
-                            + (x + 0.5) / outputWidth * roi.width();
-                    double sourceU;
-                    double sourceV;
-                    switch (rotation) {
-                        case 90 -> { sourceU = displayV; sourceV = 1 - displayU; }
-                        case 180 -> { sourceU = 1 - displayU; sourceV = 1 - displayV; }
-                        case 270 -> { sourceU = 1 - displayV; sourceV = displayU; }
-                        default -> { sourceU = displayU; sourceV = displayV; }
-                    }
-                    int sourceX = clamp(
-                            crop.left + (int) Math.floor(sourceU * crop.width()),
-                            crop.left, crop.right - 1
-                    );
-                    int sourceY = clamp(
-                            crop.top + (int) Math.floor(sourceV * crop.height()),
-                            crop.top, crop.bottom - 1
-                    );
-                    yOffsets[index] = sourceY * yRowStride + sourceX * yPixelStride;
-                    int chromaX = sourceX / 2;
-                    int chromaY = sourceY / 2;
-                    uOffsets[index] = chromaY * uRowStride + chromaX * uPixelStride;
-                    vOffsets[index] = chromaY * vRowStride + chromaX * vPixelStride;
-                    index++;
-                }
-            }
+                    roi.x(), roi.y(), roi.width(), roi.height(),
+                    FeatureSchema.ANALYSIS_WIDTH, FeatureSchema.ANALYSIS_HEIGHT
+            );
         }
 
         boolean matches(Image image) {
             Image.Plane[] planes = image.getPlanes();
-            if (planes.length < 3 || !crop.equals(image.getCropRect())) return false;
-            return yRowStride == planes[0].getRowStride()
+            return planes.length >= 3 && crop.equals(image.getCropRect())
+                    && yRowStride == planes[0].getRowStride()
                     && yPixelStride == planes[0].getPixelStride()
                     && uRowStride == planes[1].getRowStride()
                     && uPixelStride == planes[1].getPixelStride()
@@ -1966,36 +1494,13 @@ final class NativeVideoDecoder {
 
         Mat convert(Image image, YuvColorConversion color) {
             Image.Plane[] planes = image.getPlanes();
-            ByteBuffer yBuffer = planes[0].getBuffer().duplicate();
-            ByteBuffer uBuffer = planes[1].getBuffer().duplicate();
-            ByteBuffer vBuffer = planes[2].getBuffer().duplicate();
-            if (areaResampler != null) {
-                byte[] downsampled = areaResampler.convert(
-                        yBuffer, yRowStride, yPixelStride,
-                        uBuffer, uRowStride, uPixelStride,
-                        vBuffer, vRowStride, vPixelStride, color
-                );
-                Mat result = new Mat(outputHeight, outputWidth, CvType.CV_8UC4);
-                result.put(0, 0, downsampled);
-                return result;
-            }
-            int outputIndex = 0;
-            for (int index = 0; index < pixelCount; index++) {
-                int yValue = yBuffer.get(yOffsets[index]) & 0xff;
-                int uValue = uBuffer.get(uOffsets[index]) & 0xff;
-                int vValue = vBuffer.get(vOffsets[index]) & 0xff;
-                int rgb = color.rgb(yValue, uValue, vValue);
-                rgba[outputIndex++] = (byte) (rgb >> 16);
-                rgba[outputIndex++] = (byte) (rgb >> 8);
-                rgba[outputIndex++] = (byte) rgb;
-                rgba[outputIndex++] = (byte) 255;
-            }
-            Mat result = new Mat(
-                    outputHeight,
-                    outputWidth,
-                    CvType.CV_8UC4
+            byte[] downsampled = areaResampler.convert(
+                    planes[0].getBuffer().duplicate(), yRowStride, yPixelStride,
+                    planes[1].getBuffer().duplicate(), uRowStride, uPixelStride,
+                    planes[2].getBuffer().duplicate(), vRowStride, vPixelStride, color
             );
-            result.put(0, 0, rgba);
+            Mat result = new Mat(FeatureSchema.ANALYSIS_HEIGHT, FeatureSchema.ANALYSIS_WIDTH, CvType.CV_8UC4);
+            result.put(0, 0, downsampled);
             return result;
         }
     }
@@ -2006,28 +1511,6 @@ final class NativeVideoDecoder {
             if (mime != null && mime.startsWith(prefix)) return index;
         }
         return -1;
-    }
-
-    /** Join a codec callback thread without allowing executor cancellation to skip the join. */
-    private static void joinHandlerThread(HandlerThread thread) {
-        boolean interrupted = false;
-        try {
-            while (thread.isAlive()) {
-                try {
-                    thread.join(5_000);
-                } catch (InterruptedException error) {
-                    // shutdownNow() interrupts the analysis thread while callback teardown still
-                    // needs to finish. Preserve the flag after the callback thread is quiescent.
-                    interrupted = true;
-                }
-            }
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
-        }
-    }
-
-    private static int clamp(int value, int lower, int upper) {
-        return Math.max(lower, Math.min(upper, value));
     }
 
     /**
@@ -2169,25 +1652,11 @@ final class NativeVideoDecoder {
         public void close() {
             closeRequested = true;
             if (thread.isAlive()) thread.interrupt();
-            boolean interrupted = false;
-            while (thread.isAlive()) {
-                try {
-                    thread.join(5_000);
-                } catch (InterruptedException error) {
-                    interrupted = true;
-                }
-            }
+            CodecThreading.joinThread(thread);
             ChunkTask pending;
             while ((pending = queue.poll()) != null) pending.release();
-            if (firstRgba != null) {
-                firstRgba.release();
-                firstRgba = null;
-            }
-            if (lastRgba != null) {
-                lastRgba.release();
-                lastRgba = null;
-            }
-            if (interrupted) Thread.currentThread().interrupt();
+            if (firstRgba != null) { firstRgba.release(); firstRgba = null; }
+            if (lastRgba != null) { lastRgba.release(); lastRgba = null; }
         }
     }
 
@@ -2221,10 +1690,6 @@ final class NativeVideoDecoder {
         private Mat lastSubmittedRgba;
         private volatile boolean closeRequested;
 
-        FeatureWorker(float[] output) {
-            this(output, null, null);
-        }
-
         FeatureWorker(
                 float[] output,
                 double[] times,
@@ -2236,14 +1701,9 @@ final class NativeVideoDecoder {
             int workerCount = Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors()));
             this.threads = new Thread[workerCount];
             for (int i = 0; i < workerCount; i++) {
-                final int workerId = i;
-                threads[i] = new Thread(() -> runWorker(workerId), "VolleySplice-OpenCV-" + i);
+                threads[i] = new Thread(this::runWorker, "VolleySplice-OpenCV-" + i);
                 threads[i].start();
             }
-        }
-
-        void submit(int rowIndex, Mat rgba, BooleanSupplier cancelled) throws IOException {
-            submit(rowIndex, rgba, true, cancelled);
         }
 
         @Override
@@ -2338,7 +1798,7 @@ final class NativeVideoDecoder {
             return profiler.milliseconds();
         }
 
-        private void runWorker(int workerId) {
+        private void runWorker() {
             long cpuStarted = Debug.threadCpuTimeNanos();
             VisualFeatureExtractor extractor = new VisualFeatureExtractor(
                     FeatureSchema.ANALYSIS_WIDTH,
@@ -2393,23 +1853,10 @@ final class NativeVideoDecoder {
             for (Thread thread : threads) {
                 if (thread.isAlive()) thread.interrupt();
             }
-            boolean interrupted = false;
-            for (Thread thread : threads) {
-                while (thread.isAlive()) {
-                    try {
-                        thread.join(5_000);
-                    } catch (InterruptedException error) {
-                        interrupted = true;
-                    }
-                }
-            }
+            for (Thread thread : threads) CodecThreading.joinThread(thread);
             SampleTask pending;
             while ((pending = queue.poll()) != null) pending.release();
-            if (lastSubmittedRgba != null) {
-                lastSubmittedRgba.release();
-                lastSubmittedRgba = null;
-            }
-            if (interrupted) Thread.currentThread().interrupt();
+            if (lastSubmittedRgba != null) { lastSubmittedRgba.release(); lastSubmittedRgba = null; }
         }
     }
 
@@ -2420,13 +1867,6 @@ final class NativeVideoDecoder {
             if (prevRgba != null) prevRgba.release();
             if (rgba != null) rgba.release();
         }
-    }
-
-    /** MediaExtractor flags are not the same bit field as MediaCodec flags. */
-    private static int codecInputFlags(int extractorFlags) {
-        return (extractorFlags & MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
-                ? MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
-                : 0;
     }
 
     private static final class InterruptedExceptionAsIo extends IOException {

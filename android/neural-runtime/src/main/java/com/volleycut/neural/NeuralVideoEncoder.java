@@ -2,7 +2,6 @@ package com.volleycut.neural;
 
 import ai.onnxruntime.*;
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.Rect;
 import android.media.*;
 import android.net.Uri;
@@ -10,6 +9,7 @@ import android.os.SystemClock;
 import com.volleycut.video.AnalysisVideoDecoder;
 import com.volleycut.video.BitstreamFrameClassifier;
 import com.volleycut.video.DecodedVideoColor;
+import com.volleycut.video.Mp4ContainerSource;
 import com.volleycut.video.Mp4SampleReader;
 import com.volleycut.video.Mp4TrackIndex;
 import com.volleycut.video.NativeYuvArea;
@@ -18,9 +18,7 @@ import com.volleycut.video.YuvColorConversion;
 import org.json.*;
 import java.io.*;
 import java.nio.*;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /** Independent MediaCodec-to-encoder path for cached AV features and bounded fallbacks.
@@ -44,7 +42,7 @@ public class NeuralVideoEncoder {
         JSONArray roi = spec.getJSONArray("roi");
         double[] crop = {roi.getDouble(0), roi.getDouble(1), roi.getDouble(2), roi.getDouble(3)};
         MediaExtractor extractor = new MediaExtractor();
-        Mp4Source mp4Source = null;
+        Mp4ContainerSource mp4Source = null;
         Mp4SampleReader mp4Reader = null;
         MediaCodec codec = null;
         Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
@@ -109,7 +107,8 @@ public class NeuralVideoEncoder {
                     }
                 }
             }
-            mp4Source = openMp4Source(context, video, spec, mime);
+            Uri videoUri = spec.has("videoUri") ? Uri.parse(spec.getString("videoUri")) : null;
+            mp4Source = Mp4ContainerSource.tryOpenVideo(context, videoUri, video, mime);
             EmbeddingSamplePlan plan;
             if (mp4Source != null) {
                 plan = buildSamplePlanFromTrackIndex(
@@ -164,64 +163,11 @@ public class NeuralVideoEncoder {
                     if (index >= 0) {
                         ByteBuffer data = codec.getInputBuffer(index);
                         if (data == null) throw new IOException("Video decoder returned no input buffer");
-                        if (mp4Reader != null) {
-                            while (true) {
-                                if (currentPacketIdx >= plan.endPacketIdx() || mp4Reader.sampleIndex() < 0) {
-                                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                    inputDone = true;
-                                    break;
-                                }
-                                long pts = mp4Reader.sampleTimeUs();
-                                boolean needed = materializedPts.contains(pts);
-                                if (!needed && !mp4Reader.isSyncSample()
-                                        && mp4Reader.isCurrentSampleDisposableNonReference(mime)) {
-                                    mp4Reader.advance();
-                                    currentPacketIdx++;
-                                    continue;
-                                }
-                                data.clear();
-                                int count = mp4Reader.readSampleData(data, 0);
-                                if (count < 0) {
-                                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                    inputDone = true;
-                                    break;
-                                }
-                                int flags = needed ? 0 : MediaCodec.BUFFER_FLAG_DECODE_ONLY;
-                                codec.queueInputBuffer(index, 0, count, pts, flags);
-                                mp4Reader.advance();
-                                currentPacketIdx++;
-                                break;
-                            }
-                        } else {
-                            while (true) {
-                                if (currentPacketIdx >= plan.endPacketIdx()) {
-                                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                    inputDone = true;
-                                    break;
-                                }
-                                data.clear();
-                                int count = extractor.readSampleData(data, 0);
-                                if (count < 0) {
-                                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                    inputDone = true;
-                                    break;
-                                }
-                                long pts = extractor.getSampleTime();
-                                int extractorFlags = extractor.getSampleFlags();
-                                boolean needed = materializedPts.contains(pts);
-                                if (!needed && (extractorFlags & MediaExtractor.SAMPLE_FLAG_SYNC) == 0
-                                        && BitstreamFrameClassifier.isNonReferenceAnnexB(mime, data, 0, count)) {
-                                    extractor.advance();
-                                    currentPacketIdx++;
-                                    continue;
-                                }
-                                int flags = needed ? 0 : MediaCodec.BUFFER_FLAG_DECODE_ONLY;
-                                codec.queueInputBuffer(index, 0, count, pts, flags);
-                                extractor.advance();
-                                currentPacketIdx++;
-                                break;
-                            }
-                        }
+                        int nextPacketIdx = queueNextInputPacket(
+                                codec, index, data, mp4Reader, extractor, mime,
+                                currentPacketIdx, plan.endPacketIdx(), materializedPts);
+                        if (nextPacketIdx < 0) inputDone = true;
+                        else currentPacketIdx = nextPacketIdx;
                     }
                 }
                 int index = codec.dequeueOutputBuffer(info, 1000);
@@ -334,94 +280,60 @@ public class NeuralVideoEncoder {
                 .put("parityStatus", "Nearest actual PTS with earlier ties; native pixel conversion requires separate parity evaluation");
     }
 
-    private static Mp4Source openMp4Source(Context context, File video, JSONObject spec, String expectedMime) {
-        AssetFileDescriptor afd = null;
-        FileInputStream stream = null;
-        FileChannel channel = null;
-        try {
-            long baseOffset;
-            long length;
-            if (spec.has("videoUri")) {
-                Uri uri = Uri.parse(spec.getString("videoUri"));
-                afd = context != null ? context.getContentResolver().openAssetFileDescriptor(uri, "r") : null;
-                if (afd != null) {
-                    stream = new FileInputStream(afd.getFileDescriptor());
-                    channel = stream.getChannel();
-                    baseOffset = afd.getStartOffset();
-                    length = afd.getLength();
-                } else if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
-                    File file = new File(uri.getPath());
-                    if (!file.isFile()) return null;
-                    channel = FileChannel.open(file.toPath(), StandardOpenOption.READ);
-                    baseOffset = 0L;
-                    length = channel.size();
-                } else {
-                    return null;
+    private static int queueNextInputPacket(
+            MediaCodec codec,
+            int index,
+            ByteBuffer data,
+            Mp4SampleReader mp4Reader,
+            MediaExtractor extractor,
+            String mime,
+            int currentPacketIdx,
+            int endPacketIdx,
+            Set<Long> materializedPts
+    ) throws IOException {
+        while (true) {
+            if (currentPacketIdx >= endPacketIdx || (mp4Reader != null && mp4Reader.sampleIndex() < 0)) {
+                codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                return -1;
+            }
+            long pts;
+            int count;
+            boolean needed;
+            if (mp4Reader != null) {
+                pts = mp4Reader.sampleTimeUs();
+                needed = materializedPts.contains(pts);
+                if (!needed && !mp4Reader.isSyncSample()
+                        && mp4Reader.isCurrentSampleDisposableNonReference(mime)) {
+                    mp4Reader.advance();
+                    currentPacketIdx++;
+                    continue;
                 }
-            } else if (video != null && video.isFile()) {
-                channel = FileChannel.open(video.toPath(), StandardOpenOption.READ);
-                baseOffset = 0L;
-                length = channel.size();
+                data.clear();
+                count = mp4Reader.readSampleData(data, 0);
+                if (count < 0) {
+                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                    return -1;
+                }
+                mp4Reader.advance();
             } else {
-                return null;
-            }
-            Mp4TrackIndex.ContainerIndex container = Mp4TrackIndex.parse(channel, baseOffset, length);
-            if (container != null && container.videoTrack() != null) {
-                Mp4TrackIndex.TrackIndex track = container.videoTrack();
-                String trackMime = track.mimeType();
-                if (track.sampleCount() > 0 && track.naluLengthSize() > 0
-                        && (trackMime == null || trackMime.equals(expectedMime))) {
-                    return new Mp4Source(track, channel, stream, afd);
+                data.clear();
+                count = extractor.readSampleData(data, 0);
+                if (count < 0) {
+                    codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                    return -1;
+                }
+                pts = extractor.getSampleTime();
+                int extractorFlags = extractor.getSampleFlags();
+                needed = materializedPts.contains(pts);
+                extractor.advance();
+                if (!needed && (extractorFlags & MediaExtractor.SAMPLE_FLAG_SYNC) == 0
+                        && BitstreamFrameClassifier.isNonReferenceAnnexB(mime, data, 0, count)) {
+                    currentPacketIdx++;
+                    continue;
                 }
             }
-        } catch (IOException | JSONException | RuntimeException ignored) {
-            // Fall back seamlessly to MediaExtractor.
-        }
-        closeQuietly(stream);
-        if (stream == null) closeQuietly(channel);
-        closeQuietly(afd);
-        return null;
-    }
-
-    private static void closeQuietly(Closeable closeable) {
-        if (closeable != null) {
-            try { closeable.close(); } catch (IOException | RuntimeException ignored) {}
-        }
-    }
-
-    private static final class Mp4Source implements Closeable {
-        private final Mp4TrackIndex.TrackIndex track;
-        private final FileChannel channel;
-        private final FileInputStream stream;
-        private final AssetFileDescriptor afd;
-
-        Mp4Source(
-                Mp4TrackIndex.TrackIndex track,
-                FileChannel channel,
-                FileInputStream stream,
-                AssetFileDescriptor afd
-        ) {
-            this.track = track;
-            this.channel = channel;
-            this.stream = stream;
-            this.afd = afd;
-        }
-
-        Mp4TrackIndex.TrackIndex track() { return track; }
-        FileChannel channel() { return channel; }
-
-        @Override
-        public void close() throws IOException {
-            IOException first = null;
-            if (stream != null) {
-                try { stream.close(); } catch (IOException e) { first = e; }
-            } else if (channel != null) {
-                try { channel.close(); } catch (IOException e) { first = e; }
-            }
-            if (afd != null) {
-                try { afd.close(); } catch (IOException e) { if (first == null) first = e; }
-            }
-            if (first != null) throw first;
+            codec.queueInputBuffer(index, 0, count, pts, needed ? 0 : MediaCodec.BUFFER_FLAG_DECODE_ONLY);
+            return currentPacketIdx + 1;
         }
     }
 
@@ -456,17 +368,7 @@ public class NeuralVideoEncoder {
             if (trailingPackets > 0 || pts >= endUs) trailingPackets++;
             if (trailingPackets >= 64) break;
         }
-        long[] sorted = new long[presentationUs.size()];
-        for (int i = 0; i < sorted.length; i++) sorted[i] = presentationUs.get(i);
-        Arrays.sort(sorted);
-        int count = requested == null ? (int) Math.ceil((end - start) * fps - 1e-9) : requested.length;
-        double[] targets = requested == null ? new double[count] : requested;
-        if (requested == null) {
-            for (int i = 0; i < count; i++) targets[i] = start + i / fps;
-        }
-        long[] selected = NearestFrameSelection.select(sorted, targets, end);
-        int endPacketIdx = computeNeededEndPacket(allPts, startPacketIdx, scanEnd, selected);
-        return new EmbeddingSamplePlan(selected, Arrays.copyOf(targets, selected.length), startPacketIdx, endPacketIdx);
+        return finalizeEmbeddingPlan(allPts, startPacketIdx, scanEnd, presentationUs, start, end, fps, requested);
     }
 
     private static EmbeddingSamplePlan buildSamplePlan(
@@ -494,11 +396,18 @@ public class NeuralVideoEncoder {
             }
             decodeOrderPts.add(pts);
             if (pts < end * 1e6) presentationUs.add(pts);
-            // Decode-order packets may precede their B-frame display timestamps.
-            // The bounded lookahead includes those frames and their references.
             if (trailingPackets > 0 || pts >= end * 1e6) trailingPackets++;
             if (trailingPackets >= 64 || !extractor.advance()) break;
         }
+        long[] decodeArr = new long[decodeOrderPts.size()];
+        for (int i = 0; i < decodeArr.length; i++) decodeArr[i] = decodeOrderPts.get(i);
+        return finalizeEmbeddingPlan(decodeArr, 0, decodeArr.length, presentationUs, start, end, fps, requested);
+    }
+
+    private static EmbeddingSamplePlan finalizeEmbeddingPlan(
+            long[] decodeOrderPts, int startIdx, int scanEnd, ArrayList<Long> presentationUs,
+            double start, double end, double fps, double[] requested
+    ) {
         long[] sorted = new long[presentationUs.size()];
         for (int i = 0; i < sorted.length; i++) sorted[i] = presentationUs.get(i);
         Arrays.sort(sorted);
@@ -508,25 +417,17 @@ public class NeuralVideoEncoder {
             for (int i = 0; i < count; i++) targets[i] = start + i / fps;
         }
         long[] selected = NearestFrameSelection.select(sorted, targets, end);
-        long[] decodeArr = new long[decodeOrderPts.size()];
-        for (int i = 0; i < decodeArr.length; i++) decodeArr[i] = decodeOrderPts.get(i);
-        int endPacketIdx = computeNeededEndPacket(decodeArr, 0, decodeArr.length, selected);
-        return new EmbeddingSamplePlan(selected, Arrays.copyOf(targets, selected.length), 0, endPacketIdx);
-    }
-
-    private static int computeNeededEndPacket(
-            long[] decodeOrderPts, int startIdx, int scanEnd, long[] selected
-    ) {
-        if (selected.length == 0) return scanEnd;
-        HashSet<Long> needed = new HashSet<>(Math.max(16, selected.length * 2));
-        for (long pts : selected) needed.add(pts);
-        int endIdx = startIdx;
-        for (int i = startIdx; i < scanEnd; i++) {
-            if (needed.contains(decodeOrderPts[i])) {
-                endIdx = i + 1;
+        int endPacketIdx = scanEnd;
+        if (selected.length > 0) {
+            HashSet<Long> needed = new HashSet<>(Math.max(16, selected.length * 2));
+            for (long pts : selected) needed.add(pts);
+            int lastIdx = startIdx;
+            for (int i = startIdx; i < scanEnd; i++) {
+                if (needed.contains(decodeOrderPts[i])) lastIdx = i + 1;
             }
+            if (lastIdx > startIdx) endPacketIdx = lastIdx;
         }
-        return endIdx > startIdx ? endIdx : scanEnd;
+        return new EmbeddingSamplePlan(selected, Arrays.copyOf(targets, selected.length), startIdx, endPacketIdx);
     }
 
     private record LetterboxRoi(int x0, int y0, int width, int height, int rw, int rh, int left, int top) {
