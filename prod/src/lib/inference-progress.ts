@@ -173,7 +173,7 @@ export function updatePipelineInferenceSteps(
   if (progress.stage === "video") {
     const performance = progress.performance;
     const rate =
-      performance && performance.videoElapsedMs > 0
+      performance && performance.videoElapsedMs > 0 && performance.generatedVideoSeconds > 0
         ? performance.generatedVideoSeconds /
           (performance.videoElapsedMs / 1000)
         : undefined;

@@ -22,6 +22,7 @@ import {
   type CutDraft,
   type EditableCut,
 } from "@/lib/cut-draft";
+import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
 import { isNeuralModelId } from "@/lib/on-device/rally-model";
 import { withModelScoreMarkers } from "@/lib/model-review-draft";
 import { InferenceProgressPanel } from "@/components/InferenceProgressPanel";
@@ -1685,7 +1686,7 @@ function ReconnectNotice({ state }: { state: Prototype }) {
       </div>
       <label className="td-secondary-button">
         Choose matching source
-        <input type="file" accept="video/*,.mkv,.webm,.mov,.mp4,.m4v" onChange={state.chooseVideo} />
+        <input type="file" accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
       </label>
     </aside>
   );
@@ -1735,7 +1736,7 @@ function SourceSetup({ state, intro }: { state: Prototype; intro?: ReactNode }) 
           <div className="td-inline-actions">
             <label className="td-primary-button">
               Choose video
-              <input type="file" accept="video/*,.mkv,.webm,.mov,.mp4,.m4v" onChange={state.chooseVideo} />
+              <input type="file" accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
             </label>
             <label className="td-secondary-button">
               Import project
@@ -1924,7 +1925,7 @@ function VideoStage({
             <p>Your project and edits are saved. Choose the original video to watch your clips.</p>
             <strong className="td-video-reconnect-filename">{state.expectedSourceName}</strong>
             <button type="button" onClick={() => reconnectInput.current?.click()}>Reconnect video</button>
-            <input ref={reconnectInput} type="file" accept="video/*,.mkv,.webm,.mov,.mp4,.m4v" aria-label="Original video to reconnect" hidden onChange={state.chooseVideo} />
+            <input ref={reconnectInput} type="file" accept={VIDEO_FILE_ACCEPT} aria-label="Original video to reconnect" hidden onChange={state.chooseVideo} />
             <p className="td-video-reconnect-status" role="status">{state.sourceStatus}</p>
           </section>
         )}

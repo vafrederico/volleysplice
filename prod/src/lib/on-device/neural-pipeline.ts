@@ -2,6 +2,7 @@ import type { VideoSample } from "mediabunny";
 import { runtimeAssetUrl } from "../runtime-assets";
 import { ALL_LABELS_V2_MODEL_ID } from "./ensemble";
 import { neuralEmbeddingTimes } from "./neural-contract";
+import { createNeuralVideoProgress } from "./neural-progress";
 import { contextualizeFeatures } from "./feature-math";
 import { extractBrowserFeatures, type FeatureExtractionOptions } from "./pipeline";
 import { type OpenedMedia } from "./media";
@@ -52,8 +53,7 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
     // Let OpenCV and the encoder initialize in parallel. Always observe
     // failures, even if the other worker or the decoder exits first.
     void ready.catch(() => {});
-    let motionSeconds = 0;
-    let imageSeconds = restored ? duration : 0;
+    const video = createNeuralVideoProgress(duration, times.length, !!restored, progress);
     const pending: Promise<void>[] = [];
     const images: ImageSamplingPlan<VideoSample> | undefined = restored ? undefined : {
       times, end: imageEnd,
@@ -70,11 +70,7 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
             .then(output => {
               embeddings.tokens.set(output.tokens, row * 3840);
               embeddings.quality.set(output.quality, row * 6);
-              imageSeconds = (row + 1) / times.length * duration;
-              if (row % 4 === 0 || row + 1 === times.length) {
-                progress({ stage: "video", completed: (motionSeconds + imageSeconds) / 2, total: duration,
-                  detail: `Reading game images - ${row + 1}/${times.length} - ${provider === "webgpu" ? "GPU" : "CPU"}` });
-              }
+              video.image(row + 1, provider);
             });
           void encoding.catch(() => {});
           pending.push(encoding);
@@ -86,12 +82,8 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
         }
       },
     };
-    const sequence = await extractBrowserFeatures(media, roi, runtimeVariant, update => {
-      if (update.stage !== "video") return progress(update);
-      motionSeconds = update.completed;
-      progress({ ...update, completed: (motionSeconds + imageSeconds) / 2, total: duration,
-        detail: `${restored ? "Reused image features - " : ""}${update.detail}` });
-    }, source, { ...options, decodeStrategy: "sequential", visualPreprocessing: "opencv-area-nearest-grid-v1" }, images);
+    const sequence = await extractBrowserFeatures(media, roi, runtimeVariant, video.features, source,
+      { ...options, decodeStrategy: "sequential", visualPreprocessing: "opencv-area-nearest-grid-v1" }, images);
     await ready;
     options.signal?.throwIfAborted();
     progress({ stage: "normalizing", completed: 0, total: sequence.rows, detail: "Combining motion, sound and image features" });
