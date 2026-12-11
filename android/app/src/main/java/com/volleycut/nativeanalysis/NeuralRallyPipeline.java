@@ -110,7 +110,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             throw new IOException("Shared neural experiment requires MobileNet, unrotated input, zero start and full source frame limit");
         }
         double sampleStart=diagnostics?0:Math.floor(window.start()*2)/2;
-        shared=new SharedEmbeddingConsumer(root,family,spec.optString("id"),sampleStart,window.end(),
+        shared=new SharedEmbeddingConsumer(root,spec.optString("id"),sampleStart,window.end(),
                 new double[]{roi.x(),roi.y(),roi.width(),roi.height()},media.rotation(),
                 spec.optBoolean("capturePixelHashes",false),cancelled,
                 model("-encoder-fp32.onnx"),file(family+"-encoder-pool_weights.f32"),!diagnostics);
@@ -244,15 +244,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             }
         }catch(Exception error){throw new IOException("Neural pipeline failed",error);}
     }
-    static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,JSONArray quality,
-            JSONArray mean,JSONArray std,int left,int right,int tokenDim,boolean mobile,int samples,
-            double sampleStart) throws IOException,JSONException {
-        double[] meanArr=toDoubleArray(mean);
-        double[] stdArr=toDoubleArray(std);
-        float[][] qualityArr=mobile?extractQuality(quality,samples):null;
-        return fuse(times,contextual,tokens,qualityArr,meanArr,stdArr,left,right,tokenDim,mobile,samples,sampleStart);
-    }
-    private static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,float[][] qualityArr,
+    static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,float[][] qualityArr,
             double[] meanArr,double[] stdArr,int left,int right,int tokenDim,boolean mobile,int samples,
             double sampleStart) throws IOException {
         int dimension=104+tokenDim+(mobile?8:0);

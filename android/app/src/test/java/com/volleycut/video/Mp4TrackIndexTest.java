@@ -25,17 +25,14 @@ public final class Mp4TrackIndexTest {
     public void parsesCheckedInDraftRecoveryFixtureWithVideoCttsElstAndNegativeAudioPriming()
             throws Exception {
         File mp4 = decodeFixture("draft-recovery-fixture.mp4.b64");
-        Mp4TrackIndex.ContainerIndex container = Mp4TrackIndex.parse(mp4);
+        Mp4TrackIndex.ContainerIndex container = parseFile(mp4);
         assertNotNull(container);
 
         Mp4TrackIndex.TrackIndex video = container.videoTrack();
         assertNotNull(video);
-        assertEquals("avc1", video.codecFourCc());
         assertEquals("video/avc", video.mimeType());
         assertEquals(4, video.naluLengthSize());
-        assertEquals(10_240, video.timescale());
         assertEquals(10, video.sampleCount());
-        assertEquals(1_000_000L, video.durationUs());
 
         // stts: 10*1024; ctts(v0): 2048,5120,2048,0,1024,5120,2048,0,1024,2048; elst media_time=2048
         long[] expectedVideoPts = {
@@ -50,29 +47,43 @@ public final class Mp4TrackIndexTest {
         assertArrayEquals(expectedSortedVideoPts, video.sortedPresentationUs());
         assertArrayEquals(new int[]{0}, video.syncSampleIndices());
         assertArrayEquals(new int[]{0}, video.cleanClosedGopCutIndices());
-        assertTrue(video.syncFlags()[0]);
+        assertTrue(video.syncFlags[0]);
         for (int i = 1; i < video.sampleCount(); i++) {
-            assertFalse(video.syncFlags()[i]);
+            assertFalse(video.syncFlags[i]);
         }
 
         // Audio track: 48 AAC frames at 48 kHz, elst media_time = 1024 -> sample 0 at -21333 us
         Mp4TrackIndex.TrackIndex audio = container.audioTrack();
         assertNotNull(audio);
-        assertEquals("mp4a", audio.codecFourCc());
         assertEquals("audio/mp4a-latm", audio.mimeType());
         assertEquals(0, audio.naluLengthSize());
-        assertEquals(48_000, audio.timescale());
         assertEquals(48, audio.sampleCount());
+        assertNull("Audio track skips video-only sortedPresentationUs", audio.sortedPresentationUs());
+        assertNull("Audio track without stss skips redundant syncSampleIndices array", audio.syncSampleIndices());
         assertEquals(-21_333L, audio.presentationUs()[0]);
         assertEquals(0L, audio.presentationUs()[1]);
         assertEquals(21_333L, audio.presentationUs()[2]);
-        for (int i = 0; i < audio.sampleCount(); i++) {
-            assertTrue("Audio without stss marks every sample sync", audio.syncFlags()[i]);
+        assertEquals(0, audio.findPreviousSyncIndex(-50_000L));
+        assertEquals(1, audio.findPreviousSyncIndex(0L));
+        assertEquals(2, audio.findPreviousSyncIndex(25_000L));
+
+        // Verify selective track parsing skips unrequested tracks
+        try (FileChannel ch = FileChannel.open(mp4.toPath(), StandardOpenOption.READ)) {
+            Mp4TrackIndex.ContainerIndex videoOnly = Mp4TrackIndex.parse(ch, 0L, ch.size(), true, false);
+            assertNotNull(videoOnly);
+            assertNotNull(videoOnly.videoTrack());
+            assertNull(videoOnly.audioTrack());
+
+            Mp4TrackIndex.ContainerIndex audioOnly = Mp4TrackIndex.parse(ch, 0L, ch.size(), false, true);
+            assertNotNull(audioOnly);
+            assertNull(audioOnly.videoTrack());
+            assertNotNull(audioOnly.audioTrack());
         }
 
         // Read every video & audio sample through Mp4SampleReader and verify Annex-B / non-ref consistency
-        try (Mp4SampleReader videoReader = new Mp4SampleReader(mp4, video);
-                Mp4SampleReader audioReader = new Mp4SampleReader(mp4, audio)) {
+        try (FileChannel ch = FileChannel.open(mp4.toPath(), StandardOpenOption.READ);
+                Mp4SampleReader videoReader = new Mp4SampleReader(ch, video);
+                Mp4SampleReader audioReader = new Mp4SampleReader(ch, audio)) {
             ByteBuffer directBuf = ByteBuffer.allocateDirect(64 * 1024);
             ByteBuffer heapBuf = ByteBuffer.allocate(64 * 1024);
             int nonRefCount = 0;
@@ -103,8 +114,6 @@ public final class Mp4TrackIndexTest {
                 }
                 assertEquals(peekNonRef,
                         BitstreamFrameClassifier.isNonReferenceAnnexB("video/avc", directBuf, 0, directLen));
-                assertEquals(peekIdr,
-                        BitstreamFrameClassifier.isIdrAnnexB("video/avc", directBuf, 0, directLen));
                 if (peekNonRef) nonRefCount++;
                 assertEquals(i < video.sampleCount() - 1, videoReader.advance());
             }
@@ -118,8 +127,9 @@ public final class Mp4TrackIndexTest {
 
             int audioPackets = 0;
             while (audioReader.sampleIndex() >= 0) {
+                assertTrue("Audio without stss marks every sample sync", audioReader.isSyncSample());
                 int sz = audioReader.readSampleData(heapBuf, 0);
-                assertEquals(audio.sizes()[audioPackets], sz);
+                assertEquals(audio.sizes[audioPackets], sz);
                 audioPackets++;
                 audioReader.advance();
             }
@@ -132,7 +142,7 @@ public final class Mp4TrackIndexTest {
             throws Exception {
         // overlay-fixture-90 has moov AFTER mdat
         File moovAtEnd = decodeFixture("overlay-fixture-90.mp4.b64");
-        Mp4TrackIndex.ContainerIndex rotContainer = Mp4TrackIndex.parse(moovAtEnd);
+        Mp4TrackIndex.ContainerIndex rotContainer = parseFile(moovAtEnd);
         assertNotNull(rotContainer);
         assertNotNull(rotContainer.videoTrack());
         assertNull(rotContainer.audioTrack());
@@ -141,7 +151,7 @@ public final class Mp4TrackIndexTest {
 
         // rally-seek-fixture has 200 frames, sync at 0 and 100
         File rallySeek = decodeFixture("rally-seek-fixture.mp4.b64");
-        Mp4TrackIndex.ContainerIndex seekContainer = Mp4TrackIndex.parse(rallySeek);
+        Mp4TrackIndex.ContainerIndex seekContainer = parseFile(rallySeek);
         assertNotNull(seekContainer);
         Mp4TrackIndex.TrackIndex seekTrack = seekContainer.videoTrack();
         assertNotNull(seekTrack);
@@ -168,16 +178,16 @@ public final class Mp4TrackIndexTest {
             Mp4TrackIndex.ContainerIndex embedded = Mp4TrackIndex.parse(ch, prefixLen, raw.length);
             assertNotNull(embedded);
             assertEquals("parse must not mutate channel position", 77L, ch.position());
-            assertEquals(prefixLen, embedded.videoTrack().baseOffset());
             assertEquals(10, embedded.videoTrack().sampleCount());
             assertEquals(48, embedded.audioTrack().sampleCount());
 
             ByteBuffer a = ByteBuffer.allocate(8192);
             ByteBuffer b = ByteBuffer.allocate(8192);
             File plain = decodeFixture("draft-recovery-fixture.mp4.b64");
-            Mp4TrackIndex.ContainerIndex plainIdx = Mp4TrackIndex.parse(plain);
-            try (Mp4SampleReader embReader = new Mp4SampleReader(ch, embedded.videoTrack());
-                    Mp4SampleReader plainReader = new Mp4SampleReader(plain, plainIdx.videoTrack())) {
+            Mp4TrackIndex.ContainerIndex plainIdx = parseFile(plain);
+            try (FileChannel plainCh = FileChannel.open(plain.toPath(), StandardOpenOption.READ);
+                    Mp4SampleReader embReader = new Mp4SampleReader(ch, embedded.videoTrack());
+                    Mp4SampleReader plainReader = new Mp4SampleReader(plainCh, plainIdx.videoTrack())) {
                 for (int i = 0; i < 10; i++) {
                     int n1 = embReader.readSampleData(a, 0);
                     int n2 = plainReader.readSampleData(b, 0);
@@ -191,22 +201,16 @@ public final class Mp4TrackIndexTest {
     }
 
     @Test
-    public void handlesSignedCttsV1TwoEntryElstLargeSizeCo64Stz2AndSmallNaluLengthSizes()
+    public void handlesSignedCttsV1TwoEntryElstLargeSizeCo64AndSmallNaluLengthSizes()
             throws Exception {
         // Test 1: ctts v1 (signed negative offsets) + 2-entry elst (empty edit + media shift)
-        // + largesize boxes + co64 + stz2 (8-bit) + naluLengthSize=2 + hvc1 + ignored meta track
+        // + largesize boxes + co64 + naluLengthSize=2 + hvc1 + ignored meta track
         byte[][] samples = {
                 lenPrefix(2, hevcNalu(19, 0, 1, 0xAA, 0xBB)),       // sample 0: IDR_W_RADL
                 lenPrefix(2, hevcNalu(1, 0, 1, 0x11, 0x22, 0x33)),  // sample 1: TRAIL_R
                 lenPrefix(2, hevcNalu(0, 0, 2, 0x44)),              // sample 2: TRAIL_N (disposable!)
                 lenPrefix(2, hevcNalu(0, 0, 2, 0x55, 0x66)),        // sample 3: TRAIL_N (disposable!)
         };
-        // dts: 0, 1000, 2000, 3000 (timescale=10000 -> 100ms per frame)
-        // ctts v1: 0, +2000, -1000, -1000 -> rawCts: 0, 3000, 1000, 2000
-        // elst (mvhd ts=1000): entry0 empty edit dur=250 (250ms = 2500 track ticks),
-        //                      entry1 media_time=500 (500 track ticks)
-        // final cts = rawCts + 2500 - 500 = 2000, 5000, 3000, 4000
-        // final ptsUs = 200_000, 500_000, 300_000, 400_000
         byte[] mp4 = new SyntheticMp4Builder()
                 .movieTimescale(1_000)
                 .trackTimescale(10_000)
@@ -217,24 +221,23 @@ public final class Mp4TrackIndexTest {
                 .elstV1(new long[]{250L, 10_000L}, new long[]{-1L, 500L}, new int[]{0x00010000, 0x00010000})
                 .stss(new int[]{1})
                 .useCo64(true)
-                .useStz2FieldSize(8)
                 .useLargeSizeMoov(true)
                 .addIgnoredMetaTrack(true)
                 .build();
 
         File file = writeTemp("synthetic-hevc.mp4", mp4);
-        Mp4TrackIndex.ContainerIndex idx = Mp4TrackIndex.parse(file);
+        Mp4TrackIndex.ContainerIndex idx = parseFile(file);
         assertNotNull(idx);
         Mp4TrackIndex.TrackIndex track = idx.videoTrack();
         assertNotNull(track);
-        assertEquals("hvc1", track.codecFourCc());
         assertEquals("video/hevc", track.mimeType());
         assertEquals(2, track.naluLengthSize());
         assertArrayEquals(new long[]{200_000L, 500_000L, 300_000L, 400_000L}, track.presentationUs());
         assertArrayEquals(new long[]{200_000L, 300_000L, 400_000L, 500_000L}, track.sortedPresentationUs());
 
         // Verify Annex-B expansion (2-byte length -> 4-byte 00 00 00 01 start code!)
-        try (Mp4SampleReader reader = new Mp4SampleReader(file, track)) {
+        try (FileChannel ch = FileChannel.open(file.toPath(), StandardOpenOption.READ);
+                Mp4SampleReader reader = new Mp4SampleReader(ch, track)) {
             ByteBuffer dst = ByteBuffer.allocate(256);
             assertTrue(reader.isCurrentSampleIdr("video/hevc"));
             assertFalse(reader.isCurrentSampleDisposableNonReference("video/hevc"));
@@ -250,7 +253,7 @@ public final class Mp4TrackIndexTest {
             assertFalse(reader.isCurrentSampleIdr("video/hevc"));
         }
 
-        // Verify stz2 4-bit and 16-bit and constant stsz + dvh1 + avc3 + naluLengthSize 1 & 3
+        // Verify constant stsz + dvh1 + avc3 + naluLengthSize 1 & 3
         for (int naluLen : new int[]{1, 3}) {
             byte[][] tiny = {
                     lenPrefix(naluLen, new byte[]{0x65, 0x11, 0x22}),
@@ -260,14 +263,14 @@ public final class Mp4TrackIndexTest {
                     .codec("avc3", naluLen)
                     .samples(tiny)
                     .stts(new int[]{2}, new int[]{1_000})
-                    .useStz2FieldSize(naluLen == 1 ? 4 : 16)
                     .build();
             File f = writeTemp("avc3-" + naluLen + ".mp4", avc3);
-            Mp4TrackIndex.ContainerIndex c = Mp4TrackIndex.parse(f);
+            Mp4TrackIndex.ContainerIndex c = parseFile(f);
             assertNotNull(c);
-            assertEquals("avc3", c.videoTrack().codecFourCc());
+            assertEquals("video/avc", c.videoTrack().mimeType());
             assertEquals(naluLen, c.videoTrack().naluLengthSize());
-            try (Mp4SampleReader r = new Mp4SampleReader(f, c.videoTrack())) {
+            try (FileChannel ch = FileChannel.open(f.toPath(), StandardOpenOption.READ);
+                    Mp4SampleReader r = new Mp4SampleReader(ch, c.videoTrack())) {
                 ByteBuffer buf = ByteBuffer.allocate(64);
                 int n = r.readSampleData(buf, 0);
                 assertEquals(4 + 3, n);
@@ -281,9 +284,8 @@ public final class Mp4TrackIndexTest {
                 .stts(new int[]{1}, new int[]{1_000})
                 .useConstantStsz(true)
                 .build();
-        Mp4TrackIndex.ContainerIndex dvIdx = Mp4TrackIndex.parse(writeTemp("dv.mp4", dvh1));
+        Mp4TrackIndex.ContainerIndex dvIdx = parseFile(writeTemp("dv.mp4", dvh1));
         assertNotNull(dvIdx);
-        assertEquals("dvh1", dvIdx.videoTrack().codecFourCc());
         assertEquals("video/dolby-vision", dvIdx.videoTrack().mimeType());
         assertEquals(4, dvIdx.videoTrack().naluLengthSize());
     }
@@ -326,10 +328,11 @@ public final class Mp4TrackIndexTest {
                 .stss(new int[]{1})
                 .build();
         File file = writeTemp("large-and-corrupt.mp4", mp4);
-        Mp4TrackIndex.ContainerIndex idx = Mp4TrackIndex.parse(file);
+        Mp4TrackIndex.ContainerIndex idx = parseFile(file);
         assertNotNull(idx);
 
-        try (Mp4SampleReader reader = new Mp4SampleReader(file, idx.videoTrack())) {
+        try (FileChannel ch = FileChannel.open(file.toPath(), StandardOpenOption.READ);
+                Mp4SampleReader reader = new Mp4SampleReader(ch, idx.videoTrack())) {
             // Streaming NALU header peek on >256 KB sample
             assertTrue(reader.isCurrentSampleDisposableNonReference("video/avc"));
             assertFalse(reader.isCurrentSampleIdr("video/avc"));
@@ -365,30 +368,30 @@ public final class Mp4TrackIndexTest {
         byte[] withMvex = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000})
                 .addMvex(true).build();
-        assertNull("mvex must fail closed", Mp4TrackIndex.parse(writeTemp("mvex.mp4", withMvex)));
+        assertNull("mvex must fail closed", parseFile(writeTemp("mvex.mp4", withMvex)));
 
         // 2. Fragmented MP4 (top-level moof)
         byte[] withMoof = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000})
                 .addTopLevelMoof(true).build();
-        assertNull("moof must fail closed", Mp4TrackIndex.parse(writeTemp("moof.mp4", withMoof)));
+        assertNull("moof must fail closed", parseFile(writeTemp("moof.mp4", withMoof)));
 
         // 3. Encrypted video (encv)
         byte[] encv = new SyntheticMp4Builder()
                 .codec("encv", 4).samples(validSample).stts(new int[]{1}, new int[]{1000}).build();
-        assertNull("encv must fail closed", Mp4TrackIndex.parse(writeTemp("encv.mp4", encv)));
+        assertNull("encv must fail closed", parseFile(writeTemp("encv.mp4", encv)));
 
         // 4. Encrypted via sinf inside avc1
         byte[] sinf = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000})
                 .addSinf(true).build();
-        assertNull("sinf must fail closed", Mp4TrackIndex.parse(writeTemp("sinf.mp4", sinf)));
+        assertNull("sinf must fail closed", parseFile(writeTemp("sinf.mp4", sinf)));
 
         // 5. Encrypted audio (enca)
         byte[] enca = new SyntheticMp4Builder()
                 .handler("soun").codec("enca", 0).samples(validSample)
                 .stts(new int[]{1}, new int[]{1024}).build();
-        assertNull("enca must fail closed", Mp4TrackIndex.parse(writeTemp("enca.mp4", enca)));
+        assertNull("enca must fail closed", parseFile(writeTemp("enca.mp4", enca)));
 
         // 6. Complex multi-segment elst (3 entries)
         byte[] elst3 = new SyntheticMp4Builder()
@@ -396,7 +399,7 @@ public final class Mp4TrackIndexTest {
                 .elstV0(new int[]{100, 100, 100}, new int[]{-1, 0, 500},
                         new int[]{0x00010000, 0x00010000, 0x00010000})
                 .build();
-        assertNull("3-entry elst must fail closed", Mp4TrackIndex.parse(writeTemp("elst3.mp4", elst3)));
+        assertNull("3-entry elst must fail closed", parseFile(writeTemp("elst3.mp4", elst3)));
 
         // 7. Two media-segment elst (no empty edit)
         byte[] elst2Media = new SyntheticMp4Builder()
@@ -404,34 +407,52 @@ public final class Mp4TrackIndexTest {
                 .elstV0(new int[]{100, 100}, new int[]{0, 500},
                         new int[]{0x00010000, 0x00010000})
                 .build();
-        assertNull("2-media elst must fail closed", Mp4TrackIndex.parse(writeTemp("elst2m.mp4", elst2Media)));
+        assertNull("2-media elst must fail closed", parseFile(writeTemp("elst2m.mp4", elst2Media)));
 
         // 8. Non-1.0 elst playback rate
         byte[] elstSlowMo = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000})
                 .elstV0(new int[]{1000}, new int[]{0}, new int[]{0x00008000})
                 .build();
-        assertNull("non-1x elst rate must fail closed", Mp4TrackIndex.parse(writeTemp("elst-rate.mp4", elstSlowMo)));
+        assertNull("non-1x elst rate must fail closed", parseFile(writeTemp("elst-rate.mp4", elstSlowMo)));
 
         // 9. Zero sample count
         byte[] zeroSamples = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(new byte[0][]).stts(new int[0], new int[0]).build();
-        assertNull("0 samples must fail closed", Mp4TrackIndex.parse(writeTemp("zero.mp4", zeroSamples)));
+        assertNull("0 samples must fail closed", parseFile(writeTemp("zero.mp4", zeroSamples)));
 
         // 10. Missing stts
         byte[] missingStts = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).omitStts(true).build();
-        assertNull("missing stts must fail closed", Mp4TrackIndex.parse(writeTemp("nostts.mp4", missingStts)));
+        assertNull("missing stts must fail closed", parseFile(writeTemp("nostts.mp4", missingStts)));
 
         // 11. Non-MP4 bytes (EBML/Matroska header)
         File mkv = writeTemp("fake.mkv", new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0, 0, 0, 0, 0, 0, 0, 0});
-        assertNull("non-MP4 must fail closed", Mp4TrackIndex.parse(mkv));
+        assertNull("non-MP4 must fail closed", parseFile(mkv));
 
         // 12. Truncated file (sample extends beyond EOF)
         byte[] valid = new SyntheticMp4Builder()
                 .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000}).build();
         byte[] truncated = Arrays.copyOf(valid, valid.length - 2);
-        assertNull("truncated MP4 must fail closed", Mp4TrackIndex.parse(writeTemp("trunc.mp4", truncated)));
+        assertNull("truncated MP4 must fail closed", parseFile(writeTemp("trunc.mp4", truncated)));
+
+        // 13. Compact stz2 falls back to MediaExtractor
+        byte[] withStz2 = new SyntheticMp4Builder()
+                .codec("avc1", 4).samples(validSample).stts(new int[]{1}, new int[]{1000})
+                .useStz2FieldSize(8).build();
+        assertNull("stz2 must fail closed", parseFile(writeTemp("stz2.mp4", withStz2)));
+
+        // 14. Dolby Vision (dvh1) with avcC instead of hvcC must fail closed (AVC base != HEVC classifier)
+        byte[] dvWithAvcc = new SyntheticMp4Builder()
+                .codec("dvh1", 4).forceAvcConfig(true).samples(validSample)
+                .stts(new int[]{1}, new int[]{1000}).build();
+        assertNull("dvh1 with avcC must fail closed", parseFile(writeTemp("dv-avcc.mp4", dvWithAvcc)));
+    }
+
+    private static Mp4TrackIndex.ContainerIndex parseFile(File file) throws IOException {
+        try (FileChannel ch = FileChannel.open(file.toPath(), StandardOpenOption.READ)) {
+            return Mp4TrackIndex.parse(ch, 0L, ch.size());
+        }
     }
 
     private File decodeFixture(String assetName) throws IOException {
@@ -499,6 +520,7 @@ public final class Mp4TrackIndexTest {
         private boolean addTopLevelMoof;
         private boolean addSinf;
         private boolean addIgnoredMetaTrack;
+        private boolean forceAvcConfig;
 
         SyntheticMp4Builder movieTimescale(int ts) { this.movieTimescale = ts; return this; }
         SyntheticMp4Builder trackTimescale(int ts) { this.trackTimescale = ts; return this; }
@@ -527,6 +549,7 @@ public final class Mp4TrackIndexTest {
         SyntheticMp4Builder addTopLevelMoof(boolean v) { this.addTopLevelMoof = v; return this; }
         SyntheticMp4Builder addSinf(boolean v) { this.addSinf = v; return this; }
         SyntheticMp4Builder addIgnoredMetaTrack(boolean v) { this.addIgnoredMetaTrack = v; return this; }
+        SyntheticMp4Builder forceAvcConfig(boolean v) { this.forceAvcConfig = v; return this; }
 
         byte[] build() throws IOException {
             byte[] ftyp = box("ftyp", concat("isom".getBytes(StandardCharsets.US_ASCII), new byte[4], "isom".getBytes(StandardCharsets.US_ASCII)));
@@ -643,7 +666,7 @@ public final class Mp4TrackIndexTest {
             ByteArrayOutputStream entryPayload = new ByteArrayOutputStream();
             if ("vide".equals(handler)) {
                 entryPayload.write(new byte[78]); // VisualSampleEntry header
-                if (codecFourCc.startsWith("avc")) {
+                if (forceAvcConfig || codecFourCc.startsWith("avc")) {
                     byte[] avcc = new byte[7];
                     avcc[0] = 1;
                     avcc[4] = (byte) (0xFC | ((naluLengthSize - 1) & 0x03));

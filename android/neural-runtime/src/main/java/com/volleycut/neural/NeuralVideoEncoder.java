@@ -31,11 +31,7 @@ public class NeuralVideoEncoder {
 
     public static JSONObject run(Context context, OrtSession session, OrtEnvironment env, File video, File root,
                           JSONObject spec) throws Exception {
-        return run(context, session, env, video, root, spec, () -> false);
-    }
-    public static JSONObject run(Context context, OrtSession session, OrtEnvironment env, File video, File root,
-                          JSONObject spec, java.util.function.BooleanSupplier cancelled) throws Exception {
-        return run(context, session, env, video, root, spec, cancelled, (fraction, detail) -> {});
+        return run(context, session, env, video, root, spec, () -> false, (fraction, detail) -> {});
     }
     public static JSONObject run(Context context, OrtSession session, OrtEnvironment env, File video, File root,
                           JSONObject spec, java.util.function.BooleanSupplier cancelled,
@@ -533,32 +529,35 @@ public class NeuralVideoEncoder {
         return endIdx > startIdx ? endIdx : scanEnd;
     }
 
-    public static float[] quality(float[] chw, int size, Rect bounds, double[] roi) {
-        if (NativeYuvArea.AVAILABLE) {
+    private record LetterboxRoi(int x0, int y0, int width, int height, int rw, int rh, int left, int top) {
+        static LetterboxRoi of(Rect bounds, double[] roi, int size) {
+            int x0 = bounds.left + (int) Math.round(roi[0] * bounds.width());
+            int y0 = bounds.top + (int) Math.round(roi[1] * bounds.height());
             int width = (int) Math.round(roi[2] * bounds.width());
             int height = (int) Math.round(roi[3] * bounds.height());
             double scale = Math.min((double) size / width, (double) size / height);
-            int w = (int) Math.round(width * scale);
-            int h = (int) Math.round(height * scale);
-            int left = (size - w) / 2;
-            int top = (size - h) / 2;
-            if (size > 0 && w > 0 && h > 0 && left >= 0 && top >= 0
-                    && left + w <= size && top + h <= size
-                    && chw != null && chw.length >= 3 * size * size) {
-                float[] out = new float[6];
-                NativeYuvArea.neuralQuality(chw, size, left, top, w, h, out);
-                return out;
-            }
+            int rw = (int) Math.round(width * scale);
+            int rh = (int) Math.round(height * scale);
+            return new LetterboxRoi(x0, y0, width, height, rw, rh, (size - rw) / 2, (size - rh) / 2);
+        }
+    }
+
+    public static float[] quality(float[] chw, int size, Rect bounds, double[] roi) {
+        LetterboxRoi box = LetterboxRoi.of(bounds, roi, size);
+        if (NativeYuvArea.AVAILABLE && size > 0 && box.rw > 0 && box.rh > 0
+                && box.left >= 0 && box.top >= 0 && box.left + box.rw <= size && box.top + box.rh <= size
+                && chw != null && chw.length >= 3 * size * size) {
+            float[] out = new float[6];
+            NativeYuvArea.neuralQuality(chw, size, box.left, box.top, box.rw, box.rh, out);
+            return out;
         }
         return qualityJava(chw, size, bounds, roi);
     }
 
     /** Portable Java fallback and exact parity reference for {@link #quality}. */
     public static float[] qualityJava(float[] chw, int size, Rect bounds, double[] roi) {
-        int width = (int) Math.round(roi[2] * bounds.width()), height = (int) Math.round(roi[3] * bounds.height());
-        double scale = Math.min((double) size / width, (double) size / height);
-        int w = (int) Math.round(width * scale), h = (int) Math.round(height * scale);
-        int left = (size - w) / 2, top = (size - h) / 2, n = w * h, plane = size * size;
+        LetterboxRoi box = LetterboxRoi.of(bounds, roi, size);
+        int w = box.rw, h = box.rh, left = box.left, top = box.top, n = w * h, plane = size * size;
         float[] gray = new float[n];
         double sum = 0, squares = 0, clipped = 0;
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -585,9 +584,6 @@ public class NeuralVideoEncoder {
     public static Rect orientedBounds(Rect bounds, int rotation) {
         return rotation == 90 || rotation == 270 ? new Rect(0, 0, bounds.height(), bounds.width()) : new Rect(0, 0, bounds.width(), bounds.height());
     }
-    public static void prepare(Image image, float[] output, int size, double[] roi, YuvColorConversion color) {
-        prepare(image, output, size, roi, color, 0);
-    }
     public static void prepare(Image image, float[] output, int size, double[] roi, YuvColorConversion color, int rotation) {
         if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) throw new IllegalArgumentException("Unsupported rotation");
         if (NativeYuvArea.AVAILABLE) {
@@ -598,19 +594,10 @@ public class NeuralVideoEncoder {
                 ByteBuffer vBuf = sourcePlanes[2].getBuffer();
                 if (yBuf.isDirect() && uBuf.isDirect() && vBuf.isDirect()) {
                     Rect sourceBounds = image.getCropRect();
-                    Rect bounds = orientedBounds(sourceBounds, rotation);
-                    int x0 = bounds.left + (int) Math.round(roi[0] * bounds.width());
-                    int y0 = bounds.top + (int) Math.round(roi[1] * bounds.height());
-                    int width = (int) Math.round(roi[2] * bounds.width());
-                    int height = (int) Math.round(roi[3] * bounds.height());
-                    double scale = Math.min((double) size / width, (double) size / height);
-                    int rw = (int) Math.round(width * scale);
-                    int rh = (int) Math.round(height * scale);
-                    int left = (size - rw) / 2;
-                    int top = (size - rh) / 2;
+                    LetterboxRoi box = LetterboxRoi.of(orientedBounds(sourceBounds, rotation), roi, size);
                     int[] geometry = {
                             sourceBounds.left, sourceBounds.top, sourceBounds.width(), sourceBounds.height(),
-                            x0, y0, width, height, rw, rh, left, top, size, rotation
+                            box.x0, box.y0, box.width, box.height, box.rw, box.rh, box.left, box.top, size, rotation
                     };
                     NativeYuvArea.neuralPrepare(
                             yBuf, sourcePlanes[0].getRowStride(), sourcePlanes[0].getPixelStride(),
@@ -631,13 +618,8 @@ public class NeuralVideoEncoder {
     public static void prepareJava(Image image, float[] output, int size, double[] roi, YuvColorConversion color, int rotation) {
         if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) throw new IllegalArgumentException("Unsupported rotation");
         Rect sourceBounds = image.getCropRect();
-        Rect bounds = orientedBounds(sourceBounds, rotation);
-        int x0 = bounds.left + (int) Math.round(roi[0] * bounds.width());
-        int y0 = bounds.top + (int) Math.round(roi[1] * bounds.height());
-        int width = (int) Math.round(roi[2] * bounds.width()), height = (int) Math.round(roi[3] * bounds.height());
-        double scale = Math.min((double) size / width, (double) size / height);
-        int rw = (int) Math.round(width * scale), rh = (int) Math.round(height * scale);
-        int left = (size - rw) / 2, top = (size - rh) / 2;
+        LetterboxRoi box = LetterboxRoi.of(orientedBounds(sourceBounds, rotation), roi, size);
+        int x0 = box.x0, y0 = box.y0, width = box.width, height = box.height, rw = box.rw, rh = box.rh, left = box.left, top = box.top;
         Image.Plane[] sourcePlanes = image.getPlanes();
         PlaneData[] planes = new PlaneData[sourcePlanes.length];
         for (int i = 0; i < planes.length; i++) {

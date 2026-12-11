@@ -51,8 +51,8 @@ public final class NativeAudioDecoderTest {
             timestamps.add(timeUs);
         };
 
-        assertEquals(1, assembler.accept(new float[6], 0, 4_000, consumer));
-        assertEquals(1, assembler.accept(new float[5], 1_500, 4_000, consumer));
+        assertEquals(1, assembler.accept(new float[6], consumer));
+        assertEquals(1, assembler.accept(new float[5], consumer));
         assertEquals(1, assembler.flush(consumer));
 
         assertEquals(List.of(4, 4, 3), lengths);
@@ -68,12 +68,7 @@ public final class NativeAudioDecoderTest {
         List<Long> timestamps = new ArrayList<>();
 
         assertThrows(NativeAudioDecoder.BatchFramingException.class, () ->
-                assembler.accept(
-                        new float[4],
-                        123_000,
-                        48_000,
-                        (frames, timeUs) -> timestamps.add(timeUs)
-                )
+                assembler.accept(new float[4], (frames, timeUs) -> timestamps.add(timeUs))
         );
 
         assertEquals(List.of(), timestamps);
@@ -97,7 +92,7 @@ public final class NativeAudioDecoderTest {
         // Uneven codec buffers must not affect decoded-unit accounting.
         int samples = count * 1024;
         for (int start = 0; start < samples; start += 17001) {
-            assembler.accept(new float[Math.min(17001, samples - start)], 0, 48000, consumer);
+            assembler.accept(new float[Math.min(17001, samples - start)], consumer);
         }
         assembler.flush(consumer);
         assembler.verifyComplete();
@@ -131,8 +126,6 @@ public final class NativeAudioDecoderTest {
                 2,
                 assembler.accept(
                         new float[2032],
-                        -20_480,
-                        48_000,
                         (frames, timeUs) -> {
                             lengths.add(frames.length);
                             timestamps.add(timeUs);

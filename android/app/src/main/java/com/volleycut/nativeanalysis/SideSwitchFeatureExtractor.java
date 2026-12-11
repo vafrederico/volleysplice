@@ -1006,80 +1006,8 @@ final class SideSwitchFeatureExtractor {
         return quantileInPlace(values.clone(), values.length, probability);
     }
 
-    /**
-     * Exact O(N) quickselect quantile matching {@code Arrays.sort} + linear interpolation bit-for-bit.
-     * Mutates {@code values[0..length-1]} in place.
-     */
     static double quantileInPlace(double[] values, int length, double probability) {
-        if (length == 0) return 0;
-        if (length == 1) return values[0];
-        double position = (length - 1) * clamp(probability, 0, 1);
-        int lower = (int) Math.floor(position);
-        int upper = (int) Math.ceil(position);
-        int equalEnd = quickSelect3Way(values, 0, length - 1, lower);
-        double lowerVal = values[lower];
-        if (lower == upper) return lowerVal;
-        double upperVal;
-        if (upper <= equalEnd) {
-            upperVal = lowerVal;
-        } else {
-            upperVal = values[upper];
-            for (int i = upper + 1; i < length; i++) {
-                if (values[i] < upperVal) upperVal = values[i];
-            }
-        }
-        return lowerVal * (upper - position) + upperVal * (position - lower);
-    }
-
-    private static int quickSelect3Way(double[] a, int left, int right, int k) {
-        while (right - left > 16) {
-            int mid = (left + right) >>> 1;
-            if (a[mid] < a[left]) swap(a, left, mid);
-            if (a[right] < a[left]) swap(a, left, right);
-            if (a[right] < a[mid]) swap(a, mid, right);
-            double pivot = a[mid];
-            int lt = left;
-            int i = left;
-            int gt = right;
-            while (i <= gt) {
-                double v = a[i];
-                if (v < pivot) {
-                    a[i] = a[lt];
-                    a[lt] = v;
-                    lt++;
-                    i++;
-                } else if (v > pivot) {
-                    a[i] = a[gt];
-                    a[gt] = v;
-                    gt--;
-                } else {
-                    i++;
-                }
-            }
-            if (k < lt) {
-                right = lt - 1;
-            } else if (k > gt) {
-                left = gt + 1;
-            } else {
-                return gt;
-            }
-        }
-        for (int i = left + 1; i <= right; i++) {
-            double v = a[i];
-            int j = i - 1;
-            while (j >= left && a[j] > v) {
-                a[j + 1] = a[j];
-                j--;
-            }
-            a[j + 1] = v;
-        }
-        return k;
-    }
-
-    private static void swap(double[] a, int i, int j) {
-        double tmp = a[i];
-        a[i] = a[j];
-        a[j] = tmp;
+        return ServingSideFeatureExtractor.quantileInPlace(values, length, probability, true);
     }
 
     static double[] hanningWindow() {
