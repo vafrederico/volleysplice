@@ -21,7 +21,8 @@ final class VideoToolboxParityTests: XCTestCase {
         roi: AnalysisRegion = .fullFrame
     ) async throws -> [ReferenceFrame] {
         let asset = AVURLAsset(url: url)
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let loadedTrack = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(loadedTrack)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(
             track: track,
@@ -68,8 +69,9 @@ final class VideoToolboxParityTests: XCTestCase {
             let reference = try await decodeReferenceFrames(url: url, media: media)
             XCTAssertFalse(reference.isEmpty, "\(name) produced no reference frames")
 
+            let openedDecoder = try await VideoToolboxDecoder.open(url: url)
             let decoder = try XCTUnwrap(
-                try await VideoToolboxDecoder.open(url: url),
+                openedDecoder,
                 "VideoToolboxDecoder failed to open SDR H.264 fixture \(name)"
             )
             defer { decoder.close() }
@@ -116,7 +118,8 @@ final class VideoToolboxParityTests: XCTestCase {
         let roi = AnalysisRegion()
         let reference = try await decodeReferenceFrames(url: url, media: media, roi: roi)
 
-        let prepared = try XCTUnwrap(try await VideoToolboxDecoder.prepare(url: url))
+        let preparedSource = try await VideoToolboxDecoder.prepare(url: url)
+        let prepared = try XCTUnwrap(preparedSource)
         let probeReader = prepared.makeReader()
         defer { probeReader.close() }
 
@@ -193,7 +196,8 @@ final class VideoToolboxParityTests: XCTestCase {
         let media = try await MediaDecoder.describe(url)
         let targets = [1.35, 1.85, 8.25, 8.75, 14.15, media.duration - 0.01]
 
-        let decoder = try XCTUnwrap(try await VideoToolboxDecoder.open(url: url))
+        let openedDecoder = try await VideoToolboxDecoder.open(url: url)
+        let decoder = try XCTUnwrap(openedDecoder)
         defer { decoder.close() }
 
         let segments = try XCTUnwrap(try VideoDecodePlan.planSpecialistSegments(
@@ -247,7 +251,8 @@ final class VideoToolboxParityTests: XCTestCase {
 
         // Reference via production SpecialistFrameReader (AVAssetReader).
         let asset = AVURLAsset(url: url)
-        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let loadedTrack = try await asset.loadTracks(withMediaType: .video).first
+        let track = try XCTUnwrap(loadedTrack)
         let outputSettings = try await AnalysisVideoColor.outputSettings(for: track)
 
         for segment in segments {
@@ -283,7 +288,8 @@ final class VideoToolboxParityTests: XCTestCase {
         XCTAssertNil(openedBad)
 
         let url = try XCTUnwrap(Bundle.main.url(forResource: "overlay-fixture", withExtension: "mp4"))
-        let decoder = try XCTUnwrap(try await VideoToolboxDecoder.open(url: url))
+        let openedDecoder = try await VideoToolboxDecoder.open(url: url)
+        let decoder = try XCTUnwrap(openedDecoder)
 
         // Out-of-range materialized sample index fails closed
         XCTAssertThrowsError(

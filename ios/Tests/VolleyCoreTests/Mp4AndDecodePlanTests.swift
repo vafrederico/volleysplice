@@ -236,15 +236,22 @@ final class Mp4AndDecodePlanTests: XCTestCase {
     // MARK: - Mp4TrackIndex & Mp4BufferedReader
 
     func testParsesBundledEditorFixtureAndClassifiesSamplesWithBufferedReader() throws {
-        let fixtureB64 = URL(fileURLWithPath: #filePath)
+        let testsDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/ios-editor-fixture.mp4.b64")
-        guard FileManager.default.fileExists(atPath: fixtureB64.path) else {
-            throw XCTSkip("ios-editor-fixture.mp4.b64 not present next to VolleyCoreTests")
+        let iosRoot = testsDir.deletingLastPathComponent()
+        let stagedMp4 = iosRoot.appendingPathComponent("Fixtures/ios-editor-fixture.mp4")
+        let fixtureB64 = testsDir.appendingPathComponent("Fixtures/ios-editor-fixture.mp4.b64")
+
+        let mp4Data: Data
+        if FileManager.default.fileExists(atPath: stagedMp4.path) {
+            mp4Data = try Data(contentsOf: stagedMp4)
+        } else if FileManager.default.fileExists(atPath: fixtureB64.path) {
+            let b64Text = try String(contentsOf: fixtureB64, encoding: .utf8)
+            mp4Data = try XCTUnwrap(Data(base64Encoded: b64Text, options: .ignoreUnknownCharacters))
+        } else {
+            throw XCTSkip("ios-editor-fixture MP4 not present in Fixtures/ or Tests/Fixtures/")
         }
-        let b64Text = try String(contentsOf: fixtureB64, encoding: .utf8)
-        let mp4Data = try XCTUnwrap(Data(base64Encoded: b64Text, options: .ignoreUnknownCharacters))
 
         let memIndex = try XCTUnwrap(Mp4TrackIndex.parse(data: mp4Data, wantVideo: true, wantAudio: false))
         let memTrack = try XCTUnwrap(memIndex.videoTrack)
