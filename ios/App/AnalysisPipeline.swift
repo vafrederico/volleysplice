@@ -45,13 +45,66 @@ enum AnalysisPipeline {
         "model-1ca43e38eefc": "d2c2c11e8fed8b6c6ad77d244b613e81d5bab101939a8f57be5166b45ebca78f",
         "model-9c92b8e9333f": "d8cc42f70bc10576a5e03251b05981ceeee1a61a15c61cc5dfb68dd631e6f90d"
     ]
+    private final class AudioProgressGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var videoActive = true
+        private var latest: (Double, String)?
+
+        func record(fraction: Double, detail: String, emit: @Sendable (Double, String) -> Void) {
+            lock.lock()
+            let canEmit = !videoActive
+            if !canEmit {
+                latest = (fraction, detail)
+            }
+            lock.unlock()
+            if canEmit {
+                emit(fraction, detail)
+            }
+        }
+
+        func finishVideo(emit: @Sendable (Double, String) -> Void) {
+            lock.lock()
+            videoActive = false
+            let pending = latest
+            latest = nil
+            lock.unlock()
+            if let pending {
+                emit(pending.0, pending.1)
+            }
+        }
+    }
+
+    private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+        let value: Value
+    }
+
+    private static func decodeOverlappedAudio(
+        shouldDecode: Bool,
+        url: URL,
+        times: [Double],
+        start: Double,
+        end: Double,
+        gate: AudioProgressGate,
+        emit: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> (features: [Float], elapsed: Double)? {
+        guard shouldDecode else { return nil }
+        let audioBegan = Date()
+        let features = try await MediaDecoder.audio(
+            url: url,
+            times: times,
+            start: start,
+            end: end,
+            progress: { fraction, detail in
+                gate.record(fraction: fraction, detail: detail, emit: emit)
+            }
+        )
+        return (features, Date().timeIntervalSince(audioBegan))
+    }
+
     static func loadModel(_ name: String) throws -> ModelRunner {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw AnalysisError.invalid("Missing model \(name)") }
-        let data = try Data(contentsOf: url)
-        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == modelHashes[name] else {
-            throw AnalysisError.invalid("Model checksum mismatch")
-        }
-        return try ModelRunner(data: data)
+        guard let expectedSha256 = modelHashes[name] else { throw AnalysisError.invalid("Model checksum mismatch") }
+        return try ModelRunner.cached(url: url, expectedSha256: expectedSha256)
     }
 
     static func analyze(url: URL, roi: AnalysisRegion, start requestedStart: Double, end requestedEnd: Double,
@@ -93,47 +146,92 @@ enum AnalysisPipeline {
         let resumeSeconds = max(0, (cache.times.last ?? start) - start)
         stepProgress(.init(.video, fraction: cache.complete ? 1 : resumeSeconds / (end - start), detail: cache.complete ? "Reusing video features" : "Scanning video",
                            completedFrames: Double(cache.times.count), processedVideoSeconds: Double(cache.times.count) / Double(FeatureSchema.analysisFPS), resetsMeasurement: true))
+        let neuralBox = UncheckedSendableBox(value: neural)
         if !cache.complete {
             var began = Date()
             let savedDecoded = cache.decodedTimes
-            let frameConsumer: ((Double, Double, [Float], NeuralImageGeometry) throws -> Void)? = neural?.ready == false ? { target, pts, rgb, geometry in
-                try neural!.encode(target: target, presentation: pts, rgb: rgb, geometry: geometry)
-            } : nil
+            let expectedTargets = try VideoFrameSelection.targets(start: start, end: end, fps: 4)
+            let shouldOverlapAudio = cache.audio.isEmpty
+            let audioGate = AudioProgressGate()
+            let emitAudioProgress: @Sendable (Double, String) -> Void = { fraction, detail in
+                progress(0.60 + fraction * 0.15, detail)
+                stepProgress(.init(.audio, fraction: fraction, detail: detail))
+            }
+            async let overlappedAudioTask = decodeOverlappedAudio(
+                shouldDecode: shouldOverlapAudio,
+                url: url,
+                times: expectedTargets,
+                start: start,
+                end: end,
+                gate: audioGate,
+                emit: emitAudioProgress
+            )
+
             let visual = try await MediaDecoder.video(url: url, media: media, roi: roi, start: start, end: end,
-                resumeTimes: cache.times, resumeVisual: cache.visual, embeddingFrame: frameConsumer,
+                resumeTimes: cache.times, resumeVisual: cache.visual,
+                neuralRuntime: (neural?.ready == false) ? neural : nil,
                 measurement: { fraction, frames, seconds in
-                    let detail = neural.map { "Decoded \(frames) samples; image features \($0.completedFrames)/\($0.expectedTimes.count)" }
+                    let n = neuralBox.value
+                    let detail = n.map { "Decoded \(frames) samples; image features \($0.completedFrames)/\($0.expectedTimes.count)" }
                         ?? "Decoded \(frames) samples"
                     stepProgress(.init(.video, fraction: fraction, detail: detail, completedFrames: Double(frames), processedVideoSeconds: seconds))
                 },
-                progress: { progress(0.03 + $0 * 0.57, neural == nil ? $1 : "\($1); image features \(neural!.completedFrames)/\(neural!.expectedTimes.count)") }) { times, decoded, visual in
+                progress: {
+                    let n = neuralBox.value
+                    progress(0.03 + $0 * 0.57, n == nil ? $1 : "\($1); image features \(n!.completedFrames)/\(n!.expectedTimes.count)")
+                }) { times, decoded, visual in
                     cache.times = times; cache.decodedTimes = savedDecoded + decoded; cache.visual = visual
                     try encoder.encode(cache).write(to: cacheURL, options: .atomic)
                 }
             cache.times = visual.times; cache.decodedTimes = savedDecoded + visual.decodedTimes; cache.visual = visual.visual
             stages["video"] = Date().timeIntervalSince(began)
             stepProgress(.init(.video, fraction: 1, detail: "Video scan complete", completedFrames: Double(cache.times.count), processedVideoSeconds: Double(cache.times.count) / Double(FeatureSchema.analysisFPS)))
-            began = Date()
+
             stepProgress(.init(.audio, fraction: 0, detail: "Listening for play"))
-            if cache.audio.isEmpty {
-                cache.audio = try await MediaDecoder.audio(url: url, times: cache.times, start: start, end: end,
-                    progress: { fraction, detail in
-                        progress(0.60 + fraction * 0.15, detail)
-                        stepProgress(.init(.audio, fraction: fraction, detail: detail))
-                    })
-                try encoder.encode(cache).write(to: cacheURL, options: .atomic)
+            audioGate.finishVideo(emit: emitAudioProgress)
+            if shouldOverlapAudio {
+                let overlapped = try await overlappedAudioTask
+                if cache.times == expectedTargets, let overlapped {
+                    cache.audio = overlapped.features
+                    stages["audio"] = overlapped.elapsed
+                } else {
+                    let audioBegan = Date()
+                    cache.audio = try await MediaDecoder.audio(url: url, times: cache.times, start: start, end: end,
+                        progress: emitAudioProgress)
+                    stages["audio"] = Date().timeIntervalSince(audioBegan)
+                }
+            } else {
+                _ = try await overlappedAudioTask
+                stages["audio"] = 0
             }
-            stages["audio"] = Date().timeIntervalSince(began)
             stepProgress(.init(.audio, fraction: 1, detail: "Audio features ready"))
+
             began = Date()
             progress(0.75, "Preparing features")
             try FeatureMath.validate(times: cache.times, values: cache.audio, columns: 27)
-            let temporal = try TemporalFeatures.generate(visual: cache.visual, rows: cache.times.count)
-            var base: [Float] = []; base.reserveCapacity(cache.times.count * 104)
-            for row in cache.times.indices {
-                base += cache.visual[(row * 73)..<((row + 1) * 73)]
-                base += temporal[(row * 4)..<((row + 1) * 4)]
-                base += cache.audio[(row * 27)..<((row + 1) * 27)]
+            let rowCount = cache.times.count
+            let temporal = try TemporalFeatures.generate(visual: cache.visual, rows: rowCount)
+            var base = [Float](repeating: 0, count: rowCount * 104)
+            base.withUnsafeMutableBufferPointer { dstPtr in
+                cache.visual.withUnsafeBufferPointer { visPtr in
+                    temporal.withUnsafeBufferPointer { tmpPtr in
+                        cache.audio.withUnsafeBufferPointer { audPtr in
+                            guard let dst = dstPtr.baseAddress,
+                                  let vis = visPtr.baseAddress,
+                                  let tmp = tmpPtr.baseAddress,
+                                  let aud = audPtr.baseAddress else { return }
+                            let visBytes = 73 * MemoryLayout<Float>.stride
+                            let tmpBytes = 4 * MemoryLayout<Float>.stride
+                            let audBytes = 27 * MemoryLayout<Float>.stride
+                            for row in 0..<rowCount {
+                                let rowDst = dst.advanced(by: row * 104)
+                                _ = memcpy(rowDst, vis.advanced(by: row * 73), visBytes)
+                                _ = memcpy(rowDst.advanced(by: 73), tmp.advanced(by: row * 4), tmpBytes)
+                                _ = memcpy(rowDst.advanced(by: 77), aud.advanced(by: row * 27), audBytes)
+                            }
+                        }
+                    }
+                }
             }
             cache.base = base
             try Task.checkCancellation()
@@ -150,10 +248,12 @@ enum AnalysisPipeline {
             if !neural.ready {
                 let began = Date()
                 try await MediaDecoder.embeddings(url: url, media: media, roi: roi, start: start, end: end,
+                    neuralRuntime: neural,
                     progress: { fraction, detail in
+                        let n = neuralBox.value
                         progress(0.75 + fraction * 0.15, detail)
-                        stepProgress(.init(.embedding, fraction: fraction, detail: detail, completedFrames: Double(neural.completedFrames)))
-                    }, embeddingFrame: { target, pts, rgb, geometry in try neural.encode(target: target, presentation: pts, rgb: rgb, geometry: geometry) })
+                        stepProgress(.init(.embedding, fraction: fraction, detail: detail, completedFrames: Double(n?.completedFrames ?? 0)))
+                    })
                 stages["embeddingVideoPass"] = Date().timeIntervalSince(began)
             }
             try neural.finishEmbeddings()
@@ -170,12 +270,18 @@ enum AnalysisPipeline {
         let allModel = try loadModel("model-1ca43e38eefc")
         let previousModel = try loadModel("model-9c92b8e9333f")
         let fullLegacy = neural == nil || (prepareScore && generateSideSwitchMarkers)
-        let all = try fullLegacy ? allModel.run(times: cache.times, contextual: cache.contextual, duration: end)
-            : allModel.runEvidence(times: cache.times, contextual: cache.contextual, duration: end)
+        let timesSnapshot = cache.times
+        let contextualSnapshot = cache.contextual
+        async let allTask = fullLegacy
+            ? allModel.run(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
+            : allModel.runEvidence(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
+        async let previousTask = fullLegacy
+            ? previousModel.run(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
+            : previousModel.runEvidence(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
+        let all = try await allTask
         stepProgress(.init(.rally, fraction: 0.05, detail: neural == nil ? "Checking rally agreement" : "Preparing serve and court-state evidence"))
         try Task.checkCancellation()
-        let previous = try fullLegacy ? previousModel.run(times: cache.times, contextual: cache.contextual, duration: end)
-            : previousModel.runEvidence(times: cache.times, contextual: cache.contextual, duration: end)
+        let previous = try await previousTask
         try Task.checkCancellation()
         var merged = ProductionEnsemble.merge(allLabelsV2: all.intervals, previousProduction: previous.intervals).compactMap { interval -> Interval? in
             let lower = max(start, interval.start), upper = min(end, interval.end)
@@ -192,11 +298,10 @@ enum AnalysisPipeline {
             for (key, value) in neural.stageSeconds { stages["neural/" + key] = value }
         } else {
             stepProgress(.init(.rally, fraction: 0.8, detail: "Preparing cleanup suggestions"))
-            let suppressionData = try Data(contentsOf: Bundle.main.url(forResource: SuppressionModelRunner.modelId, withExtension: "json")!)
-            guard SHA256.hash(data: suppressionData).map({ String(format: "%02x", $0) }).joined() == SuppressionModelRunner.assetSha256 else {
-                throw AnalysisError.invalid("Suppression asset checksum mismatch")
+            guard let suppressionURL = Bundle.main.url(forResource: SuppressionModelRunner.modelId, withExtension: "json") else {
+                throw AnalysisError.invalid("Missing suppression model")
             }
-            let suppressionRun = try SuppressionModelRunner(data: suppressionData).run(times: cache.times, contextual: cache.contextual, duration: end)
+            let suppressionRun = try SuppressionModelRunner.cached(url: suppressionURL).run(times: cache.times, contextual: cache.contextual, duration: end)
             suppression = try SuppressionPolicyEngine.build(allLabelsV2: all.intervals, previousProduction: previous.intervals,
                 probabilities: suppressionRun.probabilities, decoded: suppressionRun.decodedIntervals, duration: end)
         }

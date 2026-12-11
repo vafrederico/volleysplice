@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Frozen overlap-safe specialist, including Android's upper-median cadence and division smoothing.
@@ -17,7 +18,79 @@ public struct SuppressionModelRunner: Sendable {
         let schemaVersion: Int, modelId: String, artifactSha256: String, weightsSha256: String, decoderVersion: String
         let analysisFps: Double, featureNames: [String], head: Head, decoder: [String: Double]
     }
+    private struct URLCacheKey: Hashable, Sendable {
+        let path: String
+        let fileSize: Int64
+        let modifiedTime: TimeInterval
+        let expectedSha256: String?
+        let expectedFeatureNames: [String]
+    }
+    private struct DataCacheKey: Hashable, Sendable {
+        let cacheKey: String
+        let byteCount: Int
+        let expectedFeatureNames: [String]
+    }
+    private final class RunnerCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byURL: [URLCacheKey: SuppressionModelRunner] = [:]
+        private var byData: [DataCacheKey: SuppressionModelRunner] = [:]
+
+        func get(_ key: URLCacheKey) -> SuppressionModelRunner? {
+            lock.lock(); defer { lock.unlock() }
+            return byURL[key]
+        }
+        func set(_ value: SuppressionModelRunner, for key: URLCacheKey) {
+            lock.lock(); defer { lock.unlock() }
+            byURL[key] = value
+        }
+        func get(_ key: DataCacheKey) -> SuppressionModelRunner? {
+            lock.lock(); defer { lock.unlock() }
+            return byData[key]
+        }
+        func set(_ value: SuppressionModelRunner, for key: DataCacheKey) {
+            lock.lock(); defer { lock.unlock() }
+            byData[key] = value
+        }
+    }
+    private static let cache = RunnerCache()
+
     private let bundle: Bundle
+
+    public static func cached(url: URL, expectedSha256: String? = Self.assetSha256,
+                              expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws -> SuppressionModelRunner {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
+        let fileSize = (attributes[.size] as? NSNumber)?.int64Value
+        let modifiedTime = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+        let cacheKey: URLCacheKey?
+        if let fileSize, let modifiedTime {
+            cacheKey = URLCacheKey(path: resolved.path, fileSize: fileSize, modifiedTime: modifiedTime,
+                                   expectedSha256: expectedSha256, expectedFeatureNames: expectedFeatureNames)
+        } else {
+            cacheKey = nil
+        }
+        if let cacheKey, let cached = cache.get(cacheKey) { return cached }
+        let data = try Data(contentsOf: resolved)
+        if let expectedSha256 {
+            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard actual == expectedSha256 else {
+                throw AnalysisError.invalid("Suppression asset checksum mismatch")
+            }
+        }
+        let runner = try SuppressionModelRunner(data: data, expectedFeatureNames: expectedFeatureNames)
+        if let cacheKey { cache.set(runner, for: cacheKey) }
+        return runner
+    }
+
+    public static func cached(data: Data, cacheKey: String,
+                              expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws -> SuppressionModelRunner {
+        let key = DataCacheKey(cacheKey: cacheKey, byteCount: data.count, expectedFeatureNames: expectedFeatureNames)
+        if let cached = cache.get(key) { return cached }
+        let runner = try SuppressionModelRunner(data: data, expectedFeatureNames: expectedFeatureNames)
+        cache.set(runner, for: key)
+        return runner
+    }
+
     public init(data: Data, expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws {
         let value = try JSONDecoder().decode(Bundle.self, from: data)
         guard value.schemaVersion == 1, value.modelId == Self.modelId,
@@ -47,14 +120,32 @@ public struct SuppressionModelRunner: Sendable {
         }
         try FeatureMath.validate(times: times, values: contextual, columns: bundle.featureNames.count)
         guard times.last! <= duration else { throw AnalysisError.invalid("Suppression sample exceeds duration") }
-        let head = bundle.head, width = head.weights.count
-        let probabilities: [Float] = times.indices.map { row in
-            var logit = head.bias
-            for column in 0..<width {
-                let normalized = (contextual[row * width + column] - head.mean[column]) / head.scale[column]
-                logit += normalized * head.weights[column]
+        let head = bundle.head, width = head.weights.count, rows = times.count
+        var probabilities = [Float](repeating: 0, count: rows)
+        contextual.withUnsafeBufferPointer { valPtr in
+            head.mean.withUnsafeBufferPointer { meanPtr in
+                head.scale.withUnsafeBufferPointer { scalePtr in
+                    head.weights.withUnsafeBufferPointer { weightPtr in
+                        probabilities.withUnsafeMutableBufferPointer { outPtr in
+                            let valBase = valPtr.baseAddress!
+                            let meanBase = meanPtr.baseAddress!
+                            let scaleBase = scalePtr.baseAddress!
+                            let weightBase = weightPtr.baseAddress!
+                            let outBase = outPtr.baseAddress!
+                            let bias = head.bias
+                            for row in 0..<rows {
+                                let rowOffset = row * width
+                                var logit = bias
+                                for column in 0..<width {
+                                    let normalized = (valBase[rowOffset + column] - meanBase[column]) / scaleBase[column]
+                                    logit += normalized * weightBase[column]
+                                }
+                                outBase[row] = Float(1 / (1 + exp(-Double(max(-30, min(30, logit))))))
+                            }
+                        }
+                    }
+                }
             }
-            return Float(1 / (1 + exp(-Double(max(-30, min(30, logit))))))
         }
         return Result(probabilities: probabilities, decodedIntervals: decode(times, probabilities, duration))
     }
@@ -81,13 +172,23 @@ public struct SuppressionModelRunner: Sendable {
         let window = min(probabilities.count, max(1, samples(1)))
         var smoothed = probabilities
         if window > 1 {
-            for output in probabilities.indices {
-                var sum: Float = 0
-                for kernel in 0..<window {
-                    let source = max(0, min(probabilities.count - 1, output + kernel - window / 2))
-                    sum += probabilities[source] / Float(window)
+            let windowFloat = Float(window)
+            let count = probabilities.count
+            let half = window / 2
+            probabilities.withUnsafeBufferPointer { srcPtr in
+                smoothed.withUnsafeMutableBufferPointer { dstPtr in
+                    let src = srcPtr.baseAddress!
+                    let dst = dstPtr.baseAddress!
+                    for output in 0..<count {
+                        var sum: Float = 0
+                        let base = output - half
+                        for kernel in 0..<window {
+                            let source = max(0, min(count - 1, base + kernel))
+                            sum += src[source] / windowFloat
+                        }
+                        dst[output] = sum
+                    }
                 }
-                smoothed[output] = sum
             }
         }
         var active = false

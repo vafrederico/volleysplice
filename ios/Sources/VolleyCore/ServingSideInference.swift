@@ -88,6 +88,63 @@ public struct ServingSideInference: Sendable {
         let courtFlowOffsetsSeconds: [Double], flightOffsetsSeconds: [Double], featureNames: [String]
         let resize: Resize, flightGrid: Grid, model: Model, sideThreshold: Double, reviewBand: Review, gate: Gate
     }
+    private final class AssetCache: @unchecked Sendable {
+        struct FileKey: Hashable {
+            let path: String
+            let size: UInt64
+            let modifiedAt: TimeInterval
+        }
+        private let lock = NSLock()
+        private var byData: [Data: ServingSideInference] = [:]
+        private var byFile: [FileKey: ServingSideInference] = [:]
+
+        func load(data: Data) throws -> ServingSideInference {
+            lock.lock()
+            if let cached = byData[data] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            let instance = try ServingSideInference(data: data)
+            lock.lock()
+            if byData.count >= 8 { byData.removeAll(keepingCapacity: true) }
+            byData[data] = instance
+            lock.unlock()
+            return instance
+        }
+
+        func load(url: URL) throws -> ServingSideInference {
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+            let attributes = try FileManager.default.attributesOfItem(atPath: canonical.path)
+            let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+            let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+            let key = FileKey(path: canonical.path, size: size, modifiedAt: modified)
+            lock.lock()
+            if let cached = byFile[key] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            let data = try Data(contentsOf: canonical)
+            let instance = try load(data: data)
+            lock.lock()
+            if byFile.count >= 16 { byFile.removeAll(keepingCapacity: true) }
+            byFile[key] = instance
+            lock.unlock()
+            return instance
+        }
+    }
+
+    private static let cache = AssetCache()
+
+    public static func cached(data: Data) throws -> ServingSideInference {
+        try cache.load(data: data)
+    }
+
+    public static func cached(url: URL) throws -> ServingSideInference {
+        try cache.load(url: url)
+    }
+
     private let model: Model
     public init(data: Data) throws {
         guard let text = String(data: data, encoding: .utf8) else { throw AnalysisError.invalid("Invalid serving-side asset encoding") }
@@ -164,38 +221,144 @@ public struct ServingSideInference: Sendable {
               values.allSatisfy(\.isFinite) else { throw AnalysisError.invalid("Invalid Float64 serving-side feature matrix") }
         if rows == 0 { return [] }; if rows == 1 { return [Double](repeating: 0.5, count: columns) }
         var result = [Double](repeating: 0, count: values.count)
-        for column in 0..<columns {
-            let order = (0..<rows).sorted { left, right in
-                let a = values[left * columns + column], b = values[right * columns + column]
-                return a == b ? left < right : a < b
-            }
-            var start = 0
-            while start < rows {
-                var end = start + 1
-                while end < rows && values[order[end] * columns + column] == values[order[start] * columns + column] { end += 1 }
-                let rank = (Double(start + end - 1) / 2) / Double(rows - 1)
-                for position in start..<end { result[order[position] * columns + column] = rank }
-                start = end
+        var columnValues = [Double](repeating: 0, count: rows)
+        var order = [Int](repeating: 0, count: rows)
+        let denominator = Double(rows - 1)
+        values.withUnsafeBufferPointer { valBuf in
+            result.withUnsafeMutableBufferPointer { resBuf in
+                columnValues.withUnsafeMutableBufferPointer { colBuf in
+                    for column in 0..<columns {
+                        for row in 0..<rows {
+                            colBuf[row] = valBuf[row * columns + column]
+                            order[row] = row
+                        }
+                        order.sort { left, right in
+                            let a = colBuf[left], b = colBuf[right]
+                            return a == b ? left < right : a < b
+                        }
+                        var start = 0
+                        while start < rows {
+                            let baseValue = colBuf[order[start]]
+                            var end = start + 1
+                            while end < rows && colBuf[order[end]] == baseValue { end += 1 }
+                            let rank = (Double(start + end - 1) / 2) / denominator
+                            for position in start..<end {
+                                resBuf[order[position] * columns + column] = rank
+                            }
+                            start = end
+                        }
+                    }
+                }
             }
         }
         return result
     }
     public func nearProbability(ranked: [Double]) throws -> Double {
         guard ranked.count == Self.columns else { throw AnalysisError.invalid("Serving-side ranked width mismatch") }
+        return nearProbability(ranked: ranked, offset: 0)
+    }
+    private func nearProbability(ranked: [Double], offset: Int) -> Double {
         var logit = model.bias
-        for i in ranked.indices {
-            let filled = ranked[i].isFinite ? ranked[i] : model.impute[i]
+        for i in 0..<Self.columns {
+            let value = ranked[offset + i]
+            let filled = value.isFinite ? value : model.impute[i]
             logit += (filled - model.mean[i]) / model.scale[i] * model.weights[i]
         }
         return 1 / (1 + exp(-max(-30, min(30, logit))))
     }
-    public static func serveHeadEvidence(_ output: ProductionServeOutput, anchor: Double,
-                                          threshold: Double = serveHeadThreshold, windowSeconds: Double = serveHeadWindowSeconds) throws -> ServingSideHeadEvidence {
-        guard anchor.isFinite, anchor >= 0, threshold.isFinite, (0...1).contains(threshold), windowSeconds.isFinite, windowSeconds >= 0,
-              !output.times.isEmpty, output.times.count == output.probabilities.count,
-              output.times.allSatisfy({ $0.isFinite && $0 >= 0 }), output.probabilities.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }),
-              output.detections.allSatisfy({ $0.time.isFinite && $0.time >= 0 && $0.confidence.isFinite && $0.confidence >= 0 && $0.confidence <= 1 }) else {
+    private static func validateServeOutput(_ output: ProductionServeOutput) throws -> Bool {
+        guard !output.times.isEmpty, output.times.count == output.probabilities.count else {
             throw AnalysisError.invalid("Serving-side serve evidence is not aligned")
+        }
+        var isNonDecreasing = true
+        var previousTime = -Double.infinity
+        for i in output.times.indices {
+            let t = output.times[i]
+            let p = output.probabilities[i]
+            guard t.isFinite, t >= 0, p.isFinite, p >= 0, p <= 1 else {
+                throw AnalysisError.invalid("Serving-side serve evidence is not aligned")
+            }
+            if t < previousTime { isNonDecreasing = false }
+            previousTime = t
+        }
+        for detection in output.detections {
+            guard detection.time.isFinite, detection.time >= 0,
+                  detection.confidence.isFinite, detection.confidence >= 0, detection.confidence <= 1 else {
+                throw AnalysisError.invalid("Serving-side serve evidence is not aligned")
+            }
+        }
+        return isNonDecreasing
+    }
+    private static func serveHeadEvidenceSorted(
+        _ output: ProductionServeOutput,
+        anchor: Double,
+        threshold: Double,
+        windowSeconds: Double
+    ) -> ServingSideHeadEvidence {
+        let times = output.times
+        let probabilities = output.probabilities
+        let count = times.count
+        let tolerance = windowSeconds + 1e-9
+        let lowerBoundTarget = anchor - tolerance
+
+        var lo = 0, hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if times[mid] < lowerBoundTarget { lo = mid + 1 } else { hi = mid }
+        }
+        while lo > 0 && abs(times[lo - 1] - anchor) <= tolerance { lo -= 1 }
+
+        var peak = -1
+        var index = lo
+        while index < count {
+            let t = times[index]
+            let distance = abs(t - anchor)
+            if distance <= tolerance {
+                if peak == -1 || probabilities[index] > probabilities[peak] {
+                    peak = index
+                }
+            } else if t > anchor {
+                break
+            }
+            index += 1
+        }
+
+        if peak == -1 {
+            var pos = 0, end = count
+            while pos < end {
+                let mid = pos + (end - pos) / 2
+                if times[mid] < anchor { pos = mid + 1 } else { end = mid }
+            }
+            if pos == 0 {
+                peak = 0
+            } else if pos == count {
+                var left = count - 1
+                while left > 0 && times[left - 1] == times[left] { left -= 1 }
+                peak = left
+            } else {
+                var left = pos - 1
+                while left > 0 && times[left - 1] == times[left] { left -= 1 }
+                let leftDistance = abs(times[left] - anchor)
+                let rightDistance = abs(times[pos] - anchor)
+                peak = rightDistance < leftDistance ? pos : left
+            }
+        }
+
+        var detection: Serve?
+        for candidate in output.detections {
+            if detection == nil || abs(candidate.time - anchor) < abs(detection!.time - anchor) { detection = candidate }
+        }
+        return ServingSideHeadEvidence(modelId: output.modelId, threshold: threshold, peakProbability: Double(probabilities[peak]),
+            peakTime: times[peak], crossesThreshold: Double(probabilities[peak]) >= threshold, nearestDetection: detection)
+    }
+    public static func serveHeadEvidence(_ output: ProductionServeOutput, anchor: Double,
+                                         threshold: Double = serveHeadThreshold, windowSeconds: Double = serveHeadWindowSeconds) throws -> ServingSideHeadEvidence {
+        guard anchor.isFinite, anchor >= 0, threshold.isFinite, (0...1).contains(threshold), windowSeconds.isFinite, windowSeconds >= 0 else {
+            throw AnalysisError.invalid("Serving-side serve evidence is not aligned")
+        }
+        let isNonDecreasing = try validateServeOutput(output)
+        if isNonDecreasing {
+            return serveHeadEvidenceSorted(output, anchor: anchor, threshold: threshold, windowSeconds: windowSeconds)
         }
         var nearest = 0, nearestDistance = Double.infinity, selected: [Int] = []
         for i in output.times.indices {
@@ -239,12 +402,17 @@ public struct ServingSideInference: Sendable {
               zip(allLabelsV2.times, allLabelsV2.times.dropFirst()).allSatisfy({ $0 < $1 }) else {
             throw AnalysisError.invalid("Serving-side requires aligned outputs from both production model IDs")
         }
+        _ = try Self.validateServeOutput(allLabelsV2)
+        _ = try Self.validateServeOutput(previousProduction)
         var verdicts: [ServingSideCandidate] = []
+        verdicts.reserveCapacity(candidates.count)
         for (row, candidate) in candidates.enumerated() {
             try Task.checkCancellation()
-            let allEvidence = try Self.serveHeadEvidence(allLabelsV2, anchor: candidate.start)
-            let previousEvidence = try Self.serveHeadEvidence(previousProduction, anchor: candidate.start)
-            let probability = try nearProbability(ranked: Array(ranked[(row * Self.columns)..<((row + 1) * Self.columns)]))
+            let allEvidence = Self.serveHeadEvidenceSorted(allLabelsV2, anchor: candidate.start,
+                threshold: Self.serveHeadThreshold, windowSeconds: Self.serveHeadWindowSeconds)
+            let previousEvidence = Self.serveHeadEvidenceSorted(previousProduction, anchor: candidate.start,
+                threshold: Self.serveHeadThreshold, windowSeconds: Self.serveHeadWindowSeconds)
+            let probability = nearProbability(ranked: ranked, offset: row * Self.columns)
             verdicts.append(try Self.decision(candidate: candidate, nearProbability: probability,
                 allLabelsV2Evidence: allEvidence, previousProductionEvidence: previousEvidence))
         }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct Interval: Codable, Sendable, Equatable {
@@ -67,42 +68,125 @@ public struct ModelRunner: Sendable {
     }
     private struct Refinement: Decodable, Sendable { let endWindowSeconds: Double? }
     private struct RallyBundle: Decodable, Sendable {
+        let mean: [Float], scale: [Float], weights: [Float], bias: Float
         let decoder: ProbabilityConfig
     }
     private struct ServeBundle: Decodable, Sendable {
+        let mean: [Float], scale: [Float], weights: [Float], bias: Float
         let decoder: ServeConfig, composition: CompositionConfig
     }
     private struct DeadBundle: Decodable, Sendable {
+        let mean: [Float], scale: [Float], weights: [Float], bias: Float
         let decoder: DeadConfig, refinement: Refinement
     }
-    private struct Bundle: Decodable, Sendable {
+    private struct RawBundle: Decodable, Sendable {
         let schemaVersion: Int, analysisFps: Float, featureNames: [String]
         let rally: RallyBundle, serve: ServeBundle, deadState: DeadBundle
     }
-    private struct Heads: Decodable { let rally: Head, serve: Head, deadState: Head }
-    private let bundle: Bundle
+    private struct Config: Sendable {
+        let analysisFps: Float, featureNames: [String]
+        let rallyDecoder: ProbabilityConfig
+        let serveDecoder: ServeConfig, composition: CompositionConfig
+        let deadDecoder: DeadConfig, refinement: Refinement
+    }
+    private struct URLCacheKey: Hashable, Sendable {
+        let path: String
+        let fileSize: Int64
+        let modifiedTime: TimeInterval
+        let expectedSha256: String?
+        let expectedFeatureNames: [String]
+    }
+    private struct DataCacheKey: Hashable, Sendable {
+        let cacheKey: String
+        let byteCount: Int
+        let expectedFeatureNames: [String]
+    }
+    private final class RunnerCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byURL: [URLCacheKey: ModelRunner] = [:]
+        private var byData: [DataCacheKey: ModelRunner] = [:]
+
+        func get(_ key: URLCacheKey) -> ModelRunner? {
+            lock.lock(); defer { lock.unlock() }
+            return byURL[key]
+        }
+        func set(_ value: ModelRunner, for key: URLCacheKey) {
+            lock.lock(); defer { lock.unlock() }
+            byURL[key] = value
+        }
+        func get(_ key: DataCacheKey) -> ModelRunner? {
+            lock.lock(); defer { lock.unlock() }
+            return byData[key]
+        }
+        func set(_ value: ModelRunner, for key: DataCacheKey) {
+            lock.lock(); defer { lock.unlock() }
+            byData[key] = value
+        }
+    }
+    private static let cache = RunnerCache()
+
+    private let config: Config
     private let rally: Head, serve: Head, dead: Head
-    public var featureNames: [String] { bundle.featureNames }
+    public var featureNames: [String] { config.featureNames }
+
+    public static func cached(url: URL, expectedSha256: String? = nil,
+                              expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws -> ModelRunner {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
+        let fileSize = (attributes[.size] as? NSNumber)?.int64Value
+        let modifiedTime = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+        let cacheKey: URLCacheKey?
+        if let fileSize, let modifiedTime {
+            cacheKey = URLCacheKey(path: resolved.path, fileSize: fileSize, modifiedTime: modifiedTime,
+                                   expectedSha256: expectedSha256, expectedFeatureNames: expectedFeatureNames)
+        } else {
+            cacheKey = nil
+        }
+        if let cacheKey, let cached = cache.get(cacheKey) { return cached }
+        let data = try Data(contentsOf: resolved)
+        if let expectedSha256 {
+            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard actual == expectedSha256 else {
+                throw AnalysisError.invalid("Model checksum mismatch")
+            }
+        }
+        let runner = try ModelRunner(data: data, expectedFeatureNames: expectedFeatureNames)
+        if let cacheKey { cache.set(runner, for: cacheKey) }
+        return runner
+    }
+
+    public static func cached(data: Data, cacheKey: String,
+                              expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws -> ModelRunner {
+        let key = DataCacheKey(cacheKey: cacheKey, byteCount: data.count, expectedFeatureNames: expectedFeatureNames)
+        if let cached = cache.get(key) { return cached }
+        let runner = try ModelRunner(data: data, expectedFeatureNames: expectedFeatureNames)
+        cache.set(runner, for: key)
+        return runner
+    }
 
     public init(data: Data, expectedFeatureNames: [String] = FeatureSchema.contextualNames) throws {
-        let decoder = JSONDecoder()
-        let parsed = try decoder.decode(Bundle.self, from: data)
-        let heads = try decoder.decode(Heads.self, from: data)
+        let parsed = try JSONDecoder().decode(RawBundle.self, from: data)
         guard parsed.schemaVersion == 1, !expectedFeatureNames.isEmpty,
               parsed.featureNames == expectedFeatureNames,
               parsed.analysisFps.isFinite, parsed.analysisFps > 0 else {
             throw AnalysisError.invalid("Unsupported model schema or feature signature")
         }
-        for head in [heads.rally, heads.serve, heads.deadState] {
+        let rallyHead = Head(mean: parsed.rally.mean, scale: parsed.rally.scale,
+                             weights: parsed.rally.weights, bias: parsed.rally.bias)
+        let serveHead = Head(mean: parsed.serve.mean, scale: parsed.serve.scale,
+                             weights: parsed.serve.weights, bias: parsed.serve.bias)
+        let deadHead = Head(mean: parsed.deadState.mean, scale: parsed.deadState.scale,
+                            weights: parsed.deadState.weights, bias: parsed.deadState.bias)
+        for head in [rallyHead, serveHead, deadHead] {
             guard head.mean.count == expectedFeatureNames.count, head.scale.count == expectedFeatureNames.count,
                   head.weights.count == expectedFeatureNames.count, head.mean.allSatisfy(\.isFinite),
                   head.weights.allSatisfy(\.isFinite), head.scale.allSatisfy({ $0.isFinite && $0 > 0 }),
                   head.bias.isFinite else { throw AnalysisError.invalid("Invalid model vector") }
         }
-        for config in [parsed.rally.decoder, parsed.serve.composition.permissiveDecoder] {
-            guard [config.smoothingSeconds, config.minLiveSeconds, config.bridgeGapSeconds,
-                   config.shortEventMinSeconds].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 86400 }),
-                  [config.enterThreshold, config.exitThreshold, config.shortEventThreshold].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else {
+        for probabilityConfig in [parsed.rally.decoder, parsed.serve.composition.permissiveDecoder] {
+            guard [probabilityConfig.smoothingSeconds, probabilityConfig.minLiveSeconds, probabilityConfig.bridgeGapSeconds,
+                   probabilityConfig.shortEventMinSeconds].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 86400 }),
+                  [probabilityConfig.enterThreshold, probabilityConfig.exitThreshold, probabilityConfig.shortEventThreshold].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else {
                 throw AnalysisError.invalid("Invalid probability decoder")
             }
         }
@@ -116,7 +200,10 @@ public struct ModelRunner: Sendable {
               (deadConfig.minimumLiveSamples ?? 1) > 0, (deadConfig.minimumDeadSamples ?? 2) > 0 else {
             throw AnalysisError.invalid("Invalid serve or dead-state decoder")
         }
-        bundle = parsed; rally = heads.rally; serve = heads.serve; dead = heads.deadState
+        config = Config(analysisFps: parsed.analysisFps, featureNames: parsed.featureNames,
+                        rallyDecoder: parsed.rally.decoder, serveDecoder: serving, composition: composition,
+                        deadDecoder: deadConfig, refinement: parsed.deadState.refinement)
+        rally = rallyHead; serve = serveHead; dead = deadHead
     }
 
     public func run(times: [Double], contextual: [Float], duration: Double) throws -> RunResult {
@@ -154,8 +241,8 @@ public struct ModelRunner: Sendable {
                              deadStateProbabilities: deadP, serveDetections: serves, profileMilliseconds: profile)
         }
         let fps = effectiveFps(times)
-        let primary = measure("primary_rally_decode") { decode(times, rallyP, duration, bundle.rally.decoder, fps) }
-        let permissive = measure("permissive_rally_decode") { decode(times, rallyP, duration, bundle.serve.composition.permissiveDecoder, fps) }
+        let primary = measure("primary_rally_decode") { decode(times, rallyP, duration, config.rallyDecoder, fps) }
+        let permissive = measure("permissive_rally_decode") { decode(times, rallyP, duration, config.composition.permissiveDecoder, fps) }
         let serves = measure("serve_decode") { decodeServes(times, serveP, duration) }
         let composed = measure("serve_composition") { compose(primary, permissive, serves, duration, 1 / fps) }
         let refined = measure("dead_state_refinement") { refineEnds(times, deadP, composed, duration, 1 / fps) }
@@ -164,15 +251,35 @@ public struct ModelRunner: Sendable {
     }
 
     private func predict(_ head: Head, _ values: [Float], rows: Int) -> [Float] {
+        guard rows > 0 else { return [] }
         let width = head.weights.count
-        return (0..<rows).map { row in
-            var logit = head.bias
-            for column in 0..<width {
-                let normalized = (values[row * width + column] - head.mean[column]) / head.scale[column]
-                logit += normalized * head.weights[column]
+        var probabilities = [Float](repeating: 0, count: rows)
+        values.withUnsafeBufferPointer { valPtr in
+            head.mean.withUnsafeBufferPointer { meanPtr in
+                head.scale.withUnsafeBufferPointer { scalePtr in
+                    head.weights.withUnsafeBufferPointer { weightPtr in
+                        probabilities.withUnsafeMutableBufferPointer { outPtr in
+                            let valBase = valPtr.baseAddress!
+                            let meanBase = meanPtr.baseAddress!
+                            let scaleBase = scalePtr.baseAddress!
+                            let weightBase = weightPtr.baseAddress!
+                            let outBase = outPtr.baseAddress!
+                            let bias = head.bias
+                            for row in 0..<rows {
+                                let rowOffset = row * width
+                                var logit = bias
+                                for column in 0..<width {
+                                    let normalized = (valBase[rowOffset + column] - meanBase[column]) / scaleBase[column]
+                                    logit += normalized * weightBase[column]
+                                }
+                                outBase[row] = Float(1 / (1 + exp(-Double(max(-30, min(30, logit))))))
+                            }
+                        }
+                    }
+                }
             }
-            return Float(1 / (1 + exp(-Double(max(-30, min(30, logit))))))
         }
+        return probabilities
     }
 
     private func effectiveFps(_ times: [Double]) -> Double {
@@ -180,7 +287,7 @@ public struct ModelRunner: Sendable {
         let differences = zip(times, times.dropFirst()).map { $1 - $0 }.sorted()
         let mid = differences.count / 2
         let median = differences.count % 2 == 1 ? differences[mid] : (differences[mid - 1] + differences[mid]) / 2
-        return median.isFinite && median > 0 ? 1 / median : Double(bundle.analysisFps)
+        return median.isFinite && median > 0 ? 1 / median : Double(config.analysisFps)
     }
 
     private func runs(_ mask: [Bool], _ expected: Bool) -> [Range<Int>] {
@@ -204,13 +311,22 @@ public struct ModelRunner: Sendable {
         var smoothed = probabilities
         if window > 1 {
             let scale: Float = 1 / Float(window)
-            for output in probabilities.indices {
-                var sum: Float = 0
-                for kernel in 0..<window {
-                    let source = max(0, min(probabilities.count - 1, output + kernel - window / 2))
-                    sum += probabilities[source] * scale
+            let count = probabilities.count
+            let half = window / 2
+            probabilities.withUnsafeBufferPointer { srcPtr in
+                smoothed.withUnsafeMutableBufferPointer { dstPtr in
+                    let src = srcPtr.baseAddress!
+                    let dst = dstPtr.baseAddress!
+                    for output in 0..<count {
+                        var sum: Float = 0
+                        let base = output - half
+                        for kernel in 0..<window {
+                            let source = max(0, min(count - 1, base + kernel))
+                            sum += src[source] * scale
+                        }
+                        dst[output] = sum
+                    }
                 }
-                smoothed[output] = sum
             }
         }
         var live = false
@@ -243,16 +359,16 @@ public struct ModelRunner: Sendable {
     }
 
     private func decodeServes(_ times: [Double], _ probabilities: [Float], _ duration: Double) -> [Serve] {
-        let config = bundle.serve.decoder
-        let mask = probabilities.map { Double($0) >= config.threshold }
+        let serveConfig = config.serveDecoder
+        let mask = probabilities.map { Double($0) >= serveConfig.threshold }
         var candidates = runs(mask, true).map { run in
             var peak = run.lowerBound
             for i in run where probabilities[i] > probabilities[peak] { peak = i }
-            return Serve(time: min(duration, max(0, times[peak] + (config.timeOffsetSeconds ?? 0))), confidence: probabilities[peak])
+            return Serve(time: min(duration, max(0, times[peak] + (serveConfig.timeOffsetSeconds ?? 0))), confidence: probabilities[peak])
         }
         candidates.sort { $0.confidence == $1.confidence ? $0.time < $1.time : $0.confidence > $1.confidence }
         var retained: [Serve] = []
-        for candidate in candidates where retained.allSatisfy({ abs(candidate.time - $0.time) >= config.minSeparationSeconds }) {
+        for candidate in candidates where retained.allSatisfy({ abs(candidate.time - $0.time) >= serveConfig.minSeparationSeconds }) {
             retained.append(candidate)
         }
         return retained.sorted { $0.time < $1.time }
@@ -260,10 +376,10 @@ public struct ModelRunner: Sendable {
 
     private func compose(_ primary: [Interval], _ permissive: [Interval], _ serves: [Serve],
                          _ duration: Double, _ sampleSeconds: Double) -> [Interval] {
-        let config = bundle.serve.composition
+        let comp = config.composition
         var rows = primary, unused: [Serve] = []
         for serve in serves {
-            let associated = rows.indices.filter { rows[$0].start - config.associationSeconds <= serve.time && serve.time < rows[$0].end }
+            let associated = rows.indices.filter { rows[$0].start - comp.associationSeconds <= serve.time && serve.time < rows[$0].end }
             guard var selected = associated.first else { unused.append(serve); continue }
             for candidate in associated where abs(rows[candidate].start - serve.time) < abs(rows[selected].start - serve.time) { selected = candidate }
             if serve.time < rows[selected].start {
@@ -273,15 +389,15 @@ public struct ModelRunner: Sendable {
         }
         for serve in unused {
             var selected: Interval?, distance = Double.infinity
-            for interval in permissive where interval.end >= serve.time - config.associationSeconds
-                && interval.start <= serve.time + config.associationSeconds && interval.end - interval.start <= config.maxRescueSeconds {
+            for interval in permissive where interval.end >= serve.time - comp.associationSeconds
+                && interval.start <= serve.time + comp.associationSeconds && interval.end - interval.start <= comp.maxRescueSeconds {
                 let candidateDistance = min(abs(interval.start - serve.time), abs(interval.end - serve.time))
                 if candidateDistance < distance { selected = interval; distance = candidateDistance }
             }
             if let selected {
                 rows.append(Interval(start: serve.time, end: max(serve.time + sampleSeconds, selected.end), confidence: max(serve.confidence, selected.confidence)))
-            } else if config.fallbackSeconds > 0 {
-                rows.append(Interval(start: serve.time, end: serve.time + config.fallbackSeconds, confidence: serve.confidence))
+            } else if comp.fallbackSeconds > 0 {
+                rows.append(Interval(start: serve.time, end: serve.time + comp.fallbackSeconds, confidence: serve.confidence))
             }
         }
         rows = rows.filter { $0.end > $0.start && $0.start < duration && $0.end > 0 }.map {
@@ -304,7 +420,7 @@ public struct ModelRunner: Sendable {
 
     private func refineEnds(_ times: [Double], _ probabilities: [Float], _ intervals: [Interval],
                             _ duration: Double, _ sampleSeconds: Double) -> [Interval] {
-        let window = bundle.deadState.refinement.endWindowSeconds ?? 1
+        let window = config.refinement.endWindowSeconds ?? 1
         return intervals.indices.map { i in
             let interval = intervals[i], nextStart: Double? = i + 1 < intervals.count ? intervals[i + 1].start : nil
             let anchor = max(0, interval.end - window)
@@ -320,26 +436,30 @@ public struct ModelRunner: Sendable {
 
     private func deadTransition(_ times: [Double], _ probabilities: [Float], anchor: Double,
                                 upper: Double, next: Double?, duration: Double) -> Serve? {
-        let config = bundle.deadState.decoder
+        let deadConfig = config.deadDecoder
+        var low = 0, high = times.count
+        while low < high {
+            let mid = (low + high) &>> 1
+            if times[mid] < anchor { low = mid + 1 } else { high = mid }
+        }
         var liveRun = 0, armed = false, deadStart: Int?, deadLength = 0
-        for i in times.indices {
+        for i in low..<times.count {
             let time = times[i], probability = probabilities[i]
-            if time < anchor { continue }
             if time > upper || (next != nil && time >= next!) { break }
             if !armed {
-                if Double(probability) <= config.liveResetThreshold {
+                if Double(probability) <= deadConfig.liveResetThreshold {
                     liveRun += 1
-                    if liveRun >= (config.minimumLiveSamples ?? 1) { armed = true }
+                    if liveRun >= (deadConfig.minimumLiveSamples ?? 1) { armed = true }
                 } else { liveRun = 0 }
             }
             if !armed { deadStart = nil; deadLength = 0; continue }
-            if Double(probability) >= config.deadThreshold {
+            if Double(probability) >= deadConfig.deadThreshold {
                 if deadStart == nil { deadStart = i }
                 deadLength += 1
             } else { deadStart = nil; deadLength = 0 }
-            if let deadStart, deadLength >= (config.minimumDeadSamples ?? 2) {
+            if let deadStart, deadLength >= (deadConfig.minimumDeadSamples ?? 2) {
                 let confidence = probabilities[deadStart...i].min()!
-                return Serve(time: min(duration, max(0, times[deadStart] + (config.timeOffsetSeconds ?? 0))), confidence: confidence)
+                return Serve(time: min(duration, max(0, times[deadStart] + (deadConfig.timeOffsetSeconds ?? 0))), confidence: confidence)
             }
         }
         return nil
