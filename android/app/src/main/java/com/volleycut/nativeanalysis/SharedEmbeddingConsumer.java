@@ -26,7 +26,7 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
     private final double startSeconds;
     private final int rotation;
     private final boolean dynamicPoolWeights;
-    private final String prefix, id;
+    private final String id;
     private final double seconds;
     private final double[] roi;
     private final boolean captureHashes;
@@ -40,22 +40,16 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
     private long prepareNs, inferenceNs, loadNs, waitNs, hashNs;
     private int submitted, sampled, uniqueImages;
     private EmbeddingFrameRequests.Plan sampling;
-    private Set<Long> wanted = Set.of();
     private Thread worker;
     private volatile boolean closing;
     private boolean finished;
     private YuvColorConversion.Profile previousColor;
     private final JSONObject report = new JSONObject();
 
-    SharedEmbeddingConsumer(File root, String prefix, String id, double seconds,
-            double[] roi, boolean captureHashes, BooleanSupplier cancelled) {
-        this(root, prefix, id, 0, seconds, roi, 0, captureHashes, cancelled,
-                new File(root,prefix+"-encoder-fp32.onnx"),new File(root,prefix+"-encoder-pool_weights.f32"),false);
-    }
-    SharedEmbeddingConsumer(File root, String prefix, String id, double startSeconds, double seconds,
+    SharedEmbeddingConsumer(File root, String id, double startSeconds, double seconds,
             double[] roi, int rotation, boolean captureHashes, BooleanSupplier cancelled,
             File encoderFile, File poolFile, boolean dynamicPoolWeights) {
-        this.root=root; this.prefix=prefix; this.id=id; this.seconds=seconds;
+        this.root=root; this.id=id; this.seconds=seconds;
         this.startSeconds=startSeconds; this.rotation=rotation;
         this.encoderFile=encoderFile; this.poolFile=poolFile; this.dynamicPoolWeights=dynamicPoolWeights;
         this.roi=roi.clone(); this.captureHashes=captureHashes; this.cancelled=cancelled;
@@ -67,7 +61,7 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
         if(sampling.selectedPresentationUs().length==0) throw new IOException("No shared encoder frames");
         Set<Long> selected=new HashSet<>();
         for(long pts:sampling.selectedPresentationUs()) selected.add(pts);
-        wanted=Set.copyOf(selected);
+        Set<Long> wanted=Set.copyOf(selected);
         try { report.put("decoder",decoderName).put("hardwareDecoder",hardware); }
         catch(JSONException error) { throw new IOException(error); }
         worker=new Thread(this::encode,"Shared-MobileNet-Encoder"); worker.start();

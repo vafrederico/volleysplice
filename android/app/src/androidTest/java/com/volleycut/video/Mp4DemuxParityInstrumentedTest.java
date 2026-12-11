@@ -86,12 +86,14 @@ public final class Mp4DemuxParityInstrumentedTest {
             String mime = format.getString(MediaFormat.KEY_MIME);
             assertNotNull(mime);
 
-            AssetFileDescriptor afd = targetContext.getContentResolver()
-                    .openAssetFileDescriptor(uri, "r");
-            assertNotNull(afd);
-            try (Mp4SampleReader reader = new Mp4SampleReader(afd, container.videoTrack())) {
-                compareTrackPacketByPacket("parityVideoUri:video", videoExtractor, reader, mime);
-                verifySyncSeekParity("parityVideoUri:video", videoExtractor, reader);
+            try (AssetFileDescriptor afd = targetContext.getContentResolver()
+                    .openAssetFileDescriptor(uri, "r")) {
+                assertNotNull(afd);
+                try (FileInputStream fis = new FileInputStream(afd.getFileDescriptor());
+                        Mp4SampleReader reader = new Mp4SampleReader(fis.getChannel(), container.videoTrack())) {
+                    compareTrackPacketByPacket("parityVideoUri:video", videoExtractor, reader, container.videoTrack(), mime);
+                    verifySyncSeekParity("parityVideoUri:video", videoExtractor, reader, container.videoTrack());
+                }
             }
         } finally {
             videoExtractor.release();
@@ -108,12 +110,14 @@ public final class Mp4DemuxParityInstrumentedTest {
                 String mime = audioExtractor.getTrackFormat(audioTrackIdx)
                         .getString(MediaFormat.KEY_MIME);
 
-                AssetFileDescriptor afd = targetContext.getContentResolver()
-                        .openAssetFileDescriptor(uri, "r");
-                assertNotNull(afd);
-                try (Mp4SampleReader reader = new Mp4SampleReader(afd, container.audioTrack())) {
-                    compareTrackPacketByPacket(
-                            "parityVideoUri:audio", audioExtractor, reader, mime);
+                try (AssetFileDescriptor afd = targetContext.getContentResolver()
+                        .openAssetFileDescriptor(uri, "r")) {
+                    assertNotNull(afd);
+                    try (FileInputStream fis = new FileInputStream(afd.getFileDescriptor());
+                            Mp4SampleReader reader = new Mp4SampleReader(fis.getChannel(), container.audioTrack())) {
+                        compareTrackPacketByPacket(
+                                "parityVideoUri:audio", audioExtractor, reader, container.audioTrack(), mime);
+                    }
                 }
             } finally {
                 audioExtractor.release();
@@ -167,37 +171,45 @@ public final class Mp4DemuxParityInstrumentedTest {
             extractor.selectTrack(trackIdx);
             String mime = extractor.getTrackFormat(trackIdx).getString(MediaFormat.KEY_MIME);
 
-            compareTrackPacketByPacket(label + ":channel", extractor, reader, mime);
+            compareTrackPacketByPacket(label + ":channel", extractor, reader, track, mime);
             if ("video/".equals(mimePrefix)) {
-                verifySyncSeekParity(label, extractor, reader);
+                verifySyncSeekParity(label, extractor, reader, track);
             }
         } finally {
             extractor.release();
         }
 
-        // Pass 2: AssetFileDescriptor-backed Mp4SampleReader
+        // Pass 2: AssetFileDescriptor-backed FileChannel + Mp4SampleReader
         MediaExtractor afdExtractor = new MediaExtractor();
-        ParcelFileDescriptor pfd = ParcelFileDescriptor.open(mp4, ParcelFileDescriptor.MODE_READ_ONLY);
-        AssetFileDescriptor afd = new AssetFileDescriptor(pfd, 0L, mp4.length());
-        try (Mp4SampleReader reader = new Mp4SampleReader(afd, track)) {
+        try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(mp4, ParcelFileDescriptor.MODE_READ_ONLY);
+                AssetFileDescriptor afd = new AssetFileDescriptor(pfd, 0L, mp4.length());
+                FileInputStream fis = new FileInputStream(afd.getFileDescriptor());
+                Mp4SampleReader reader = new Mp4SampleReader(fis.getChannel(), track)) {
             afdExtractor.setDataSource(mp4.getAbsolutePath());
             int trackIdx = findTrack(afdExtractor, mimePrefix);
             assertTrue(label + ": MediaExtractor track missing (AFD)", trackIdx >= 0);
             afdExtractor.selectTrack(trackIdx);
             String mime = afdExtractor.getTrackFormat(trackIdx).getString(MediaFormat.KEY_MIME);
 
-            compareTrackPacketByPacket(label + ":afd", afdExtractor, reader, mime);
+            compareTrackPacketByPacket(label + ":afd", afdExtractor, reader, track, mime);
         } finally {
             afdExtractor.release();
         }
     }
 
     private static void compareTrackPacketByPacket(
-            String label, MediaExtractor extractor, Mp4SampleReader reader, String mime)
+            String label,
+            MediaExtractor extractor,
+            Mp4SampleReader reader,
+            Mp4TrackIndex.TrackIndex track,
+            String mime)
             throws IOException {
-        Mp4TrackIndex.TrackIndex track = reader.trackIndex();
+        int maxSampleSize = 0;
+        for (int sz : track.sizes) {
+            if (sz > maxSampleSize) maxSampleSize = sz;
+        }
         int cap = Math.max(2 * 1024 * 1024,
-                track.maxSampleSize() + Math.min(track.maxSampleSize(), 2 * 1024 * 1024) + 65_536);
+                maxSampleSize + Math.min(maxSampleSize, 2 * 1024 * 1024) + 65_536);
         ByteBuffer extractorBuf = ByteBuffer.allocateDirect(cap);
         ByteBuffer readerDirectBuf = ByteBuffer.allocateDirect(cap);
         ByteBuffer readerHeapBuf = ByteBuffer.allocate(cap);
@@ -283,8 +295,10 @@ public final class Mp4DemuxParityInstrumentedTest {
     }
 
     private static void verifySyncSeekParity(
-            String label, MediaExtractor extractor, Mp4SampleReader reader) {
-        Mp4TrackIndex.TrackIndex track = reader.trackIndex();
+            String label,
+            MediaExtractor extractor,
+            Mp4SampleReader reader,
+            Mp4TrackIndex.TrackIndex track) {
         long[] sorted = track.sortedPresentationUs();
         if (sorted.length == 0) return;
 

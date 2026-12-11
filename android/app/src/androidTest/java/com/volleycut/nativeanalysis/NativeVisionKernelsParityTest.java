@@ -19,9 +19,13 @@ import org.junit.runner.RunWith;
 import org.opencv.android.OpenCVLoader;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
+import org.opencv.core.Point;
 import org.opencv.imgproc.Imgproc;
+import org.opencv.video.Video;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -264,10 +268,10 @@ public final class NativeVisionKernelsParityTest {
         }
         Mat satMat = new Mat(satH, satW, CvType.CV_8UC4);
         try (VisualFeatureExtractor nativeSat = new VisualFeatureExtractor(satW, satH);
-             VisualFeatureExtractor javaSat = new VisualFeatureExtractor(satW, satH)) {
+             ReferenceVisualFeatureExtractor javaSat = new ReferenceVisualFeatureExtractor(satW, satH)) {
             satMat.put(0, 0, satPixels);
             float[] nativeRow = nativeSat.extract(satMat);
-            float[] javaRow = javaSat.extractJava(satMat);
+            float[] javaRow = javaSat.extract(satMat);
             // OpenCV 4.12.0's ARM64 NEON HAL cvtBGRtoHSV differs by +-1/255 on ~0.03% of pixels
             // compared to its scalar sdiv_table implementation; native matches scalar sdiv_table.
             assertEquals("saturation_mean exact parity", javaRow[2], nativeRow[2], 1e-5f);
@@ -286,13 +290,13 @@ public final class NativeVisionKernelsParityTest {
             frames[f] = syntheticAnalysisFrame(w, h, f);
         }
         try (VisualFeatureExtractor nativeExt = new VisualFeatureExtractor(w, h);
-             VisualFeatureExtractor javaExt = new VisualFeatureExtractor(w, h);
+             ReferenceVisualFeatureExtractor javaExt = new ReferenceVisualFeatureExtractor(w, h);
              VisualFeatureExtractor pairExt = new VisualFeatureExtractor(w, h)) {
             Mat prevGray = new Mat();
             try {
                 for (int f = 0; f < frames.length; f++) {
                     float[] nativeRow = nativeExt.extract(frames[f]);
-                    float[] javaRow = javaExt.extractJava(frames[f]);
+                    float[] javaRow = javaExt.extract(frames[f]);
                     assertEquals(FeatureSchema.FRAME.size(), nativeRow.length);
                     assertEquals("frame " + f + " saturation_mean", javaRow[2], nativeRow[2], 1e-5f);
                     assertEquals("frame " + f + " saturation_std", javaRow[3], nativeRow[3], 1e-5f);
@@ -525,6 +529,223 @@ public final class NativeVisionKernelsParityTest {
             storage.position(7);
             storage.limit(7 + size);
             return storage.slice();
+        }
+    }
+
+    /** Java/OpenCV reference implementation kept solely in androidTest for exact JNI parity checks. */
+    private static final class ReferenceVisualFeatureExtractor implements AutoCloseable {
+        private final int width, height;
+        private final double diagonal;
+        private final double[] phaseResponse = new double[1];
+        private final Mat gray = new Mat(), previousGray = new Mat(), rgb = new Mat(), hsv = new Mat();
+        private final Mat edges = new Mat(), laplacian = new Mat(), gradientX = new Mat(), gradientY = new Mat();
+        private final Mat flow = new Mat(), phaseFirst = new Mat(), phaseSecond = new Mat(), phaseWindow = new Mat();
+        private boolean hasPrevious;
+
+        ReferenceVisualFeatureExtractor(int width, int height) {
+            this.width = width;
+            this.height = height;
+            this.diagonal = Math.hypot(width, height);
+        }
+
+        float[] extract(Mat rgba) {
+            Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY);
+            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB);
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV);
+            Imgproc.Canny(gray, edges, 60, 140);
+            Imgproc.Laplacian(gray, laplacian, CvType.CV_32F);
+            Imgproc.Sobel(gray, gradientX, CvType.CV_32F, 1, 0, 3);
+            Imgproc.Sobel(gray, gradientY, CvType.CV_32F, 0, 1, 3);
+
+            double shiftX = 0, shiftY = 0, shiftResp = 0;
+            Mat prevGray = hasPrevious ? previousGray : null;
+            if (prevGray != null) {
+                try {
+                    prevGray.convertTo(phaseFirst, CvType.CV_32F);
+                    gray.convertTo(phaseSecond, CvType.CV_32F);
+                    phaseResponse[0] = 0;
+                    Point shift = Imgproc.phaseCorrelate(phaseFirst, phaseSecond, phaseWindow, phaseResponse);
+                    shiftX = shift.x;
+                    shiftY = shift.y;
+                    shiftResp = Math.max(0, Math.min(1, phaseResponse[0]));
+                } catch (RuntimeException ignored) {}
+                Video.calcOpticalFlowFarneback(prevGray, gray, flow, 0.5, 2, 13, 2, 5, 1.1, 0);
+            }
+
+            int n = width * height;
+            byte[] grayBytes = new byte[n], hsvBytes = new byte[n * 3], edgeBytes = new byte[n];
+            float[] lapVals = new float[n], gxVals = new float[n], gyVals = new float[n];
+            gray.get(0, 0, grayBytes); hsv.get(0, 0, hsvBytes); edges.get(0, 0, edgeBytes);
+            laplacian.get(0, 0, lapVals); gradientX.get(0, 0, gxVals); gradientY.get(0, 0, gyVals);
+
+            float[] pixels = new float[n], saturation = new float[n];
+            for (int i = 0; i < n; i++) {
+                pixels[i] = grayBytes[i] & 0xff;
+                saturation[i] = hsvBytes[i * 3 + 1] & 0xff;
+            }
+            double lumaMean = FeatureMath.mean(pixels);
+            double lumaStd = stdDev(pixels, lumaMean);
+            double lapVar = Math.pow(stdDev(lapVals, FeatureMath.mean(lapVals)), 2);
+            int edgeCount = 0;
+            for (byte v : edgeBytes) if ((v & 0xff) > 0) edgeCount++;
+
+            List<Float> values = new ArrayList<>(FeatureSchema.FRAME.size());
+            add(values, lumaMean / 255, lumaStd / 255, FeatureMath.mean(saturation) / 255,
+                    stdDev(saturation, FeatureMath.mean(saturation)) / 255,
+                    (double) edgeCount / n, Math.min(lapVar / 2000, 5));
+            addScaled(values, gridMeans(pixels), 1 / 255.0);
+
+            float[] difference = new float[n];
+            if (prevGray != null) {
+                byte[] prevBytes = new byte[n];
+                prevGray.get(0, 0, prevBytes);
+                for (int i = 0; i < n; i++) difference[i] = Math.abs((grayBytes[i] & 0xff) - (prevBytes[i] & 0xff));
+            }
+            int activeDiff = 0;
+            for (float v : difference) if (v >= 18) activeDiff++;
+            double diffMean = FeatureMath.mean(difference);
+            add(values, diffMean / 255, stdDev(difference, diffMean) / 255,
+                    FeatureMath.quantile(difference, 0.9) / 255, (double) activeDiff / n);
+            addScaled(values, gridMeans(difference), 1 / 255.0);
+
+            double focusQuality = lapVar / (lapVar + 100);
+            int dark = 0, bright = 0, lowTex = 0;
+            for (int i = 0; i < n; i++) {
+                if (pixels[i] <= 12) dark++;
+                if (pixels[i] >= 243) bright++;
+                if (Math.hypot(gxVals[i], gyVals[i]) < 8) lowTex++;
+            }
+            double darkFrac = (double) dark / n, brightFrac = (double) bright / n;
+            int occluded = 0;
+            for (int row = 0; row < 3; row++) {
+                int top = Math.round(row * height / 3f), bottom = Math.round((row + 1) * height / 3f);
+                for (int col = 0; col < 3; col++) {
+                    int left = Math.round(col * width / 3f), right = Math.round((col + 1) * width / 3f);
+                    float[] cell = new float[Math.max(0, right - left) * Math.max(0, bottom - top)];
+                    int k = 0;
+                    for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) cell[k++] = pixels[y * width + x];
+                    double cellMean = FeatureMath.mean(cell);
+                    if ((cellMean <= 16 || cellMean >= 239) && stdDev(cell, cellMean) <= 8) occluded++;
+                }
+            }
+            double occlusionFrac = occluded / 9.0;
+            double exposureQuality = Math.max(0, 1 - Math.min(1, darkFrac + brightFrac));
+            double contrastQuality = Math.min(1, lumaStd / 255 / 0.12);
+            double visibilityQuality = Math.sqrt(Math.max(0, focusQuality * exposureQuality * contrastQuality))
+                    * (1 - occlusionFrac);
+            double camShiftMag = Math.hypot(shiftX, shiftY) / diagonal;
+            add(values, focusQuality, 1 - focusQuality, darkFrac, brightFrac,
+                    (double) lowTex / n, occlusionFrac, visibilityQuality,
+                    shiftX / width, shiftY / height, camShiftMag, shiftResp);
+
+            float[] flowVals = new float[n * 2];
+            if (prevGray != null) flow.get(0, 0, flowVals);
+            float[] mag = new float[n], fx = new float[n], fy = new float[n];
+            int activeFlow = 0;
+            for (int i = 0; i < n; i++) {
+                fx[i] = flowVals[i * 2]; fy[i] = flowVals[i * 2 + 1];
+                mag[i] = (float) Math.hypot(fx[i], fy[i]);
+                if (mag[i] >= 1) activeFlow++;
+            }
+            float medX = FeatureMath.quantile(fx, 0.5), medY = FeatureMath.quantile(fy, 0.5);
+            add(values, FeatureMath.mean(mag) / diagonal, FeatureMath.quantile(mag, 0.9) / diagonal,
+                    (double) activeFlow / n, medX / width, medY / height);
+            addScaled(values, gridMeans(mag), 1 / diagonal);
+
+            float[] res = new float[n];
+            int activeRes = 0;
+            double actVx = 0, actVy = 0, actMag = 0;
+            for (int i = 0; i < n; i++) {
+                double dx = fx[i] - medX, dy = fy[i] - medY;
+                res[i] = (float) Math.hypot(dx, dy);
+                if (res[i] >= 1) { activeRes++; actVx += dx; actVy += dy; actMag += res[i]; }
+            }
+            float[] resGrid = gridMeans(res);
+            double gridTotal = 0;
+            for (float v : resGrid) gridTotal += v;
+            double entropy = 0;
+            if (gridTotal > 1e-9) {
+                for (float v : resGrid) {
+                    double p = v / gridTotal;
+                    if (p > 0) entropy -= p * Math.log(p);
+                }
+                entropy /= Math.log(resGrid.length);
+            }
+            double[] geo = weightedMotionGeometry(res);
+            double coherence = activeRes > 0
+                    ? Math.hypot(actVx / activeRes, actVy / activeRes) / Math.max(actMag / activeRes, 1e-6) : 0;
+            double camGate = Math.max(0, 1 - Math.min(1, camShiftMag / 0.03));
+            double resMean = FeatureMath.mean(res) / diagonal;
+            int activeZones = 0;
+            for (float v : resGrid) if (v >= 0.75) activeZones++;
+            add(values, resMean, FeatureMath.quantile(res, 0.9) / diagonal,
+                    (double) activeRes / n, activeZones / 9.0, entropy,
+                    geo[0], geo[1], geo[2], geo[3], coherence, resMean * visibilityQuality * camGate);
+            addScaled(values, resGrid, 1 / diagonal);
+
+            gray.copyTo(previousGray);
+            hasPrevious = true;
+            float[] out = new float[values.size()];
+            for (int i = 0; i < out.length; i++) out[i] = values.get(i);
+            return out;
+        }
+
+        private static double stdDev(float[] values, double mean) {
+            if (values.length == 0) return 0;
+            double sum = 0;
+            for (float v : values) { double d = v - mean; sum += d * d; }
+            return Math.sqrt(sum / values.length);
+        }
+
+        private float[] gridMeans(float[] source) {
+            float[] out = new float[9];
+            int idx = 0;
+            for (int r = 0; r < 3; r++) {
+                int top = Math.round(r * height / 3f), bottom = Math.round((r + 1) * height / 3f);
+                for (int c = 0; c < 3; c++) {
+                    int left = Math.round(c * width / 3f), right = Math.round((c + 1) * width / 3f);
+                    double total = 0; int count = 0;
+                    for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+                        total += source[y * width + x]; count++;
+                    }
+                    out[idx++] = count == 0 ? 0 : (float) (total / count);
+                }
+            }
+            return out;
+        }
+
+        private double[] weightedMotionGeometry(float[] magnitude) {
+            double[] xw = new double[width], yw = new double[height];
+            double total = 0;
+            for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+                float v = magnitude[y * width + x];
+                if (v < 0.5) continue;
+                xw[x] += v; yw[y] += v; total += v;
+            }
+            if (total <= 1e-9) return new double[]{0.5, 0.5, 0, 0};
+            double cx = 0, cy = 0;
+            for (int x = 0; x < width; x++) cx += xw[x] * ((x + 0.5) / width);
+            for (int y = 0; y < height; y++) cy += yw[y] * ((y + 0.5) / height);
+            cx /= total; cy /= total;
+            double vx = 0, vy = 0;
+            for (int x = 0; x < width; x++) vx += xw[x] * Math.pow((x + 0.5) / width - cx, 2);
+            for (int y = 0; y < height; y++) vy += yw[y] * Math.pow((y + 0.5) / height - cy, 2);
+            return new double[]{cx, cy, Math.sqrt(vx / total), Math.sqrt(vy / total)};
+        }
+
+        private static void add(List<Float> target, double... values) {
+            for (double v : values) target.add((float) v);
+        }
+
+        private static void addScaled(List<Float> target, float[] values, double scale) {
+            for (float v : values) target.add((float) (v * scale));
+        }
+
+        @Override
+        public void close() {
+            gray.release(); previousGray.release(); rgb.release(); hsv.release();
+            edges.release(); laplacian.release(); gradientX.release(); gradientY.release();
+            flow.release(); phaseFirst.release(); phaseSecond.release(); phaseWindow.release();
         }
     }
 }

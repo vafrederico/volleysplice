@@ -1,12 +1,6 @@
 package com.volleycut.nativeanalysis
 
 import android.content.Context
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 internal object ServingSideInference {
     internal data class FramePlan(
@@ -94,79 +88,29 @@ internal object ServingSideInference {
         if (cancelled()) error("Analysis cancelled")
         val raw = DoubleArray(candidates.size * SERVING_SIDE_FEATURE_COLUMNS)
         val workerCount = minOf(candidates.size, maxOf(1, maxWorkers))
-        if (workerCount <= 1) {
-            sessionFactory().use { session ->
-                candidates.forEachIndexed { row, candidate ->
-                    if (cancelled()) error("Analysis cancelled")
-                    val values = extractCandidate(session, candidate, duration, sampled)
-                    values.copyInto(raw, row * SERVING_SIDE_FEATURE_COLUMNS)
+        val executor = if (workerCount >= 2) {
+            SpecialistParallel.newFixedPool(workerCount, "VolleySplice-ServingSide")
+        } else null
+        try {
+            SpecialistParallel.forEachIndexed(
+                count = candidates.size,
+                workerCount = workerCount,
+                executor = executor,
+                cancelled = cancelled,
+                sessionFactory = sessionFactory,
+                onItemComplete = { done ->
                     progress.onProgress(
                         "serving-side-features",
-                        (row + 1).toDouble() / candidates.size,
-                        "Measuring serving side · ${row + 1}/${candidates.size} rallies",
+                        done.toDouble() / candidates.size,
+                        "Measuring serving side · $done/${candidates.size} rallies",
                     )
-                }
+                },
+            ) { session, row ->
+                val values = extractCandidate(session, candidates[row], duration, sampled)
+                values.copyInto(raw, row * SERVING_SIDE_FEATURE_COLUMNS)
             }
-        } else {
-            val nextRow = AtomicInteger(0)
-            val completed = AtomicInteger(0)
-            val progressLock = Any()
-            val failure = AtomicReference<Throwable?>(null)
-            val executor = Executors.newFixedThreadPool(
-                workerCount,
-                namedThreadFactory("VolleySplice-ServingSide"),
-            )
-            val futures = ArrayList<Future<*>>(workerCount)
-            try {
-                repeat(workerCount) {
-                    futures += executor.submit {
-                        try {
-                            sessionFactory().use { session ->
-                                while (failure.get() == null) {
-                                    val row = nextRow.getAndIncrement()
-                                    if (row >= candidates.size) break
-                                    if (cancelled()) {
-                                        failure.compareAndSet(
-                                            null,
-                                            IllegalStateException("Analysis cancelled"),
-                                        )
-                                        break
-                                    }
-                                    val values = extractCandidate(
-                                        session, candidates[row], duration, sampled,
-                                    )
-                                    values.copyInto(raw, row * SERVING_SIDE_FEATURE_COLUMNS)
-                                    synchronized(progressLock) {
-                                        if (failure.get() == null) {
-                                            val done = completed.incrementAndGet()
-                                            progress.onProgress(
-                                                "serving-side-features",
-                                                done.toDouble() / candidates.size,
-                                                "Measuring serving side · $done/${candidates.size} rallies",
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (t: Throwable) {
-                            failure.compareAndSet(null, t)
-                        }
-                    }
-                }
-                for (future in futures) {
-                    try {
-                        future.get()
-                    } catch (e: ExecutionException) {
-                        failure.compareAndSet(null, e.cause ?: e)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        failure.compareAndSet(null, e)
-                    }
-                }
-            } finally {
-                executor.shutdownNow()
-            }
-            failure.get()?.let { throw it }
+        } finally {
+            executor?.shutdownNow()
         }
         val ranked = ServingSideModelRunner.tiedPercentileRanks(
             raw, candidates.size, SERVING_SIDE_FEATURE_COLUMNS,
@@ -206,13 +150,6 @@ internal object ServingSideInference {
             sampled[time] ?: error("Missing serving-side frame at $time seconds")
         }
         return session.extract(courtFrames, flightFrames)
-    }
-
-    private fun namedThreadFactory(prefix: String): ThreadFactory {
-        val counter = AtomicInteger(1)
-        return ThreadFactory { runnable ->
-            Thread(runnable, "$prefix-${counter.getAndIncrement()}").apply { isDaemon = true }
-        }
     }
 
     private fun emptyOutput() = ServingSideOutput(
