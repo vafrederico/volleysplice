@@ -41,7 +41,7 @@ class VisualTimelineInstrumentedTest {
             val decoder = NativeVideoDecoder(context)
             val progress = AnalysisTypes.ProgressListener { _, _, _ -> }
             val cancelled = BooleanSupplier { false }
-            val sync = decoder.decodeSynchronous(uri, media, roi, times, Int.MAX_VALUE,
+            val sync = VideoDecoderTestSupport.decodeSynchronous(context, uri, media, roi, times, Int.MAX_VALUE,
                 options, progress, cancelled)
             val async = decoder.decode(uri, media, roi, times, Int.MAX_VALUE, options,
                 NativeFeatureCache.LoadedVisual.empty(),

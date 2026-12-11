@@ -105,7 +105,7 @@ class RuntimeHdrDeviceInstrumentedTest {
         assertEquals(times.size, specialist.servingGray().size)
         assertEquals(times.size, specialist.sideSwitchBgr().size)
         // The synchronous control must select the same source frames as the production path.
-        val control = NativeVideoDecoder(context).decodeSynchronous(uri, media,
+        val control = VideoDecoderTestSupport.decodeSynchronous(context, uri, media,
             AnalysisTypes.Roi(0.0, 0.0, 1.0, 1.0, "Full frame"),
             doubleArrayOf(0.0, 0.25, 0.5, 0.75), frameRate + 1,
             AnalysisTypes.VideoDecoderOptions.defaults(), progress, BooleanSupplier { false })

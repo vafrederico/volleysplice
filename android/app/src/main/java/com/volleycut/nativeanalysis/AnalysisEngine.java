@@ -421,7 +421,9 @@ final class AnalysisEngine {
                             productionStateOutputs, productionComponents, progress, cancelled::get,
                             includeSideSwitch,
                             rallyOverride instanceof NeuralRallyPipeline neural ? neural.modelId() : FeatureSchema.MODEL_ID,
-                            rallyOverride instanceof NeuralRallyPipeline neural ? neural : null
+                            rallyOverride instanceof NeuralRallyPipeline neural ? neural : null,
+                            null,
+                            video.sortedPresentationUs()
                     );
                     servingSide = scoreSpecialists.getServingSide();
                     sideSwitch = scoreSpecialists.getSideSwitch();

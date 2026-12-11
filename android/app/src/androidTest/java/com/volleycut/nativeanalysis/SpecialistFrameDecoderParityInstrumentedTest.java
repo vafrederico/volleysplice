@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -213,6 +214,45 @@ public final class SpecialistFrameDecoderParityInstrumentedTest {
         return Arrays.stream(times).distinct().sorted().toArray();
     }
 
+    private static Mat pointSampleRgba(
+            Image image, AnalysisTypes.Roi roi, int rotation,
+            int outWidth, int outHeight, YuvColorConversion color) {
+        Image.Plane[] planes = image.getPlanes();
+        Rect crop = image.getCropRect();
+        ByteBuffer yBuf = planes[0].getBuffer(), uBuf = planes[1].getBuffer(), vBuf = planes[2].getBuffer();
+        int yRow = planes[0].getRowStride(), yPix = planes[0].getPixelStride();
+        int uRow = planes[1].getRowStride(), uPix = planes[1].getPixelStride();
+        int vRow = planes[2].getRowStride(), vPix = planes[2].getPixelStride();
+        byte[] rgba = new byte[outWidth * outHeight * 4];
+        int out = 0;
+        for (int y = 0; y < outHeight; y++) {
+            double dv = roi.y() + (y + 0.5) / outHeight * roi.height();
+            for (int x = 0; x < outWidth; x++) {
+                double du = roi.x() + (x + 0.5) / outWidth * roi.width();
+                double su, sv;
+                switch (rotation) {
+                    case 90 -> { su = dv; sv = 1 - du; }
+                    case 180 -> { su = 1 - du; sv = 1 - dv; }
+                    case 270 -> { su = 1 - dv; sv = du; }
+                    default -> { su = du; sv = dv; }
+                }
+                int sx = Math.max(crop.left, Math.min(crop.right - 1, crop.left + (int) Math.floor(su * crop.width())));
+                int sy = Math.max(crop.top, Math.min(crop.bottom - 1, crop.top + (int) Math.floor(sv * crop.height())));
+                int rgb = color.rgb(
+                        yBuf.get(sy * yRow + sx * yPix) & 255,
+                        uBuf.get((sy / 2) * uRow + (sx / 2) * uPix) & 255,
+                        vBuf.get((sy / 2) * vRow + (sx / 2) * vPix) & 255);
+                rgba[out++] = (byte) (rgb >> 16);
+                rgba[out++] = (byte) (rgb >> 8);
+                rgba[out++] = (byte) rgb;
+                rgba[out++] = (byte) 255;
+            }
+        }
+        Mat mat = new Mat(outHeight, outWidth, CvType.CV_8UC4);
+        mat.put(0, 0, rgba);
+        return mat;
+    }
+
     private static void assertMonotonicProgress(List<Double> fractions) {
         assertTrue("Expected at least one progress callback", !fractions.isEmpty());
         double prev = -1.0;
@@ -290,8 +330,6 @@ public final class SpecialistFrameDecoderParityInstrumentedTest {
             int target = 0;
             byte[] fallbackGray = null;
             byte[] fallbackBgr = null;
-            NativeVideoDecoder.YuvCropSampler servingSampler = null;
-            NativeVideoDecoder.YuvCropSampler switchSampler = null;
             long durationUs = Math.round(media.durationSeconds() * 1_000_000);
 
             while (!outputEnded && target < requests.size()) {
@@ -347,14 +385,10 @@ public final class SpecialistFrameDecoderParityInstrumentedTest {
                         byte[] bgr = null;
                         try (image) {
                             if (needServing) {
-                                if (servingSampler == null || !servingSampler.matches(image)) {
-                                    servingSampler = new NativeVideoDecoder.YuvCropSampler(
-                                            image, roi, media.rotation(),
-                                            ServingSideModelsKt.SERVING_SIDE_WIDTH,
-                                            ServingSideModelsKt.SERVING_SIDE_HEIGHT
-                                    );
-                                }
-                                Mat rgba = servingSampler.convert(image, color);
+                                Mat rgba = pointSampleRgba(
+                                        image, roi, media.rotation(),
+                                        ServingSideModelsKt.SERVING_SIDE_WIDTH,
+                                        ServingSideModelsKt.SERVING_SIDE_HEIGHT, color);
                                 Mat gMat = new Mat(
                                         ServingSideModelsKt.SERVING_SIDE_HEIGHT,
                                         ServingSideModelsKt.SERVING_SIDE_WIDTH,
@@ -371,14 +405,10 @@ public final class SpecialistFrameDecoderParityInstrumentedTest {
                                 }
                             }
                             if (needSwitch) {
-                                if (switchSampler == null || !switchSampler.matches(image)) {
-                                    switchSampler = new NativeVideoDecoder.YuvCropSampler(
-                                            image, roi, media.rotation(),
-                                            SideSwitchModelsKt.SIDE_SWITCH_WIDTH,
-                                            SideSwitchModelsKt.SIDE_SWITCH_HEIGHT
-                                    );
-                                }
-                                Mat rgba = switchSampler.convert(image, color);
+                                Mat rgba = pointSampleRgba(
+                                        image, roi, media.rotation(),
+                                        SideSwitchModelsKt.SIDE_SWITCH_WIDTH,
+                                        SideSwitchModelsKt.SIDE_SWITCH_HEIGHT, color);
                                 Mat bMat = new Mat(
                                         SideSwitchModelsKt.SIDE_SWITCH_HEIGHT,
                                         SideSwitchModelsKt.SIDE_SWITCH_WIDTH,

@@ -249,8 +249,42 @@ public final class AnalysisTypes {
             double threadCpuMilliseconds,
             double meanSampleTimestampErrorMilliseconds,
             double maxSampleTimestampErrorMilliseconds,
-            Map<String, Double> profileMilliseconds
-    ) {}
+            Map<String, Double> profileMilliseconds,
+            long[] sortedPresentationUs
+    ) {
+        public VideoFeatures(
+                float[] values,
+                double[] analysisTimes,
+                double analyzedDurationSeconds,
+                boolean sourceFrameLimitReached,
+                String decoderName,
+                boolean hardwareDecoder,
+                int decodedSourceFrames,
+                int decodeOnlySourceFrames,
+                int decoderOutputFrames,
+                double threadCpuMilliseconds,
+                double meanSampleTimestampErrorMilliseconds,
+                double maxSampleTimestampErrorMilliseconds,
+                Map<String, Double> profileMilliseconds
+        ) {
+            this(
+                    values,
+                    analysisTimes,
+                    analyzedDurationSeconds,
+                    sourceFrameLimitReached,
+                    decoderName,
+                    hardwareDecoder,
+                    decodedSourceFrames,
+                    decodeOnlySourceFrames,
+                    decoderOutputFrames,
+                    threadCpuMilliseconds,
+                    meanSampleTimestampErrorMilliseconds,
+                    maxSampleTimestampErrorMilliseconds,
+                    profileMilliseconds,
+                    null
+            );
+        }
+    }
 
     public record PerformanceStats(
             int generatedFrames,

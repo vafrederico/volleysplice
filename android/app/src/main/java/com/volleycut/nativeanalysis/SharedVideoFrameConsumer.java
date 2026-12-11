@@ -12,6 +12,15 @@ interface SharedVideoFrameConsumer extends AutoCloseable {
     boolean wants(long presentationUs);
     /** Copy/prepare inputs before returning. Never retain or close the borrowed Image. */
     void accept(Image image, long presentationUs, YuvColorConversion.Profile color) throws IOException;
+    /** Whether this consumer supports out-of-order indexed submission from parallel chunks. */
+    default boolean supportsParallelIndexed() { return false; }
+    /** Planned ascending PTS array corresponding to output sample indices, or null if unsupported. */
+    default long[] plannedPresentationUs() { return null; }
+    /** Thread-safe indexed submission for parallel chunk decoders covering output indices [first, end). */
+    default void acceptIndexed(int first, int end, Image image, long presentationUs,
+            YuvColorConversion.Profile color) throws IOException {
+        throw new UnsupportedOperationException("Parallel indexed submission is not supported");
+    }
     /** Drain pending work and validate complete coverage before inference may proceed. */
     void finish() throws IOException;
     @Override void close() throws IOException;
