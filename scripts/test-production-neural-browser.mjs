@@ -67,7 +67,7 @@ window.runCase = async options => {
       window.progress = { testCase: options.id, stage: value.stage, detail: value.detail,
         completed: value.completed, total: value.total };
       if (progress.at(-1)?.detail !== value.detail) progress.push(window.progress);
-      if (options.cancel && value.stage === 'video' && value.detail?.startsWith('Reading game images') && value.completed > 0) {
+      if (options.cancel && value.stage === 'video' && /^Reading game images - [1-9]/.test(value.detail) && value.completed > 0) {
         cancelRequested = true; abort.abort();
       }
     }, source, { rallyModel: options.selection, analysisWindow, signal: abort.signal,
@@ -106,15 +106,18 @@ window.runCase = async options => {
       specialists = { elapsedMs: performance.now() - scoreStart,
         servingCandidates: output.servingSide.candidates, sideSwitchCandidates: output.sideSwitch.candidates };
     }
+    // Motion updates also carry the last image count. Only count each image report once.
+    const imageUpdates = [...new Set(progress.map(v => v.detail?.split('\\n')[0])
+      .filter(line => /^Reading game images - [1-9]/.test(line)))];
     return { id: options.id, passed: true, modelId: analysis.modelId, analysisWindow,
       featureRows: analysis.times.length, featureColumns: analysis.featureNames.length,
       rallies: analysis.intervals, rallyProbabilities: Array.from(analysis.rallyProbabilities),
       probabilitiesSha256: await digest(analysis.rallyProbabilities),
       timesSha256: await digest(analysis.times), featureValuesSha256: await digest(analysis.featureValues),
       reusedEmbeddings: progress.some(v => v.detail?.includes('Reused image features')),
-      preparedImageRows: progress.filter(v => v.detail?.startsWith('Reading game images')).length,
-      observedProviders: [...new Set(progress.filter(v => v.detail?.startsWith('Reading game images'))
-        .map(v => v.detail.endsWith(' - CPU') ? 'wasm' : v.detail.endsWith(' - GPU') ? 'webgpu' : 'unknown'))],
+      preparedImageRows: imageUpdates.length,
+      observedProviders: [...new Set(imageUpdates.map(line =>
+        line.endsWith(' - CPU') ? 'wasm' : line.endsWith(' - GPU') ? 'webgpu' : 'unknown'))],
       ralliesReadyMs, allReadyMs: performance.now() - began, specialists };
   } catch (error) {
     if (options.cancel && cancelRequested && error?.name === 'AbortError')

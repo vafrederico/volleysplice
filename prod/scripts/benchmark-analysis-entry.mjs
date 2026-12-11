@@ -22,6 +22,7 @@ window.runAnalysis = async ({ model = DEFAULT_RALLY_MODEL, start, end, sideSwitc
     const analysisWindow = { start, end: Math.min(duration, end ?? duration) };
     const source = { name: "local-file", size: file.size, lastModified: file.lastModified };
     const roi = { x: 0, y: 0, width: 1, height: 1 };
+    const { signal } = new AbortController();
     const stages = [];
     let profile, audio, featureCache, provider;
     const started = performance.now();
@@ -37,11 +38,11 @@ window.runAnalysis = async ({ model = DEFAULT_RALLY_MODEL, start, end, sideSwitc
       featureCache = update.featureCache ?? featureCache;
     };
     const analysis = await analyzeOpenedMedia(media, roi, "local-source", undefined, progress, source,
-      { rallyModel: model, analysisWindow, detailedProfiling: true });
+      { rallyModel: model, analysisWindow, detailedProfiling: true, signal });
     const rallyMs = elapsed();
     const request = { analysis, onProgress: progress };
     const scores = await inferScoreSpecialists(media, roi,
-      { servingSide: request, sideSwitch: sideSwitch ? request : undefined });
+      { servingSide: request, sideSwitch: sideSwitch ? request : undefined }, { signal });
     const totalMs = elapsed();
     // Keep hashing and output serialization outside both timed regions.
     const hashes = {};

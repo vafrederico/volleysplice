@@ -54,16 +54,19 @@ test("production inference retains both component serve and rally-state outputs"
     24,
   );
 
-  const analysis = runProductionInferenceWithLoadedModels(
-    sequence,
-    { start: 0, end: 24 },
-    {
-      allLabels,
-      previousProduction,
-      suppression: loadSuppressionModelBundle(
-        await runtimeJson("suppression-39eddf581639.json"),
-      ),
-    },
+  const models = {
+    allLabels,
+    previousProduction,
+    suppression: loadSuppressionModelBundle(
+      await runtimeJson("suppression-39eddf581639.json"),
+    ),
+  };
+  const window = { start: 0, end: 24 };
+  const analysis = runProductionInferenceWithLoadedModels(sequence, window, models);
+  assert.deepEqual(
+    runProductionInferenceWithLoadedModels(sequence, window, models, contextual),
+    analysis,
+    "reusing the neural ranking must preserve every score and interval",
   );
 
   assert.ok(analysis.productionServeOutputs);
