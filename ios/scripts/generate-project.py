@@ -145,7 +145,7 @@ mac_app_files = [
     'AnalysisPipeline', 'AnalysisVideoColor', 'MediaDecoder', 'NeuralRallyRuntime',
     'NeuralServingRuntime', 'ProjectSession', 'ScoreAnalysis', 'ServingSideFeatureExtractor',
     'SideSwitchFeatureExtractor', 'SpecialistFrameDecoder', 'SpecialistFrameReader',
-    'VisualFeatureExtractor',
+    'VideoToolboxDecoder', 'VisualFeatureExtractor',
 ]
 mac_sources = sorted((root / 'Sources/VolleyCore').glob('*.swift'))
 mac_sources += [root / 'App' / (name + '.swift') for name in mac_app_files]
@@ -187,7 +187,7 @@ for config in ['Debug', 'Release']:
 mac_config_list = obj('mac-configs', f'isa = XCConfigurationList; buildConfigurations = ({",".join(mac_configs)}); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;')
 mac_target = obj('mac-target', f'isa = PBXNativeTarget; name = VolleySpliceBenchmark; productName = VolleySpliceBenchmark; productType = "com.apple.product-type.application"; productReference = {mac_product}; buildConfigurationList = {mac_config_list}; buildPhases = ({mac_source_phase},{mac_framework_phase},{mac_resource_phase}); packageProductDependencies = ({mac_ort}); dependencies = (); buildRules = ();')
 mac_test_builds = []
-for name in ['NeuralPipelineIntegrationTests', 'NeuralRuntimeGoldenTests', 'FeatureExtractionIntegrationTests']:
+for name in ['NeuralPipelineIntegrationTests', 'NeuralRuntimeGoldenTests', 'FeatureExtractionIntegrationTests', 'VideoToolboxParityTests']:
     relative = 'Tests/AppIntegrationTests/' + name + '.swift'
     ref = obj('mac-test-ref:' + relative, f'isa = PBXFileReference; path = {quote(relative)}; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;')
     mac_test_builds.append(obj('mac-test-build:' + relative, f'isa = PBXBuildFile; fileRef = {ref};'))

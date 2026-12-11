@@ -21,18 +21,28 @@ public final class AudioFeatureExtractor {
     private static let frameSamples = 800
     private static let frameSeconds = 0.05
     private static let fftSize = 1024
+    private static let spectrumBins = fftSize / 2 + 1
+    private static let sourceCompactThreshold = 4096
     private static let bandBounds = [(80, 250), (250, 500), (500, 1000),
                                      (1000, 2000), (2000, 4000), (4000, 7800)]
-    private static let meanPooled: Set<Int> = [1, 4, 5, 10, 11, 12]
+    private static let isMeanPooled: [Bool] = {
+        var table = [Bool](repeating: false, count: featureNames.count)
+        for index in [1, 4, 5, 10, 11, 12] { table[index] = true }
+        return table
+    }()
     private let fft = Radix2FFT(size: AudioFeatureExtractor.fftSize)
     private let window: [Float]
-    private let bandIndexes: [[Int]]
+    private let bandRanges: [Range<Int>]
     private var rms: [Float] = [], peak: [Float] = [], spectralFlux: [Float] = []
     private var bandPower = [[Float]](repeating: [], count: 6)
-    private var previousSpectrum: [Float]?
+    private var fftInput = [Float](repeating: 0, count: AudioFeatureExtractor.fftSize)
+    private var currentSpectrum = [Float](repeating: 0, count: AudioFeatureExtractor.spectrumBins)
+    private var previousSpectrum = [Float](repeating: 0, count: AudioFeatureExtractor.spectrumBins)
+    private var hasPreviousSpectrum = false
     private var sourceRate = 0
     private var nextSourceFrame: Int64 = 0
     private var sourceBuffer: [Float] = []
+    private var sourceHead = 0
     private var sourcePosition = 0.0
     private var outputFrame = [Float](repeating: 0, count: AudioFeatureExtractor.frameSamples)
     private var outputFrameLength = 0
@@ -45,19 +55,35 @@ public final class AudioFeatureExtractor {
         window = (0..<Self.frameSamples).map {
             Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(Self.frameSamples - 1)))
         }
-        bandIndexes = Self.bandBounds.map { lower, upper in
-            (0...Self.fftSize / 2).filter { bin in
+        bandRanges = Self.bandBounds.map { lower, upper in
+            let bins = (0...Self.fftSize / 2).filter { bin in
                 let frequency = Double(bin * Self.targetSampleRate) / Double(Self.fftSize)
                 return frequency >= Double(lower) && frequency < Double(upper)
             }
+            guard let first = bins.first, let last = bins.last else { return 0..<0 }
+            return first..<(last + 1)
         }
+        sourceBuffer.reserveCapacity(Self.sourceCompactThreshold)
+        rms.reserveCapacity(256)
+        peak.reserveCapacity(256)
+        spectralFlux.reserveCapacity(256)
+        for band in bandPower.indices { bandPower[band].reserveCapacity(256) }
     }
 
     public func push(_ mono: [Float], timestampSeconds: Double, sampleRate: Int) throws {
         guard !finished else { throw AnalysisError.invalid("Cannot push PCM after finishing audio") }
         guard sampleRate > 0, sampleRate <= 768_000, timestampSeconds.isFinite,
-              abs(timestampSeconds) < Double(Int64.max / Int64(sampleRate)) - 1,
-              mono.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else {
+              abs(timestampSeconds) < Double(Int64.max / Int64(sampleRate)) - 1 else {
+            throw AnalysisError.invalid("Expected normalized finite PCM, a valid timestamp and sample rate")
+        }
+        let validSamples = mono.withUnsafeBufferPointer { buffer -> Bool in
+            for i in 0..<buffer.count {
+                let sample = buffer[i]
+                if !(sample.isFinite && abs(sample) <= 1) { return false }
+            }
+            return true
+        }
+        guard validSamples else {
             throw AnalysisError.invalid("Expected normalized finite PCM, a valid timestamp and sample rate")
         }
         guard sourceRate == 0 || sourceRate == sampleRate else {
@@ -76,7 +102,7 @@ public final class AudioFeatureExtractor {
         let overlapFrames = Int(min(Int64(presentedFrames), max(0, nextSourceFrame - presentedStart)))
         let trimFrames = primingFrames + overlapFrames
         if gapFrames > 0 { appendSilence(gapFrames) }
-        if trimFrames < mono.count { appendSource(Array(mono[trimFrames...])) }
+        if trimFrames < mono.count { appendSource(mono[trimFrames...]) }
         nextSourceFrame = max(nextSourceFrame, presentedStart + Int64(presentedFrames))
     }
 
@@ -90,24 +116,28 @@ public final class AudioFeatureExtractor {
         defer { record("finish_and_pool", started) }
         progress(0.82, "Flushing resampler + final FFT frames")
         if !finished {
-            if !sourceBuffer.isEmpty {
-                while sourcePosition < Double(sourceBuffer.count) {
+            let remaining = sourceBuffer.count - sourceHead
+            if remaining > 0 {
+                let step = Double(sourceRate) / Double(Self.targetSampleRate)
+                while sourcePosition < Double(remaining) {
                     // Android flush intentionally uses the final source sample
                     // without the interpolation/quantization of regular output.
-                    pushOutput(sourceBuffer[min(sourceBuffer.count - 1, Int(floor(sourcePosition)))])
-                    sourcePosition += Double(sourceRate) / Double(Self.targetSampleRate)
+                    pushOutput(sourceBuffer[sourceHead + min(remaining - 1, Int(floor(sourcePosition)))])
+                    sourcePosition += step
                 }
             }
             if outputFrameLength > 0 {
                 for i in outputFrameLength..<Self.frameSamples { outputFrame[i] = 0 }
-                processFrame(outputFrame)
+                processFrame()
                 outputFrameLength = 0
             }
             sourceBuffer.removeAll()
+            sourceHead = 0
             finished = true
         }
         let columns = Self.featureNames.count
-        var output = [Float](repeating: 0, count: analysisTimes.count * columns)
+        let rowCount = analysisTimes.count
+        var output = [Float](repeating: 0, count: rowCount * columns)
         if rms.isEmpty {
             progress(0.99, "No decoded audio frames to pool")
             return output
@@ -116,27 +146,86 @@ public final class AudioFeatureExtractor {
         let reductionStarted = Date.timeIntervalSinceReferenceDate
         let sources = try frameFeatureSources()
         record("whole_recording_audio_reductions", reductionStarted)
-        let audioTimes = rms.indices.map { (Double($0) + 0.5) * Self.frameSeconds }
+        let audioCount = rms.count
+        let audioTimes = (0..<audioCount).map { (Double($0) + 0.5) * Self.frameSeconds }
         progress(0.95, "Pooling audio features to 4 Hz video timestamps")
         let poolingStarted = Date.timeIntervalSinceReferenceDate
-        for row in analysisTimes.indices {
-            output[row * columns] = 1
-            var left = Self.bound(audioTimes, analysisTimes[row] - 0.125, upper: false)
-            var right = Self.bound(audioTimes, analysisTimes[row] + 0.125, upper: true)
-            if right <= left {
-                let position = floor((analysisTimes[row] / Self.frameSeconds - 0.5) + 0.5)
-                left = Int(min(Double(audioTimes.count - 1), max(0, position)))
-                right = left + 1
+        var leftBounds = [Int](repeating: 0, count: rowCount)
+        var rightBounds = [Int](repeating: 0, count: rowCount)
+        var monotonic = true
+        if rowCount > 1 {
+            for row in 1..<rowCount where analysisTimes[row] < analysisTimes[row - 1] {
+                monotonic = false
+                break
             }
-            for column in 1..<columns {
-                if Self.meanPooled.contains(column) {
-                    var sum = 0.0
-                    for i in left..<right { sum += Double(sources[column][i]) }
-                    output[row * columns + column] = Float(sum / Double(right - left))
-                } else {
-                    var maximum = -Float.greatestFiniteMagnitude
-                    for i in left..<right { maximum = max(maximum, sources[column][i]) }
-                    output[row * columns + column] = maximum
+        }
+        analysisTimes.withUnsafeBufferPointer { timesPtr in
+            audioTimes.withUnsafeBufferPointer { audioPtr in
+                leftBounds.withUnsafeMutableBufferPointer { leftPtr in
+                    rightBounds.withUnsafeMutableBufferPointer { rightPtr in
+                        if monotonic {
+                            var scanLeft = 0
+                            var scanRight = 0
+                            for row in 0..<rowCount {
+                                let target = timesPtr[row]
+                                let lowerTarget = target - 0.125
+                                while scanLeft < audioCount && audioPtr[scanLeft] < lowerTarget { scanLeft += 1 }
+                                let upperTarget = target + 0.125
+                                while scanRight < audioCount && audioPtr[scanRight] <= upperTarget { scanRight += 1 }
+                                var left = scanLeft
+                                var right = scanRight
+                                if right <= left {
+                                    let position = floor((target / Self.frameSeconds - 0.5) + 0.5)
+                                    left = Int(min(Double(audioCount - 1), max(0, position)))
+                                    right = left + 1
+                                }
+                                leftPtr[row] = left
+                                rightPtr[row] = right
+                            }
+                        } else {
+                            for row in 0..<rowCount {
+                                let target = timesPtr[row]
+                                var left = Self.bound(audioPtr, target - 0.125, upper: false)
+                                var right = Self.bound(audioPtr, target + 0.125, upper: true)
+                                if right <= left {
+                                    let position = floor((target / Self.frameSeconds - 0.5) + 0.5)
+                                    left = Int(min(Double(audioCount - 1), max(0, position)))
+                                    right = left + 1
+                                }
+                                leftPtr[row] = left
+                                rightPtr[row] = right
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        output.withUnsafeMutableBufferPointer { outPtr in
+            leftBounds.withUnsafeBufferPointer { leftPtr in
+                rightBounds.withUnsafeBufferPointer { rightPtr in
+                    for row in 0..<rowCount {
+                        outPtr[row * columns] = 1
+                    }
+                    for column in 1..<columns {
+                        let meanPool = Self.isMeanPooled[column]
+                        sources[column].withUnsafeBufferPointer { srcPtr in
+                            if meanPool {
+                                for row in 0..<rowCount {
+                                    let left = leftPtr[row], right = rightPtr[row]
+                                    var sum = 0.0
+                                    for i in left..<right { sum += Double(srcPtr[i]) }
+                                    outPtr[row * columns + column] = Float(sum / Double(right - left))
+                                }
+                            } else {
+                                for row in 0..<rowCount {
+                                    let left = leftPtr[row], right = rightPtr[row]
+                                    var maximum = -Float.greatestFiniteMagnitude
+                                    for i in left..<right { maximum = max(maximum, srcPtr[i]) }
+                                    outPtr[row * columns + column] = maximum
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -145,30 +234,52 @@ public final class AudioFeatureExtractor {
         return output
     }
 
-    private func appendSource(_ mono: [Float]) {
+    private func appendSource(_ mono: ArraySlice<Float>) {
+        if sourceHead == sourceBuffer.count {
+            sourceBuffer.removeAll(keepingCapacity: true)
+            sourceHead = 0
+        }
         sourceBuffer.append(contentsOf: mono)
+        drainSource()
+    }
+
+    private func drainSource() {
+        let sourceCount = sourceBuffer.count - sourceHead
         let step = Double(sourceRate) / Double(Self.targetSampleRate)
-        while sourcePosition + 1 < Double(sourceBuffer.count) {
-            let lower = Int(floor(sourcePosition)), fraction = sourcePosition - floor(sourcePosition)
-            let value = Double(sourceBuffer[lower]) * (1 - fraction) + Double(sourceBuffer[lower + 1]) * fraction
+        while sourcePosition + 1 < Double(sourceCount) {
+            let lowerFloor = floor(sourcePosition)
+            let lower = Int(lowerFloor), fraction = sourcePosition - lowerFloor
+            let index = sourceHead + lower
+            let value = Double(sourceBuffer[index]) * (1 - fraction) + Double(sourceBuffer[index + 1]) * fraction
             let quantized = floor(value * 32768 + 0.5)
             pushOutput(Float(max(-32768, min(32767, quantized))) / 32768)
             sourcePosition += step
         }
-        let consumed = min(sourceBuffer.count, Int(floor(sourcePosition)))
+        let consumed = min(sourceCount, Int(floor(sourcePosition)))
         if consumed > 0 {
-            sourceBuffer.removeFirst(consumed)
+            sourceHead += consumed
             sourcePosition -= Double(consumed)
+            if sourceHead == sourceBuffer.count {
+                sourceBuffer.removeAll(keepingCapacity: true)
+                sourceHead = 0
+            } else if sourceHead >= Self.sourceCompactThreshold && sourceHead * 2 >= sourceBuffer.count {
+                sourceBuffer.removeFirst(sourceHead)
+                sourceHead = 0
+            }
         }
     }
 
     private func appendSilence(_ frameCount: Int64) {
         let blockSize = Int(min(frameCount, Int64(max(1, sourceRate))))
-        let silence = [Float](repeating: 0, count: blockSize)
         var remaining = frameCount
         while remaining > 0 {
             let length = Int(min(remaining, Int64(blockSize)))
-            appendSource(length == blockSize ? silence : [Float](repeating: 0, count: length))
+            if sourceHead == sourceBuffer.count {
+                sourceBuffer.removeAll(keepingCapacity: true)
+                sourceHead = 0
+            }
+            sourceBuffer.append(contentsOf: repeatElement(Float(0), count: length))
+            drainSource()
             remaining -= Int64(length)
         }
     }
@@ -178,43 +289,57 @@ public final class AudioFeatureExtractor {
         outputFrame[outputFrameLength] = value
         outputFrameLength += 1
         if outputFrameLength == Self.frameSamples {
-            processFrame(outputFrame)
+            processFrame()
             outputFrameLength = 0
         }
     }
 
-    private func processFrame(_ frame: [Float]) {
+    private func processFrame() {
         let started = Date.timeIntervalSinceReferenceDate
         defer { record("fft_and_frame_features", started) }
         var squareTotal = 0.0, maximum: Float = 0
-        var fftInput = [Float](repeating: 0, count: Self.fftSize)
-        for i in 0..<Self.frameSamples {
-            let value = frame[i]
-            squareTotal += Double(value * value)
-            maximum = max(maximum, abs(value))
-            fftInput[i] = value * window[i]
+        outputFrame.withUnsafeBufferPointer { framePtr in
+            window.withUnsafeBufferPointer { windowPtr in
+                fftInput.withUnsafeMutableBufferPointer { inputPtr in
+                    for i in 0..<Self.frameSamples {
+                        let value = framePtr[i]
+                        squareTotal += Double(value * value)
+                        maximum = max(maximum, abs(value))
+                        inputPtr[i] = value * windowPtr[i]
+                    }
+                }
+            }
         }
         rms.append(Float(sqrt(squareTotal / Double(Self.frameSamples))))
         peak.append(maximum)
-        var spectrum = fft.magnitudes(fftInput)
+        fft.magnitudes(fftInput, into: &currentSpectrum)
+        let bins = Self.spectrumBins
         var spectrumTotal = 0.0
-        for value in spectrum { spectrumTotal += Double(value) }
-        for band in bandIndexes.indices {
-            var power = 0.0
-            for bin in bandIndexes[band] { power += Double(spectrum[bin] * spectrum[bin]) }
-            bandPower[band].append(Float(power))
-        }
-        let divisor = max(spectrumTotal, 1e-8)
-        for bin in spectrum.indices { spectrum[bin] = Float(Double(spectrum[bin]) / divisor) }
         var fluxSquares = 0.0
-        if let previousSpectrum {
-            for bin in spectrum.indices {
-                let difference = Double(max(spectrum[bin] - previousSpectrum[bin], 0))
-                fluxSquares += difference * difference
+        currentSpectrum.withUnsafeMutableBufferPointer { specPtr in
+            for bin in 0..<bins { spectrumTotal += Double(specPtr[bin]) }
+            for band in 0..<bandRanges.count {
+                var power = 0.0
+                for bin in bandRanges[band] {
+                    let magnitude = specPtr[bin]
+                    power += Double(magnitude * magnitude)
+                }
+                bandPower[band].append(Float(power))
+            }
+            let divisor = max(spectrumTotal, 1e-8)
+            for bin in 0..<bins { specPtr[bin] = Float(Double(specPtr[bin]) / divisor) }
+            if hasPreviousSpectrum {
+                previousSpectrum.withUnsafeBufferPointer { prevPtr in
+                    for bin in 0..<bins {
+                        let difference = Double(max(specPtr[bin] - prevPtr[bin], 0))
+                        fluxSquares += difference * difference
+                    }
+                }
             }
         }
         spectralFlux.append(Float(sqrt(fluxSquares)))
-        previousSpectrum = spectrum
+        swap(&currentSpectrum, &previousSpectrum)
+        hasPreviousSpectrum = true
     }
 
     private func frameFeatureSources() throws -> [[Float]] {
@@ -270,39 +395,92 @@ public final class AudioFeatureExtractor {
             sources[15 + 2 * band] = bandSNR
             sources[16 + 2 * band] = bandFlux
         }
-        sources[13] = (0..<count).map { Float(log1p(Double(numerator[$0]) / (Double(denominator[$0]) + 1e-8))) }
-        sources[14] = fluxSquares.map { Float(sqrt(Double($0))) }
+        var broadband = [Float](repeating: 0, count: count)
+        var normalizedFlux = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            broadband[i] = Float(log1p(Double(numerator[i]) / (Double(denominator[i]) + 1e-8)))
+            normalizedFlux[i] = Float(sqrt(Double(fluxSquares[i])))
+        }
+        sources[13] = broadband
+        sources[14] = normalizedFlux
         return sources
     }
 
     /// Linear percentile interpolation, including integral positions. Returning
     /// zero at those positions creates false broadband/flux spikes at startup.
     static func rollingPercentile(_ values: [Float], window: Int, percentile: Double) -> [Float] {
-        var sorted: [Float] = [], output = [Float](repeating: 0, count: values.count)
-        for i in values.indices {
-            func insertion(_ value: Float) -> Int {
-                var left = 0, right = sorted.count
-                while left < right {
-                    let mid = (left + right) / 2
-                    if sorted[mid] < value { left = mid + 1 } else { right = mid }
+        let count = values.count
+        guard count > 0 else { return [] }
+        precondition(window > 0, "Rolling percentile window must be positive")
+        let capacity = min(count, window)
+        var sorted = [Float](repeating: 0, count: capacity)
+        var output = [Float](repeating: 0, count: count)
+        let floatStride = MemoryLayout<Float>.stride
+        values.withUnsafeBufferPointer { valuesPtr in
+            sorted.withUnsafeMutableBufferPointer { sortedPtr in
+                output.withUnsafeMutableBufferPointer { outPtr in
+                    let base = sortedPtr.baseAddress!
+                    var size = 0
+                    @inline(__always)
+                    func lowerBound(_ value: Float, from start: Int, to end: Int) -> Int {
+                        var left = start, right = end
+                        while left < right {
+                            let mid = (left + right) &>> 1
+                            if base[mid] < value { left = mid + 1 } else { right = mid }
+                        }
+                        return left
+                    }
+                    for i in 0..<count {
+                        let newValue = valuesPtr[i]
+                        if i < window {
+                            let insertion = lowerBound(newValue, from: 0, to: size)
+                            if size > insertion {
+                                _ = memmove(base.advanced(by: insertion + 1),
+                                            base.advanced(by: insertion),
+                                            (size - insertion) * floatStride)
+                            }
+                            base[insertion] = newValue
+                            size += 1
+                        } else {
+                            let oldValue = valuesPtr[i - window]
+                            if newValue != oldValue {
+                                let removal = lowerBound(oldValue, from: 0, to: size)
+                                if newValue < oldValue {
+                                    let insertion = lowerBound(newValue, from: 0, to: removal)
+                                    if removal > insertion {
+                                        _ = memmove(base.advanced(by: insertion + 1),
+                                                    base.advanced(by: insertion),
+                                                    (removal - insertion) * floatStride)
+                                    }
+                                    base[insertion] = newValue
+                                } else {
+                                    let insertion = lowerBound(newValue, from: removal + 1, to: size)
+                                    let target = insertion - 1
+                                    if target > removal {
+                                        _ = memmove(base.advanced(by: removal),
+                                                    base.advanced(by: removal + 1),
+                                                    (target - removal) * floatStride)
+                                    }
+                                    base[target] = newValue
+                                }
+                            }
+                        }
+                        let position = Double(size - 1) * percentile
+                        let lower = Int(floor(position)), upper = Int(ceil(position))
+                        let fraction = position - Double(lower)
+                        outPtr[i] = Float(Double(base[lower]) * (1 - fraction)
+                                          + Double(base[upper]) * fraction)
+                    }
                 }
-                return left
             }
-            sorted.insert(values[i], at: insertion(values[i]))
-            if i >= window { sorted.remove(at: insertion(values[i - window])) }
-            let position = Double(sorted.count - 1) * percentile
-            let lower = Int(floor(position)), upper = Int(ceil(position))
-            let fraction = position - Double(lower)
-            output[i] = Float(Double(sorted[lower]) * (1 - fraction)
-                              + Double(sorted[upper]) * fraction)
         }
         return output
     }
 
-    private static func bound(_ values: [Double], _ target: Double, upper: Bool) -> Int {
+    private static func bound(_ values: UnsafeBufferPointer<Double>, _ target: Double, upper: Bool) -> Int {
         var left = 0, right = values.count
         while left < right {
-            let mid = (left + right) / 2
+            let mid = (left + right) &>> 1
             if upper ? values[mid] <= target : values[mid] < target { left = mid + 1 } else { right = mid }
         }
         return left
@@ -314,42 +492,84 @@ public final class AudioFeatureExtractor {
 }
 
 /// Float input/output with Double butterfly intermediates, as on Android.
-struct Radix2FFT {
+final class Radix2FFT {
     let size: Int
-    private let levels: Int
+    private let bitReversed: [Int]
     private let cosines: [Double], sines: [Double]
+    private var real: [Double], imaginary: [Double]
+
     init(size: Int) {
         precondition(size > 0 && size.nonzeroBitCount == 1, "FFT size must be a power of two")
         self.size = size
-        levels = size.trailingZeroBitCount
-        cosines = (0..<size / 2).map { cos(2 * Double.pi * Double($0) / Double(size)) }
-        sines = (0..<size / 2).map { sin(2 * Double.pi * Double($0) / Double(size)) }
-    }
-
-    func magnitudes(_ input: [Float]) -> [Float] {
-        precondition(input.count == size, "FFT input size mismatch")
-        var real = [Double](repeating: 0, count: size), imaginary = real
+        let levels = size.trailingZeroBitCount
+        var reversedTable = [Int](repeating: 0, count: size)
         for i in 0..<size {
             var reversed = 0, bits = i
             for _ in 0..<levels { reversed = (reversed << 1) | (bits & 1); bits >>= 1 }
-            real[reversed] = Double(input[i])
+            reversedTable[i] = reversed
         }
-        var block = 2
-        while block <= size {
-            let half = block >> 1, tableStep = size / block
-            for start in stride(from: 0, to: size, by: block) {
-                for j in 0..<half {
-                    let table = j * tableStep, even = start + j, odd = even + half
-                    let oddReal = real[odd] * cosines[table] + imaginary[odd] * sines[table]
-                    let oddImaginary = -real[odd] * sines[table] + imaginary[odd] * cosines[table]
-                    real[odd] = real[even] - oddReal
-                    imaginary[odd] = imaginary[even] - oddImaginary
-                    real[even] += oddReal
-                    imaginary[even] += oddImaginary
+        bitReversed = reversedTable
+        cosines = (0..<size / 2).map { cos(2 * Double.pi * Double($0) / Double(size)) }
+        sines = (0..<size / 2).map { sin(2 * Double.pi * Double($0) / Double(size)) }
+        real = [Double](repeating: 0, count: size)
+        imaginary = [Double](repeating: 0, count: size)
+    }
+
+    func magnitudes(_ input: [Float]) -> [Float] {
+        var output = [Float](repeating: 0, count: size / 2 + 1)
+        magnitudes(input, into: &output)
+        return output
+    }
+
+    func magnitudes(_ input: [Float], into output: inout [Float]) {
+        precondition(input.count == size, "FFT input size mismatch")
+        precondition(output.count == size / 2 + 1, "FFT output size mismatch")
+        let n = size
+        input.withUnsafeBufferPointer { inputPtr in
+            bitReversed.withUnsafeBufferPointer { revPtr in
+                cosines.withUnsafeBufferPointer { cosPtr in
+                    sines.withUnsafeBufferPointer { sinPtr in
+                        real.withUnsafeMutableBufferPointer { realPtr in
+                            imaginary.withUnsafeMutableBufferPointer { imagPtr in
+                                output.withUnsafeMutableBufferPointer { outPtr in
+                                    for i in 0..<n {
+                                        realPtr[revPtr[i]] = Double(inputPtr[i])
+                                        imagPtr[i] = 0
+                                    }
+                                    var block = 2
+                                    while block <= n {
+                                        let half = block >> 1
+                                        let tableStep = n / block
+                                        var start = 0
+                                        while start < n {
+                                            for j in 0..<half {
+                                                let table = j * tableStep
+                                                let even = start + j
+                                                let odd = even + half
+                                                let c = cosPtr[table], s = sinPtr[table]
+                                                let rOdd = realPtr[odd], iOdd = imagPtr[odd]
+                                                let oddReal = rOdd * c + iOdd * s
+                                                let oddImaginary = -rOdd * s + iOdd * c
+                                                let rEven = realPtr[even], iEven = imagPtr[even]
+                                                realPtr[odd] = rEven - oddReal
+                                                imagPtr[odd] = iEven - oddImaginary
+                                                realPtr[even] = rEven + oddReal
+                                                imagPtr[even] = iEven + oddImaginary
+                                            }
+                                            start += block
+                                        }
+                                        block <<= 1
+                                    }
+                                    let bins = n / 2 + 1
+                                    for i in 0..<bins {
+                                        outPtr[i] = Float(hypot(realPtr[i], imagPtr[i]))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            block <<= 1
         }
-        return (0...size / 2).map { Float(hypot(real[$0], imaginary[$0])) }
     }
 }
