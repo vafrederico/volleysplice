@@ -2,13 +2,18 @@ import Foundation
 import OnnxRuntimeBindings
 
 enum NeuralServingRuntime {
+    private static let batchSize = 16
+    private static let windowFloatsPerRow = 13 * 3843
+    private static let featureFloatsPerRow = 249
+    private static let logitFloatsPerRow = 6
+
     private static func session(_ bundle: NeuralServingBundle, resources: URL, environment: ORTEnv) throws -> ORTSession {
         let root = resources.appendingPathComponent("serving-models").appendingPathComponent(bundle.directory)
-        _ = try NeuralRallyRuntime.verified(root, bundle.file)
-        let options = try ORTSessionOptions()
-        try options.setIntraOpNumThreads(4); try options.setGraphOptimizationLevel(.all)
-        return try ORTSession(env: environment, modelPath: root.appendingPathComponent(bundle.file.name).path, sessionOptions: options)
+        let verifiedURL = try NeuralRallyRuntime.verifyAsset(root, bundle.file)
+        let options = try NeuralRallyRuntime.makeSessionOptions(intraOpNumThreads: NeuralRallyRuntime.defaultStandaloneIntraOpThreads)
+        return try ORTSession(env: environment, modelPath: verifiedURL.path, sessionOptions: options)
     }
+
     private static func infer(_ session: ORTSession, windows: [Float], features: [Float], rows: Int) throws -> [Float] {
         let outputs = try session.run(withInputs: [
             "windows": NeuralRallyRuntime.tensor(windows, [rows, 13, 3843]),
@@ -16,6 +21,7 @@ enum NeuralServingRuntime {
         ], outputNames: ["logits"], runOptions: nil)
         return try NeuralRallyRuntime.output(outputs["logits"], shape: [rows, 3, 2])
     }
+
     #if DEBUG
     static func checkGolden() throws {
         struct Golden: Decodable {
@@ -25,7 +31,7 @@ enum NeuralServingRuntime {
         let resources = Bundle.main.resourceURL!
         let golden = try JSONDecoder().decode(Golden.self, from: Data(contentsOf: resources.appendingPathComponent("neural-serving-golden.json")))
         let catalog = try NeuralServingManifest(data: Data(contentsOf: resources.appendingPathComponent("serving-models/manifest.json")))
-        let environment = try ORTEnv(loggingLevel: .warning)
+        let environment = try NeuralRallyRuntime.sharedEnvironment()
         var windows = (0..<(golden.rows * 13 * 3843)).map { Float($0 % 101 - 50) / 100 }
         for row in 0..<golden.rows { for frame in 0..<13 {
             let base = (row * 13 + frame) * 3843
@@ -41,6 +47,7 @@ enum NeuralServingRuntime {
         }
     }
     #endif
+
     static func evaluate(_ specialist: ServingSideOutput, model: RallyModel, url: URL, media: MediaDescription,
                          roi: AnalysisRegion, cacheFolder: URL, rallyRuntime: NeuralRallyRuntime? = nil,
                          progress: @Sendable (Double, String) -> Void) async throws -> ServingSideOutput {
@@ -71,25 +78,73 @@ enum NeuralServingRuntime {
             try runtime.finishEmbeddings(); embedding = runtime.servingEmbeddings
         }
         guard let embedding else { throw AnalysisError.invalid("Missing serving-side image features") }
-        let environment = try ORTEnv(loggingLevel: .warning)
-        let session = try session(bundle, resources: resources, environment: environment)
+        let environment = try NeuralRallyRuntime.sharedEnvironment()
+        let servingSession = try Self.session(bundle, resources: resources, environment: environment)
         let features = try NeuralServingContract.features(raw: result.rawFeatures, rows: result.candidates.count)
-        for start in stride(from: 0, to: result.candidates.count, by: 8) {
+        let floatStride = MemoryLayout<Float>.stride
+        let rowWindowBytes = windowFloatsPerRow * floatStride
+        var cachedRows = -1
+        var windowsData: NSMutableData?
+        var featuresData: NSMutableData?
+        var logitsData: NSMutableData?
+        var batchInputs: [String: ORTValue] = [:]
+        var batchOutputs: [String: ORTValue] = [:]
+        var logitsTensor: ORTValue?
+        var logitsScratch: [Float] = []
+        var rowLogits = [Float](repeating: 0, count: logitFloatsPerRow)
+
+        for start in stride(from: 0, to: result.candidates.count, by: batchSize) {
             try Task.checkCancellation()
             try autoreleasepool {
-                let count = min(8, result.candidates.count - start)
-                var windows: [Float] = []; windows.reserveCapacity(count * 13 * 3843)
-                for row in start..<(start + count) {
-                    windows += try NeuralServingContract.window(times: embedding.times, tokens: embedding.tokens,
-                        anchor: result.candidates[row].anchor, duration: media.duration)
+                let count = min(batchSize, result.candidates.count - start)
+                if count != cachedRows {
+                    guard let wData = NSMutableData(length: count * rowWindowBytes),
+                          let fData = NSMutableData(length: count * featureFloatsPerRow * floatStride),
+                          let lData = NSMutableData(length: count * logitFloatsPerRow * floatStride) else {
+                        throw AnalysisError.invalid("Unable to allocate neural serving buffers")
+                    }
+                    let countNumber = NSNumber(value: count)
+                    let wTensor = try ORTValue(tensorData: wData, elementType: .float, shape: [countNumber, 13, 3843])
+                    let fTensor = try ORTValue(tensorData: fData, elementType: .float, shape: [countNumber, 249])
+                    let lTensor = try ORTValue(tensorData: lData, elementType: .float, shape: [countNumber, 3, 2])
+                    windowsData = wData
+                    featuresData = fData
+                    logitsData = lData
+                    logitsTensor = lTensor
+                    batchInputs = ["windows": wTensor, "features": fTensor]
+                    batchOutputs = ["logits": lTensor]
+                    logitsScratch = [Float](repeating: 0, count: count * logitFloatsPerRow)
+                    cachedRows = count
                 }
-                let logits = try infer(session, windows: windows, features: Array(features[(start * 249)..<((start + count) * 249)]), rows: count)
+                let windowsBase = windowsData!.mutableBytes
                 for row in 0..<count {
+                    let window = try NeuralServingContract.window(times: embedding.times, tokens: embedding.tokens,
+                        anchor: result.candidates[start + row].anchor, duration: media.duration)
+                    guard window.count == windowFloatsPerRow else {
+                        throw AnalysisError.invalid("Unexpected serving-side image window shape")
+                    }
+                    NeuralRallyRuntime.copyFloatsToBuffer(window, offset: 0, count: windowFloatsPerRow,
+                                                          destination: windowsBase.advanced(by: row * rowWindowBytes))
+                }
+                NeuralRallyRuntime.copyFloatsToBuffer(features, offset: start * featureFloatsPerRow,
+                                                      count: count * featureFloatsPerRow,
+                                                      destination: featuresData!.mutableBytes)
+                try servingSession.run(withInputs: batchInputs, outputs: batchOutputs, runOptions: nil)
+                guard try logitsTensor!.tensorTypeAndShapeInfo().shape.map(\.intValue) == [count, 3, 2] else {
+                    throw AnalysisError.invalid("Neural model output shape changed")
+                }
+                let logitsFinite = logitsScratch.withUnsafeMutableBufferPointer { dst -> Bool in
+                    NeuralRallyRuntime.copyFloatsFromBuffer(logitsData!.bytes, count: count * logitFloatsPerRow, to: dst.baseAddress!)
+                }
+                guard logitsFinite else { throw AnalysisError.invalid("Non-finite neural model output") }
+                for row in 0..<count {
+                    let base = row * logitFloatsPerRow
+                    for j in 0..<logitFloatsPerRow { rowLogits[j] = logitsScratch[base + j] }
                     result.candidates[start + row] = try NeuralServingContract.apply(
-                        NeuralServingContract.decision(logits: Array(logits[(row * 6)..<((row + 1) * 6)]), bundle: bundle), to: result.candidates[start + row])
+                        NeuralServingContract.decision(logits: rowLogits, bundle: bundle), to: result.candidates[start + row])
                 }
             }
-            progress(0.8 + 0.2 * Double(min(start + 8, result.candidates.count)) / Double(result.candidates.count), "Checking serve sides")
+            progress(0.8 + 0.2 * Double(min(start + batchSize, result.candidates.count)) / Double(result.candidates.count), "Checking serve sides")
         }
         return result
     }
