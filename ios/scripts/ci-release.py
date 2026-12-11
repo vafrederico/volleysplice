@@ -144,7 +144,19 @@ def upload(temp):
     print(result.stdout, end="", flush=True)
     result.check_returncode()
     # altool can log an App Store Connect rejection and still exit zero.
-    if re.search(r"^[ \t]*(?:\d{4}-\d{2}-\d{2}[ T]\S+[ \t]+)?ERROR:", result.stdout, re.MULTILINE):
+    # Xcode 27.2 also logs a missing local resume file on successful deliveries.
+    # Ignore only that diagnostic when Apple returned a delivery receipt.
+    confirmed = re.search(
+        r"^UPLOAD SUCCEEDED with no errors\nDelivery UUID: [0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+        result.stdout, re.MULTILINE,
+    )
+    for error in re.finditer(r"^[ \t]*(?:\d{4}-\d{2}-\d{2}[ T]\S+[ \t]+)?ERROR:[ \t]*(.*)$",
+                             result.stdout, re.MULTILINE):
+        if confirmed and re.fullmatch(
+            r"\[ContentDelivery\.Uploader\.\w+\] Failed to create URL for 'CDUploaderStateInfoResumeFilePath'\. "
+            r"The file doesn['’]t exist\. \(4\) The file doesn['’]t exist\.", error.group(1)
+        ):
+            continue
         raise ValueError("App Store Connect upload failed. See the altool error above.")
 
 

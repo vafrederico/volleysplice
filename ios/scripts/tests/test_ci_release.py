@@ -62,18 +62,36 @@ class ReleaseValidationTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         release.validate()
 
-    def test_upload_fails_when_altool_logs_a_rejection_but_exits_zero(self):
-        output = ("Running altool...\n"
-                  "2026-11-20 22:55:09.750 ERROR: [altool.test] "
-                  "A required agreement is missing or has expired. (403) (12)\n")
+    resume_error = ("2026-12-11 22:13:39.615 ERROR: [ContentDelivery.Uploader.ABCD] "
+                    "Failed to create URL for 'CDUploaderStateInfoResumeFilePath'. "
+                    "The file doesn’t exist. (4) The file doesn’t exist.\n")
+    receipt = ("UPLOAD SUCCEEDED with no errors\n"
+               "Delivery UUID: 12345678-1234-1234-1234-123456789abc\n"
+               "No errors uploading archive at '/tmp/VolleySplice.ipa'.\n")
+    rejection = ("2026-11-20 22:55:09.750 ERROR: [altool.test] "
+                 "A required agreement is missing or has expired. (403) (12)\n")
+
+    def run_upload(self, output, code=0):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "ASC_KEY_ID": "ABCDE12345", "ASC_ISSUER_ID": "test-issuer", "ASC_PRIVATE_KEY_P8": "test-key",
-        }), patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, output)) as run, \
+        }), patch.object(release, "run", return_value=subprocess.CompletedProcess([], code, output)) as run, \
                 patch("builtins.print") as log:
-            with self.assertRaisesRegex(ValueError, "App Store Connect upload failed"):
-                release.upload(Path(folder))
+            release.upload(Path(folder))
             self.assertEqual(run.call_args.kwargs["stderr"], subprocess.STDOUT)
             log.assert_called_once_with(output, end="", flush=True)
+
+    def test_confirmed_upload_with_missing_resume_file(self):
+        self.run_upload(self.resume_error + self.receipt)
+
+    def test_upload_fails_on_unconfirmed_or_unrelated_errors_even_with_zero_exit(self):
+        for output in (self.rejection, self.resume_error, self.resume_error + self.rejection + self.receipt,
+                       self.resume_error.replace("(4)", "(403)") + self.receipt):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "App Store Connect upload failed"):
+                self.run_upload(output)
+
+    def test_nonzero_exit_always_fails_upload(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_upload(self.resume_error + self.receipt, code=1)
 
 
 if __name__ == "__main__":
