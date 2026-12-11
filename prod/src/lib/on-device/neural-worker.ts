@@ -1,7 +1,8 @@
 import { VideoSample } from "mediabunny";
 import type * as Ort from "onnxruntime-web";
 import { prepareImage } from "./neural-image";
-import { decodeRallies, fuseFeatures, roundTokensToFloat16, FUSED_DIMENSION, type NeuralPipelineConfig } from "./neural-contract";
+import { decodeRallies, fuseFeatures, geometry, regionalPoolWeights, roundTokensToFloat16,
+  FUSED_DIMENSION, INPUT_SIZE, type NeuralPipelineConfig } from "./neural-contract";
 import { verifiedAsset, type NeuralBundle } from "./rally-model";
 import type { NeuralWorkerRequest, NeuralWorkerResponse } from "./neural-worker-protocol";
 
@@ -15,6 +16,11 @@ let config: NeuralPipelineConfig;
 let provider: "webgpu" | "wasm" = "wasm";
 let encoder: Ort.InferenceSession | undefined;
 let canvas: OffscreenCanvas | undefined;
+let encoderInputs: {
+  width: number; height: number;
+  image: Ort.TypedTensor<"float32">;
+  pool: Ort.TypedTensor<"float32">;
+} | undefined;
 let servingHead: Ort.InferenceSession | undefined;
 let servingFingerprint: string | undefined;
 
@@ -53,44 +59,67 @@ async function initialize(request: Extract<NeuralWorkerRequest, { type: "initial
     provider = "webgpu";
   }
   if (request.needEncoder) {
-    cv = await loadCv(request.openCvUrl);
     // A GPU graph failure is an explicit error; never substitute another detector.
-    encoder = await createSession(bundle.files.encoder);
+    [cv, encoder] = await Promise.all([loadCv(request.openCvUrl), createSession(bundle.files.encoder)]);
   }
   post({ id: request.id, type: "ready", provider });
 }
-async function encode(request: Extract<NeuralWorkerRequest, { type: "frame" }>) {
+async function releaseEncoder() {
+  encoderInputs?.image.dispose();
+  encoderInputs?.pool.dispose();
+  encoderInputs = undefined;
+  canvas = undefined;
+  await encoder?.release();
+  encoder = undefined;
+}
+function readFrame(request: Extract<NeuralWorkerRequest, { type: "frame" }>) {
   let sample: VideoSample | undefined;
   try {
-    if (!encoder) throw new Error("The image encoder is not initialized.");
+    const { x, y, width, height } = request.roi;
+    const shape = geometry(request.width, request.height, [x, y, width, height]);
     sample = new VideoSample(request.frame, { timestamp: request.timestamp, duration: request.duration, rotation: request.rotation });
     if (!canvas || canvas.width !== request.width || canvas.height !== request.height) canvas = new OffscreenCanvas(request.width, request.height);
     const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
     if (!context) throw new Error("The browser cannot prepare image features.");
     sample.draw(context, 0, 0, canvas.width, canvas.height);
-    const rgba = context.getImageData(0, 0, canvas.width, canvas.height);
-    const prepared = prepareImage(cv, rgba, [request.roi.x, request.roi.y, request.roi.width, request.roi.height], request.offset);
-    const image = new ort.Tensor("float32", prepared.image, [1, 3, 224, 224]);
-    const pool = new ort.Tensor("float32", prepared.poolWeights, [1, 4, 7, 7]);
-    try {
-      const outputs = await encoder.run({ image, pool_weights: pool });
-      try {
-        if (outputs.tokens?.dims.join(",") !== "1,4,960") throw new Error("The encoder output shape changed.");
-        const tokens = roundTokensToFloat16(finite(outputs.tokens.data as Float32Array));
-        post({ id: request.id, type: "frame", tokens, quality: prepared.quality }, [tokens.buffer, prepared.quality.buffer]);
-      } finally { for (const output of Object.values(outputs)) output.dispose(); }
-    } finally { image.dispose(); pool.dispose(); }
+    const rgba = context.getImageData(shape.x, shape.y, shape.cropWidth, shape.cropHeight);
+    return { shape, rgba };
   } finally { if (sample) sample.close(); else request.frame.close(); }
 }
+async function encode(request: Extract<NeuralWorkerRequest, { type: "frame" }>) {
+  if (!encoder) {
+    request.frame.close();
+    throw new Error("The image encoder is not initialized.");
+  }
+  const { shape, rgba } = readFrame(request);
+  // The worker serializes requests, so the next frame cannot overwrite an
+  // input during inference. Pool weights depend only on the letterbox geometry.
+  const { resizedWidth: width, resizedHeight: height } = shape;
+  if (!encoderInputs || encoderInputs.width !== width || encoderInputs.height !== height) {
+    encoderInputs?.image.dispose();
+    encoderInputs?.pool.dispose();
+    encoderInputs = { width, height,
+      image: new ort.Tensor("float32", new Float32Array(3 * INPUT_SIZE ** 2), [1, 3, INPUT_SIZE, INPUT_SIZE]),
+      pool: new ort.Tensor("float32", regionalPoolWeights(shape.box), [1, 4, 7, 7]) };
+  }
+  const { image, pool } = encoderInputs;
+  const quality = prepareImage(cv, rgba, shape, request.offset, image.data);
+  const outputs = await encoder.run({ image, pool_weights: pool });
+  try {
+    if (outputs.tokens?.dims.join(",") !== "1,4,960") throw new Error("The encoder output shape changed.");
+    const tokens = roundTokensToFloat16(outputs.tokens.data as Float32Array);
+    post({ id: request.id, type: "frame", tokens, quality }, [tokens.buffer, quality.buffer]);
+  } finally { for (const output of Object.values(outputs)) output.dispose(); }
+}
 async function temporal(request: Extract<NeuralWorkerRequest, { type: "temporal" }>) {
-  await encoder?.release(); encoder = undefined; canvas = undefined;
+  await releaseEncoder();
   const head = await createSession(bundle.files.temporal);
   try {
     const rows = request.times.length, probabilities = new Float32Array(rows * 4);
     for (let core = 0; core < rows; core += 128) {
       const end = Math.min(rows, core + 128), left = Math.max(0, core - 62), right = Math.min(rows, end + 62);
       // Bounded fusion: never materialize a whole-video 3,952-column matrix.
-      const fused = fuseFeatures(request.times.slice(left, right), request.rankedAv.slice(left * 104, right * 104),
+      const fused = fuseFeatures(request.times.subarray(left, right), request.rankedAv.subarray(left * 104, right * 104),
         request.embedding.times, request.embedding.tokens, request.embedding.quality, config);
       const input = new ort.Tensor("float32", fused, [1, right - left, FUSED_DIMENSION]);
       try {
@@ -117,7 +146,7 @@ async function servingSide(request: Extract<NeuralWorkerRequest, { type: "servin
   if (!Number.isSafeInteger(rows) || rows <= 0 || request.windows.length !== rows * 13 * 3843) {
     throw new Error("The serving-side input dimensions changed.");
   }
-  await encoder?.release(); encoder = undefined; canvas = undefined;
+  await releaseEncoder();
   if (!servingHead) {
     const bytes = await verifiedAsset(request.assetUrl, request.bundle.file);
     // The small three-seed graph runs on the qualified CPU runtime on all browsers.
