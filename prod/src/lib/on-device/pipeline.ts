@@ -336,6 +336,32 @@ export async function extractBrowserFeatures(
   };
   const sequentialSource = (targets: readonly number[]) =>
     createSparseVideoSource(media.videoTrack, targets, decoderAcceleration, options.signal, countDecodedFrame);
+  // Audio can run early only when every output timestamp is already known.
+  // Hold its latest progress until the video stage has finished so the UI
+  // never marks video complete while the workers are still sampling.
+  let reportAudio: ((update: AnalysisProgress) => void) | undefined;
+  let latestAudio: AnalysisProgress | undefined;
+  const audioAbort = new AbortController();
+  const loadAudio = async (grid: Float64Array) => {
+    const key = cacheSource ? audioFeatureCacheKey(cacheSource, media.info, runtimeVariant, grid) : null;
+    const cached = key ? await readAudioFeatureCache(key).catch(() => null) : null;
+    const report = (update: AnalysisProgress) => {
+      options.signal?.throwIfAborted();
+      audioAbort.signal.throwIfAborted();
+      if (reportAudio) reportAudio(update);
+      else latestAudio = update;
+    };
+    if (cached && cached.length === grid.length * AUDIO_FEATURE_NAMES.length) {
+      report({ stage: "audio", completed: analysisDuration, total: analysisDuration,
+        detail: "Restored cached audio features" });
+      return { values: cached, saveKey: null };
+    }
+    options.signal?.throwIfAborted();
+    audioAbort.signal.throwIfAborted();
+    const values = await extractAudioFeatures(media.audioTrack, grid, analysisWindow, runtimeVariant, report);
+    return { values, saveKey: key };
+  };
+  let earlyAudio: ReturnType<typeof loadAudio> | undefined;
   if (!cachedComplete) {
     const resumeAfter = cachedRows > 0 ? cachedTimes[cachedRows - 1] : -Infinity;
     const warmupStart = Math.max(
@@ -449,6 +475,12 @@ export async function extractBrowserFeatures(
             analysisWindow.end,
           ),
         );
+        // A resumed visual cache or a preceding-frame run can have a
+        // different timeline. Keep those on the actual completed timestamps.
+        if (areaNearest && decodeStrategy === "sequential" && !cachedRows && cacheSource && media.audioTrack) {
+          earlyAudio = loadAudio(Float64Array.from(requestedTimestamps));
+          void earlyAudio.catch(() => {}); // Re-throw at the audio stage.
+        }
         const sparseTimestamps = decodeStrategy === "sparse" && areaNearest
           ? await nearestSparseTimestamps(media, requestedTimestamps, analysisWindow.end)
           : requestedTimestamps;
@@ -614,6 +646,7 @@ export async function extractBrowserFeatures(
         cacheEnabled = false;
       }
     } catch (error) {
+      audioAbort.abort();
       await writePendingRows(false).catch(() => undefined);
       throw error;
     }
@@ -631,45 +664,16 @@ export async function extractBrowserFeatures(
   rows.forEach((row, index) => visual.set(row, index * FRAME_FEATURE_NAMES.length));
   const temporal = temporalVisualFeatures(visual, rows.length);
   const finalPerformance = performanceSnapshot();
-  const audioCacheKey = cacheSource
-    ? audioFeatureCacheKey(cacheSource, media.info, runtimeVariant, timeValues)
-    : null;
-  let audio: Float32Array | null = null;
-  if (audioCacheKey) {
-    try {
-      audio = await readAudioFeatureCache(audioCacheKey);
-    } catch {
-      // Private browsing and storage quotas can disable caching without blocking analysis.
-    }
+  reportAudio = update => onProgress?.({
+    ...update, featureCache: featureCache(), performance: finalPerformance,
+  });
+  if (latestAudio) reportAudio(latestAudio);
+  const { values: audio, saveKey } = await (earlyAudio ?? loadAudio(timeValues));
+  if (audio.length !== rows.length * AUDIO_FEATURE_NAMES.length) {
+    throw new Error("The audio and video feature grids do not match.");
   }
-  if (audio) {
-    onProgress?.({
-      stage: "audio",
-      completed: analysisDuration,
-      total: analysisDuration,
-      detail: "Restored cached audio features",
-      featureCache: featureCache(),
-      performance: finalPerformance,
-    });
-    await yieldToBrowser();
-  } else {
-    audio = await extractAudioFeatures(
-      media.audioTrack,
-      timeValues,
-      analysisWindow,
-      runtimeVariant,
-      onProgress
-        ? (progress) => onProgress({
-            ...progress,
-            featureCache: featureCache(),
-            performance: finalPerformance,
-          })
-        : undefined,
-    );
-    if (audioCacheKey) {
-      await writeAudioFeatureCache(audioCacheKey, audio, rows.length).catch(() => undefined);
-    }
-  }
+  options.signal?.throwIfAborted();
+  if (saveKey) await writeAudioFeatureCache(saveKey, audio, rows.length).catch(() => undefined);
   const base = new Float32Array(rows.length * BASE_FEATURE_NAMES.length);
   for (let row = 0; row < rows.length; row += 1) {
     const outputOffset = row * BASE_FEATURE_NAMES.length;

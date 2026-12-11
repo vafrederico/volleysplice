@@ -101,12 +101,14 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
     for (let row = 0; row < sequence.rows; row++) rankedAv.set(contextual.values.subarray(row * 520 + 208, row * 520 + 312), row * 104);
     const modelTimes = new Float64Array(sequence.times);
     progress({ stage: "inference", completed: 0, total: sequence.rows, detail: "Loading the rally classifier" });
-    const result = await worker.request({ type: "temporal", times: modelTimes, rankedAv, embedding: embeddings, duration: window.end }, "temporal",
-      [modelTimes.buffer, rankedAv.buffer, embeddings.times.buffer, embeddings.tokens.buffer, embeddings.quality.buffer]);
-    // Keep the existing serve/state heads as evidence for score specialists. Their
-    // rally proposals and ensemble suppression policy do not override neural cuts.
-    progress({ stage: "inference", completed: sequence.rows, total: sequence.rows, detail: "Preparing serve and court-state evidence for score tracking" });
-    const production = await runProductionInferenceFromFeatures(sequence, window);
+    // The CPU evidence heads can reuse the same ranked context while the
+    // neural worker runs its temporal head on a separate central-block copy.
+    const [result, production] = await Promise.all([
+      worker.request({ type: "temporal", times: modelTimes, rankedAv, embedding: embeddings, duration: window.end }, "temporal",
+        [modelTimes.buffer, rankedAv.buffer, embeddings.times.buffer, embeddings.tokens.buffer, embeddings.quality.buffer]),
+      runProductionInferenceFromFeatures(sequence, window, contextual),
+    ]);
+    options.signal?.throwIfAborted();
     const intervals = result.rallies.map((rally, index) => ({ ...rally, start: Math.max(window.start, rally.start),
       end: Math.min(window.end, rally.end), id: `N${String(index + 1).padStart(3, "0")}`, included: true, agreement: "neural" as const })).filter(rally => rally.end > rally.start);
     const rallyProbabilities = Float32Array.from(sequence.times, (_, i) => result.probabilities[i * 4]);
