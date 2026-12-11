@@ -1,125 +1,395 @@
-#include <jni.h>
+#include "yuv_common.h"
+
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <limits>
 #include <vector>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define VOLLEYCUT_HAVE_NEON 1
+#endif
+
 namespace {
-void invalid(JNIEnv* env, const char* message) {
-    env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), message);
-}
+using volleycut_yuv::DirectPlane;
+using volleycut_yuv::ScopedScratch;
+using volleycut_yuv::clamp255;
+using volleycut_yuv::invalid;
+using volleycut_yuv::resolvePlane;
+using volleycut_yuv::roundEvenByte;
+using volleycut_yuv::yuvToRgb;
 
-struct Plane {
-    const uint8_t* data;
-    int row, pixel;
-    int at(int x, int y) const { return data[int64_t(y) * row + int64_t(x) * pixel]; }
-};
-
-bool plane(JNIEnv* env, jobject buffer, int row, int pixel, int limit,
-           int lastX, int lastY, Plane& out) {
-    if (!buffer) { invalid(env, "Missing YUV plane"); return false; }
-    auto* data = static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
-    const jlong capacity = env->GetDirectBufferCapacity(buffer);
+bool resolveBoundedPlane(JNIEnv* env, jobject buffer, int row, int pixel, int limit,
+                         int lastX, int lastY, DirectPlane& out) {
+    if (!resolvePlane(env, buffer, row, pixel, 0, limit, out)) return false;
     const int64_t last = int64_t(lastY) * row + int64_t(lastX) * pixel;
-    if (!data || row <= 0 || pixel <= 0 || limit < 0 || capacity < limit || last >= limit) {
+    if (last >= out.remaining) {
         invalid(env, "YUV plane does not contain the complete crop within its limit");
         return false;
     }
-    out = {data, row, pixel};
     return true;
 }
 
-struct Color {
-    jint table[1280];
-    static int channel(int value) {
-        return std::clamp((value + 32768) >> 16, 0, 255);
+struct Output {
+    uint8_t* base;
+    int64_t stepX;
+    int64_t stepY;
+
+    Output(uint8_t* data, int width, int height, int rotation) {
+        const int64_t rowBytes = int64_t(width) * 4;
+        switch (rotation) {
+            case 90:
+                base = data + int64_t(width - 1) * 4;
+                stepX = rowBytes;
+                stepY = -4;
+                break;
+            case 180:
+                base = data + (int64_t(height - 1) * width + (width - 1)) * 4;
+                stepX = -4;
+                stepY = -rowBytes;
+                break;
+            case 270:
+                base = data + int64_t(height - 1) * rowBytes;
+                stepX = -rowBytes;
+                stepY = 4;
+                break;
+            default:
+                base = data;
+                stepX = 4;
+                stepY = rowBytes;
+                break;
+        }
     }
-    void rgb(int y, int u, int v, int& r, int& g, int& b) const {
-        const int l = table[y];
-        r = channel(l + table[256 + v]);
-        g = channel(l + table[512 + u] + table[768 + v]);
-        b = channel(l + table[1024 + u]);
+
+    inline uint8_t* rowStart(int dy) const {
+        return base + int64_t(dy) * stepY;
     }
 };
 
-int roundEven(double value) {
-    const int low = static_cast<int>(std::floor(value));
-    const double fraction = value - low;
-    return low + (fraction > .5 || (fraction == .5 && (low & 1)));
+inline void putPixel(uint8_t* pixel, double r, double g, double b) {
+    pixel[0] = roundEvenByte(r);
+    pixel[1] = roundEvenByte(g);
+    pixel[2] = roundEvenByte(b);
+    pixel[3] = 255;
 }
 
-struct Output {
-    uint8_t* data;
-    int width, height, rotation;
-    void put(int x, int y, double r, double g, double b) const {
-        int dx = x, dy = y;
-        switch (rotation) {
-            case 90: dx = width - 1 - y; dy = x; break;
-            case 180: dx = width - 1 - x; dy = height - 1 - y; break;
-            case 270: dx = y; dy = height - 1 - x; break;
-        }
-        auto* pixel = data + (int64_t(dy) * width + dx) * 4;
-        pixel[0] = roundEven(r); pixel[1] = roundEven(g); pixel[2] = roundEven(b); pixel[3] = 255;
+#if defined(VOLLEYCUT_HAVE_NEON)
+inline int32x4_t clamp255_v4(int32x4_t v, int32x4_t zero, int32x4_t v255) {
+    return vminq_s32(vmaxq_s32(v, zero), v255);
+}
+inline int64_t hsum_v4(int32x4_t v) {
+    return int64_t(vgetq_lane_s32(v, 0)) + int64_t(vgetq_lane_s32(v, 1))
+         + int64_t(vgetq_lane_s32(v, 2)) + int64_t(vgetq_lane_s32(v, 3));
+}
+#endif
+
+inline void accumulateSingleRow(const uint8_t* yRow, const uint8_t* uRow, const uint8_t* vRow,
+                                int x0, int xEnd, int yPixel, int uPixel, int vPixel,
+                                const jint* tables,
+                                int64_t& red, int64_t& green, int64_t& blue) {
+    const jint* luma = tables;
+    const jint* redV = tables + 256;
+    const jint* greenU = tables + 512;
+    const jint* greenV = tables + 768;
+    const jint* blueU = tables + 1024;
+    int sx = x0;
+    int64_t yOff = int64_t(sx) * yPixel;
+    int64_t uOff = int64_t(sx >> 1) * uPixel;
+    int64_t vOff = int64_t(sx >> 1) * vPixel;
+
+    if ((sx & 1) != 0 && sx < xEnd) {
+        int r, g, b;
+        yuvToRgb(yRow[yOff], uRow[uOff], vRow[vOff], tables, r, g, b);
+        red += r; green += g; blue += b;
+        ++sx;
+        yOff += yPixel;
+        uOff += uPixel;
+        vOff += vPixel;
     }
+
+    while (sx + 1 < xEnd) {
+        const int uVal = uRow[uOff];
+        const int vVal = vRow[vOff];
+        const int rv = redV[vVal] + 32768;
+        const int gg = greenU[uVal] + greenV[vVal] + 32768;
+        const int bu = blueU[uVal] + 32768;
+        const int l0 = luma[yRow[yOff]];
+        const int l1 = luma[yRow[yOff + yPixel]];
+        red += clamp255((l0 + rv) >> 16) + clamp255((l1 + rv) >> 16);
+        green += clamp255((l0 + gg) >> 16) + clamp255((l1 + gg) >> 16);
+        blue += clamp255((l0 + bu) >> 16) + clamp255((l1 + bu) >> 16);
+        sx += 2;
+        yOff += int64_t(yPixel) * 2;
+        uOff += uPixel;
+        vOff += vPixel;
+    }
+
+    if (sx < xEnd) {
+        int r, g, b;
+        yuvToRgb(yRow[yOff], uRow[uOff], vRow[vOff], tables, r, g, b);
+        red += r; green += g; blue += b;
+    }
+}
+
+void integerArea(const DirectPlane& y, const DirectPlane& u, const DirectPlane& v,
+                 const jint* tables, const Output& output,
+                 int left, int top, int width, int height, int rw, int rh) {
+    const int scaleX = width / rw;
+    const int scaleY = height / rh;
+    const double denominator = double(scaleX) * scaleY;
+    const jint* luma = tables;
+    const jint* redV = tables + 256;
+    const jint* greenU = tables + 512;
+    const jint* greenV = tables + 768;
+    const jint* blueU = tables + 1024;
+    const int yRowStride = y.row, yPixel = y.pixel;
+    const int uRowStride = u.row, uPixel = u.pixel;
+    const int vRowStride = v.row, vPixel = v.pixel;
+    const int64_t stepX = output.stepX;
+#if defined(VOLLEYCUT_HAVE_NEON)
+    // 4-lane int32 accumulators hold at most (scaleX * scaleY / 4) * 255 per lane.
+    const bool useNeon = int64_t(scaleX) * scaleY <= 8000000 && yPixel == 1;
+    const int32x4_t vZero = vdupq_n_s32(0);
+    const int32x4_t v255 = vdupq_n_s32(255);
+#endif
+
+    for (int dy = 0; dy < rh; ++dy) {
+        const int y0 = top + dy * scaleY;
+        const int yEnd = y0 + scaleY;
+        uint8_t* outPtr = output.rowStart(dy);
+        for (int dx = 0; dx < rw; ++dx, outPtr += stepX) {
+            const int x0 = left + dx * scaleX;
+            const int xEnd = x0 + scaleX;
+            int64_t red = 0, green = 0, blue = 0;
+#if defined(VOLLEYCUT_HAVE_NEON)
+            int32x4_t accR = vZero, accG = vZero, accB = vZero;
+#endif
+            int sy = y0;
+            if ((sy & 1) != 0 && sy < yEnd) {
+                accumulateSingleRow(
+                        y.data + int64_t(sy) * yRowStride,
+                        u.data + int64_t(sy >> 1) * uRowStride,
+                        v.data + int64_t(sy >> 1) * vRowStride,
+                        x0, xEnd, yPixel, uPixel, vPixel, tables, red, green, blue);
+                ++sy;
+            }
+
+            while (sy + 1 < yEnd) {
+                const uint8_t* yRow0 = y.data + int64_t(sy) * yRowStride;
+                const uint8_t* yRow1 = yRow0 + yRowStride;
+                const uint8_t* uRow = u.data + int64_t(sy >> 1) * uRowStride;
+                const uint8_t* vRow = v.data + int64_t(sy >> 1) * vRowStride;
+
+                int sx = x0;
+                int64_t yOff = int64_t(sx) * yPixel;
+                int64_t uOff = int64_t(sx >> 1) * uPixel;
+                int64_t vOff = int64_t(sx >> 1) * vPixel;
+
+                auto accumVerticalPair = [&]() {
+                    const int uVal = uRow[uOff];
+                    const int vVal = vRow[vOff];
+                    const int rv = redV[vVal] + 32768;
+                    const int gg = greenU[uVal] + greenV[vVal] + 32768;
+                    const int bu = blueU[uVal] + 32768;
+                    const int l0 = luma[yRow0[yOff]];
+                    const int l1 = luma[yRow1[yOff]];
+                    red += clamp255((l0 + rv) >> 16) + clamp255((l1 + rv) >> 16);
+                    green += clamp255((l0 + gg) >> 16) + clamp255((l1 + gg) >> 16);
+                    blue += clamp255((l0 + bu) >> 16) + clamp255((l1 + bu) >> 16);
+                };
+
+                if ((sx & 1) != 0 && sx < xEnd) {
+                    accumVerticalPair();
+                    ++sx;
+                    yOff += yPixel;
+                    uOff += uPixel;
+                    vOff += vPixel;
+                }
+
+#if defined(VOLLEYCUT_HAVE_NEON)
+                if (useNeon) {
+                    while (sx + 1 < xEnd) {
+                        const int uVal = uRow[uOff];
+                        const int vVal = vRow[vOff];
+                        const int rv = redV[vVal] + 32768;
+                        const int gg = greenU[uVal] + greenV[vVal] + 32768;
+                        const int bu = blueU[uVal] + 32768;
+                        const int32_t lumas[4] = {
+                                luma[yRow0[yOff]], luma[yRow0[yOff + 1]],
+                                luma[yRow1[yOff]], luma[yRow1[yOff + 1]]
+                        };
+                        const int32x4_t vl = vld1q_s32(lumas);
+                        accR = vaddq_s32(accR, clamp255_v4(vshrq_n_s32(vaddq_s32(vl, vdupq_n_s32(rv)), 16), vZero, v255));
+                        accG = vaddq_s32(accG, clamp255_v4(vshrq_n_s32(vaddq_s32(vl, vdupq_n_s32(gg)), 16), vZero, v255));
+                        accB = vaddq_s32(accB, clamp255_v4(vshrq_n_s32(vaddq_s32(vl, vdupq_n_s32(bu)), 16), vZero, v255));
+                        sx += 2;
+                        yOff += 2;
+                        uOff += uPixel;
+                        vOff += vPixel;
+                    }
+                } else
+#endif
+                {
+                    while (sx + 1 < xEnd) {
+                        const int uVal = uRow[uOff];
+                        const int vVal = vRow[vOff];
+                        const int rv = redV[vVal] + 32768;
+                        const int gg = greenU[uVal] + greenV[vVal] + 32768;
+                        const int bu = blueU[uVal] + 32768;
+                        const int l00 = luma[yRow0[yOff]];
+                        const int l01 = luma[yRow0[yOff + yPixel]];
+                        const int l10 = luma[yRow1[yOff]];
+                        const int l11 = luma[yRow1[yOff + yPixel]];
+                        red += clamp255((l00 + rv) >> 16) + clamp255((l01 + rv) >> 16)
+                             + clamp255((l10 + rv) >> 16) + clamp255((l11 + rv) >> 16);
+                        green += clamp255((l00 + gg) >> 16) + clamp255((l01 + gg) >> 16)
+                               + clamp255((l10 + gg) >> 16) + clamp255((l11 + gg) >> 16);
+                        blue += clamp255((l00 + bu) >> 16) + clamp255((l01 + bu) >> 16)
+                              + clamp255((l10 + bu) >> 16) + clamp255((l11 + bu) >> 16);
+                        sx += 2;
+                        yOff += int64_t(yPixel) * 2;
+                        uOff += uPixel;
+                        vOff += vPixel;
+                    }
+                }
+
+                if (sx < xEnd) {
+                    accumVerticalPair();
+                }
+                sy += 2;
+            }
+
+            if (sy < yEnd) {
+                accumulateSingleRow(
+                        y.data + int64_t(sy) * yRowStride,
+                        u.data + int64_t(sy >> 1) * uRowStride,
+                        v.data + int64_t(sy >> 1) * vRowStride,
+                        x0, xEnd, yPixel, uPixel, vPixel, tables, red, green, blue);
+            }
+
+#if defined(VOLLEYCUT_HAVE_NEON)
+            if (useNeon) {
+                red += hsum_v4(accR);
+                green += hsum_v4(accG);
+                blue += hsum_v4(accB);
+            }
+#endif
+            putPixel(outPtr, red / denominator, green / denominator, blue / denominator);
+        }
+    }
+}
+
+struct FlatSpans {
+    std::vector<int> first;
+    std::vector<int> offset;
+    std::vector<int> count;
+    std::vector<double> weights;
 };
 
-struct Span { int first; std::vector<double> weights; };
-std::vector<Span> spans(int source, int target) {
-    std::vector<Span> result(target);
+FlatSpans buildSpans(int source, int target) {
+    FlatSpans result;
+    result.first.resize(target);
+    result.offset.resize(target);
+    result.count.resize(target);
+    result.weights.reserve(size_t(source) + size_t(target) * 2);
     const double scale = double(source) / target;
     for (int i = 0; i < target; ++i) {
-        const double start = i * scale, end = std::min(double(source), (i + 1) * scale);
-        Span& span = result[i];
-        span.first = static_cast<int>(std::floor(start));
-        const int last = static_cast<int>(std::ceil(end));
-        span.weights.resize(last - span.first);
-        for (int k = 0; k < last - span.first; ++k) {
-            const int pixel = span.first + k;
-            span.weights[k] = std::max(0.0, std::min(end, double(pixel + 1)) - std::max(start, double(pixel)));
+        const double start = i * scale;
+        const double end = std::min(double(source), (i + 1) * scale);
+        const int first = static_cast<int>(std::floor(start));
+        const int count = static_cast<int>(std::ceil(end)) - first;
+        result.first[i] = first;
+        result.offset[i] = static_cast<int>(result.weights.size());
+        result.count[i] = count;
+        for (int k = 0; k < count; ++k) {
+            const int pixel = first + k;
+            result.weights.push_back(std::max(0.0, std::min(end, double(pixel + 1)) - std::max(start, double(pixel))));
         }
     }
     return result;
 }
 
-void integerArea(const Plane& y, const Plane& u, const Plane& v, const Color& color,
-                 const Output& output, int left, int top, int width, int height, int rw, int rh) {
-    const int scaleX = width / rw, scaleY = height / rh;
-    const double denominator = double(scaleX) * scaleY;
+void weightedArea(const DirectPlane& y, const DirectPlane& u, const DirectPlane& v,
+                  const jint* tables, const Output& output,
+                  int left, int top, int width, int height, int rw, int rh) {
+    const FlatSpans columns = buildSpans(width, rw);
+    const FlatSpans rows = buildSpans(height, rh);
+    const double denominator = (double(width) / rw) * (double(height) / rh);
+    const jint* luma = tables;
+    const jint* redV = tables + 256;
+    const jint* greenU = tables + 512;
+    const jint* greenV = tables + 768;
+    const jint* blueU = tables + 1024;
+    const int yRowStride = y.row, yPixel = y.pixel;
+    const int uRowStride = u.row, uPixel = u.pixel;
+    const int vRowStride = v.row, vPixel = v.pixel;
+    const int64_t stepX = output.stepX;
+    const double* rowWeightsAll = rows.weights.data();
+    const double* colWeightsAll = columns.weights.data();
+
     for (int dy = 0; dy < rh; ++dy) {
-        for (int dx = 0; dx < rw; ++dx) {
-            int64_t red = 0, green = 0, blue = 0;
-            const int x0 = left + dx * scaleX, y0 = top + dy * scaleY;
-            for (int sy = y0; sy < y0 + scaleY; ++sy) {
-                for (int sx = x0; sx < x0 + scaleX; ++sx) {
+        const int rowFirst = rows.first[dy];
+        const int rowCount = rows.count[dy];
+        const double* rowWeights = rowWeightsAll + rows.offset[dy];
+        uint8_t* outPtr = output.rowStart(dy);
+        for (int dx = 0; dx < rw; ++dx, outPtr += stepX) {
+            const int colCount = columns.count[dx];
+            const double* colWeights = colWeightsAll + columns.offset[dx];
+            const int sxStart = left + columns.first[dx];
+            double red = 0.0, green = 0.0, blue = 0.0;
+            for (int iy = 0; iy < rowCount; ++iy) {
+                const int sy = top + rowFirst + iy;
+                const double wy = rowWeights[iy];
+                const uint8_t* yRow = y.data + int64_t(sy) * yRowStride;
+                const uint8_t* uRow = u.data + int64_t(sy >> 1) * uRowStride;
+                const uint8_t* vRow = v.data + int64_t(sy >> 1) * vRowStride;
+                int ix = 0;
+                int sx = sxStart;
+                int64_t yOff = int64_t(sx) * yPixel;
+                int64_t uOff = int64_t(sx >> 1) * uPixel;
+                int64_t vOff = int64_t(sx >> 1) * vPixel;
+
+                if ((sx & 1) != 0 && ix < colCount) {
                     int r, g, b;
-                    color.rgb(y.at(sx, sy), u.at(sx / 2, sy / 2), v.at(sx / 2, sy / 2), r, g, b);
-                    red += r; green += g; blue += b;
+                    yuvToRgb(yRow[yOff], uRow[uOff], vRow[vOff], tables, r, g, b);
+                    const double w = wy * colWeights[ix];
+                    red += r * w; green += g * w; blue += b * w;
+                    ++ix; ++sx;
+                    yOff += yPixel; uOff += uPixel; vOff += vPixel;
+                }
+
+                while (ix + 1 < colCount) {
+                    const int uVal = uRow[uOff];
+                    const int vVal = vRow[vOff];
+                    const int rv = redV[vVal] + 32768;
+                    const int gg = greenU[uVal] + greenV[vVal] + 32768;
+                    const int bu = blueU[uVal] + 32768;
+
+                    const int l0 = luma[yRow[yOff]];
+                    const double w0 = wy * colWeights[ix];
+                    red += clamp255((l0 + rv) >> 16) * w0;
+                    green += clamp255((l0 + gg) >> 16) * w0;
+                    blue += clamp255((l0 + bu) >> 16) * w0;
+
+                    const int l1 = luma[yRow[yOff + yPixel]];
+                    const double w1 = wy * colWeights[ix + 1];
+                    red += clamp255((l1 + rv) >> 16) * w1;
+                    green += clamp255((l1 + gg) >> 16) * w1;
+                    blue += clamp255((l1 + bu) >> 16) * w1;
+
+                    ix += 2; sx += 2;
+                    yOff += int64_t(yPixel) * 2;
+                    uOff += uPixel; vOff += vPixel;
+                }
+
+                if (ix < colCount) {
+                    int r, g, b;
+                    yuvToRgb(yRow[yOff], uRow[uOff], vRow[vOff], tables, r, g, b);
+                    const double w = wy * colWeights[ix];
+                    red += r * w; green += g * w; blue += b * w;
                 }
             }
-            output.put(dx, dy, red / denominator, green / denominator, blue / denominator);
+            putPixel(outPtr, red / denominator, green / denominator, blue / denominator);
         }
-    }
-}
-
-void weightedArea(const Plane& y, const Plane& u, const Plane& v, const Color& color,
-                  const Output& output, int left, int top, int width, int height, int rw, int rh) {
-    const auto columns = spans(width, rw), rows = spans(height, rh);
-    const double denominator = (double(width) / rw) * (double(height) / rh);
-    for (int dy = 0; dy < rh; ++dy) for (int dx = 0; dx < rw; ++dx) {
-        double red = 0, green = 0, blue = 0;
-        const auto& row = rows[dy]; const auto& col = columns[dx];
-        for (size_t iy = 0; iy < row.weights.size(); ++iy) {
-            const int sy = top + row.first + static_cast<int>(iy);
-            for (size_t ix = 0; ix < col.weights.size(); ++ix) {
-                const int sx = left + col.first + static_cast<int>(ix);
-                int r, g, b;
-                color.rgb(y.at(sx, sy), u.at(sx / 2, sy / 2), v.at(sx / 2, sy / 2), r, g, b);
-                const double weight = row.weights[iy] * col.weights[ix];
-                red += r * weight; green += g * weight; blue += b * weight;
-            }
-        }
-        output.put(dx, dy, red / denominator, green / denominator, blue / denominator);
     }
 }
 } // namespace
@@ -147,20 +417,24 @@ Java_com_volleycut_video_NativeYuvArea_resample(JNIEnv* env, jclass,
             || int64_t(ow) * oh * 4 != env->GetArrayLength(rgba)) {
         invalid(env, "Invalid area conversion geometry"); return;
     }
-    Plane y{}, u{}, v{};
+    DirectPlane y{}, u{}, v{};
     const int lastX = left + width - 1, lastY = top + height - 1;
-    if (!plane(env, yBuffer, yRow, yPixel, yLimit, lastX, lastY, y)
-            || !plane(env, uBuffer, uRow, uPixel, uLimit, lastX / 2, lastY / 2, u)
-            || !plane(env, vBuffer, vRow, vPixel, vLimit, lastX / 2, lastY / 2, v)) return;
-    Color color{}; env->GetIntArrayRegion(tables, 0, 1280, color.table);
+    if (!resolveBoundedPlane(env, yBuffer, yRow, yPixel, yLimit, lastX, lastY, y)
+            || !resolveBoundedPlane(env, uBuffer, uRow, uPixel, uLimit, lastX / 2, lastY / 2, u)
+            || !resolveBoundedPlane(env, vBuffer, vRow, vPixel, vLimit, lastX / 2, lastY / 2, v)) return;
+    jint colorTables[1280];
+    env->GetIntArrayRegion(tables, 0, 1280, colorTables);
     if (env->ExceptionCheck()) return;
-    jbyte* bytes = env->GetByteArrayElements(rgba, nullptr);
-    if (!bytes) return;
-    Output output{reinterpret_cast<uint8_t*>(bytes), ow, oh, rotation};
+
+    const size_t outBytes = size_t(ow) * size_t(oh) * 4;
+    thread_local std::vector<uint8_t> scratch;
+    ScopedScratch<uint8_t, 262144> outBuf(scratch, outBytes);
+
+    Output output(outBuf.data(), ow, oh, rotation);
     if (width % rw == 0 && height % rh == 0) {
-        integerArea(y, u, v, color, output, left, top, width, height, rw, rh);
+        integerArea(y, u, v, colorTables, output, left, top, width, height, rw, rh);
     } else {
-        weightedArea(y, u, v, color, output, left, top, width, height, rw, rh);
+        weightedArea(y, u, v, colorTables, output, left, top, width, height, rw, rh);
     }
-    env->ReleaseByteArrayElements(rgba, bytes, 0);
+    env->SetByteArrayRegion(rgba, 0, static_cast<jsize>(outBytes), reinterpret_cast<const jbyte*>(outBuf.data()));
 }
