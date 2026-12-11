@@ -1,4 +1,4 @@
-import { VideoSampleSink } from "mediabunny";
+import { createSparseVideoSource } from "./sparse-video-source";
 import { runtimeAssetUrl } from "../runtime-assets";
 import { parseNeuralConfig, parseNeuralManifest, verifiedAsset } from "./rally-model";
 import { applyNeuralServingDecision, neuralServingDecision, neuralServingSelection, parseNeuralServingManifest,
@@ -40,9 +40,10 @@ export async function inferNeuralServingSideOutput(media: OpenedMedia, roi: Norm
     if (!embedding) {
       const times = servingEmbeddingTimes(specialist.candidates.map(candidate => candidate.anchor), media.info.duration);
       embedding = { times, tokens: new Float32Array(times.length * 3840), quality: new Float32Array(times.length * 6) } satisfies EmbeddingSequence;
-      const sink = new VideoSampleSink(media.videoTrack, { hardwareAcceleration: "prefer-hardware" });
+      const targets = Array.from(times);
+      const sink = createSparseVideoSource(media.videoTrack, targets, "prefer-hardware", signal);
       let row = 0;
-      for await (const sample of nearestSamplesAtTimestampsFromSequentialPass(sink, Array.from(times), () => signal?.throwIfAborted(), media.info.duration)) {
+      for await (const sample of nearestSamplesAtTimestampsFromSequentialPass(sink, targets, () => signal?.throwIfAborted(), media.info.duration)) {
         if (!sample) throw new Error("The video decoder omitted a serving-side image sample.");
         try {
           if (Math.abs(sample.timestamp - times[row]) > .25 + 1e-9) throw new Error("Serving-side image timing is too sparse.");

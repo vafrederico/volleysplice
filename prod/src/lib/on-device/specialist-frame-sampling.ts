@@ -1,4 +1,4 @@
-import { VideoSampleSink } from "mediabunny";
+import { createSparseVideoSource } from "./sparse-video-source.ts";
 
 import type { OpenedMedia } from "./media.ts";
 import {
@@ -87,9 +87,7 @@ export async function sampleSpecialistFramesSequentially(
     servingSide: new Map(),
     sideSwitch: new Map(),
   };
-  const sink = new VideoSampleSink(media.videoTrack, {
-    hardwareAcceleration: "prefer-hardware",
-  });
+  const sink = createSparseVideoSource(media.videoTrack, requested, "prefer-hardware", signal);
   const iterator = samplesAtTimestampsFromSequentialPass(
     sink,
     requested,

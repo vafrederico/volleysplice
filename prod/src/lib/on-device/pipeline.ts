@@ -6,6 +6,7 @@ import {
   type AnalysisWindow,
 } from "./analysis-window";
 import { extractAudioFeatures } from "./audio-features";
+import { awaitWithAbort } from "./abortable";
 import {
   audioFeatureCacheKey,
   FEATURE_CACHE_CHUNK_ROWS,
@@ -35,10 +36,13 @@ import {
   type OnDeviceRuntimeVariant,
 } from "./runtime-variants";
 import {
+  type ImageSamplingPlan,
   nearestSamplesAtTimestampsFromSequentialPass,
+  sampleMotionAndImages,
   samplesAtTimestampsFromSequentialPass,
 } from "./sequential-samples";
 import { nearestFrameTimestamps } from "./nearest-frame-timestamps";
+import { createSparseVideoSource } from "./sparse-video-source";
 import { visualCrop } from "./visual-crop";
 import type {
   AnalysisProgress,
@@ -194,6 +198,7 @@ export async function extractBrowserFeatures(
   onProgress?: (progress: AnalysisProgress) => void,
   cacheSource?: LocalFeatureSource,
   options: FeatureExtractionOptions = {},
+  images?: ImageSamplingPlan<VideoSample>,
 ): Promise<ExtractedBrowserFeatures> {
   const detailedProfiling = options.detailedProfiling ?? true;
   const areaNearest = options.visualPreprocessing === "opencv-area-nearest-grid-v1";
@@ -324,6 +329,13 @@ export async function extractBrowserFeatures(
   const times: number[] = Array.from(cachedTimes);
   const rows: Float32Array[] = rowsFromValues(cachedValues, cachedRows);
   let decoded = cachedRows;
+  let imagesSampled = false;
+  const countDecodedFrame = () => {
+    options.signal?.throwIfAborted();
+    timingTotals.decodedSourceFrames = (timingTotals.decodedSourceFrames ?? 0) + 1;
+  };
+  const sequentialSource = (targets: readonly number[]) =>
+    createSparseVideoSource(media.videoTrack, targets, decoderAcceleration, options.signal, countDecodedFrame);
   if (!cachedComplete) {
     const resumeAfter = cachedRows > 0 ? cachedTimes[cachedRows - 1] : -Infinity;
     const warmupStart = Math.max(
@@ -429,9 +441,6 @@ export async function extractBrowserFeatures(
         timingTotals.workerActive = true;
         timingTotals.openCvLoadMs += workerClient.openCvLoadMs;
         timingTotals.reductionKernelLoadMs += workerClient.reductionKernelLoadMs;
-        const sink = new VideoSampleSink(media.videoTrack, {
-          hardwareAcceleration: decoderAcceleration,
-        });
         const requestedTimestamps = Array.from(
           analysisTimestampsBetween(
             media.info.duration,
@@ -447,18 +456,17 @@ export async function extractBrowserFeatures(
         const selectSequential = areaNearest
           ? nearestSamplesAtTimestampsFromSequentialPass
           : samplesAtTimestampsFromSequentialPass;
-        const sampleIterator = decodeStrategy === "sequential"
-          ? selectSequential(sink, requestedTimestamps, () => {
-              timingTotals.decodedSourceFrames =
-                (timingTotals.decodedSourceFrames ?? 0) + 1;
-            }, analysisWindow.end)
-          : sink.samplesAtTimestamps(sparseTimestamps);
+        const sampleIterator = decodeStrategy !== "sequential"
+          ? new VideoSampleSink(media.videoTrack, { hardwareAcceleration: decoderAcceleration }).samplesAtTimestamps(sparseTimestamps)
+          : images && areaNearest
+            ? sampleMotionAndImages(sequentialSource, requestedTimestamps, analysisWindow.end, images, () => {})
+            : selectSequential(sequentialSource(requestedTimestamps), requestedTimestamps, () => {}, analysisWindow.end);
         const pendingFeatures: Promise<WorkerFeatureResult>[] = [];
         const consumeOldest = async () => {
           const pending = pendingFeatures.shift();
           if (!pending) return;
           const waitStartedAt = detailedProfiling ? performance.now() : 0;
-          const result = await pending;
+          const result = await awaitWithAbort(pending, options.signal);
           if (detailedProfiling) {
             timingTotals.workerBlockingMs += performance.now() - waitStartedAt;
           }
@@ -486,14 +494,18 @@ export async function extractBrowserFeatures(
               if (areaNearest) throw new Error("The video decoder omitted a selected analysis frame.");
               continue;
             }
-            const frame = sample.toVideoFrame();
             const metadata = {
               timestamp: areaNearest ? timestamp : sample.timestamp,
               duration: sample.duration,
               rotation: sample.rotation,
               crop,
             };
-            sample.close();
+            let frame: VideoFrame;
+            try {
+              frame = sample.toVideoFrame();
+            } finally {
+              sample.close();
+            }
             const pending = workerClient.extract(frame, metadata);
             // Observe early rejection while the decoder or image worker is
             // still busy. consumeOldest propagates the error in row order.
@@ -502,6 +514,7 @@ export async function extractBrowserFeatures(
             if (pendingFeatures.length >= workerClient.maxInFlight) await consumeOldest();
           }
           while (pendingFeatures.length > 0) await consumeOldest();
+          imagesSampled = areaNearest && decodeStrategy === "sequential";
         } finally {
           const settling = Promise.allSettled(pendingFeatures);
           workerClient.dispose();
@@ -606,6 +619,12 @@ export async function extractBrowserFeatures(
     }
   }
   if (rows.length === 0) throw new Error("The video decoder returned no analysis frames.");
+  if (images && !imagesSampled) {
+    // A complete visual checkpoint (e.g. switching neural models) or the
+    // canvas fallback has no worker pass to share with the image encoder.
+    const iterator = sampleMotionAndImages(sequentialSource, [], analysisWindow.end, images, () => {});
+    await iterator.next();
+  }
 
   const timeValues = Float64Array.from(times);
   const visual = new Float32Array(rows.length * FRAME_FEATURE_NAMES.length);

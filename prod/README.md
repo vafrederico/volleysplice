@@ -18,6 +18,7 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 ### Browser execution and persistence
 
 - **Workers & WASM:** OpenCV runs in a dedicated worker; feature reductions and FFmpeg-compatible audio resampling run in bundled WASM; neural inference runs in a worker using the portable ONNX graph (WebGPU when available, falling back to WASM). The legacy ensemble runs on CPU.
+- **Video processing** shares one decode between 2 Hz neural images and 4 Hz motion features. Their sampling windows and caches remain independent. Browsers reporting at least 8 GiB of memory and 8 logical processors can split motion processing across two workers. Progressive AVC in MP4 and QuickTime can skip disposable pictures between samples and seek across unused groups of pictures. Other inputs and decoder failures use the regular Mediabunny path.
 - **Queueing:** Multiple projects can be queued; one extracts features at a time while completed projects stay openable from the top-bar project selector.
 - **Storage:** Visual checkpoints, completed audio features, project metadata, and inference results live in IndexedDB; edit drafts live in `localStorage`. Deleting a project removes its cached features, inference, and draft.
 - **Source identity & reconnecting:** Raw video bytes are never copied into storage, so after a browser restart you only reconnect the local file—no reanalysis needed.
@@ -37,7 +38,7 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 ## Score tracking and serving-side models
 
 - **Serving-side & side-switch pass:** Immediately after rally inference, the browser extracts fixed-window features around each included rally start, saves the raw 237-column `SERVSIDE237-FLIGHT` matrix and verdict evidence, and does not rerun when ignored ranges or rally inclusion change. Compatible older projects can generate this cache on demand once the source is reconnected.
-  - Serving-side timestamps and optional team side-switch timestamps share one full sequential video pass; only needed frames convert to each model's pixel format, and feature extraction/inference stay independent.
+  - Serving-side timestamps and optional team side-switch timestamps share one decode schedule. Both keep their preceding-frame rule, and only the needed frames convert to each model's pixel format.
   - Serving-side inference always runs; team side-switch inference is a new-project toggle (default off for formats that don't switch sides).
   - For **Balanced** and **Maximum coverage**, the browser loads the matching centered serving-side head from `runtime/serving-models` (frozen 98%-target policy requiring all three seeds to accept and agree) and reuses the rally encoder's image features (or re-extracts needed windows on restored projects). **Legacy model** keeps the fixed-flight classifier. The independent serve/no-serve gate applies to all three choices, and switching rally models invalidates incompatible serving-side caches.
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
@@ -48,6 +49,18 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 - `npm run test:review-persistence` — storage tests and headless real-editor regression tests (score preference save, unmount, reopen, export queue options) using JSDOM and Vite middleware without serving the app or encoding video.
 - `npm run build` — TypeScript check and verified static build (checks serving-head assets, policies, and encoder pairings; `models/serving-side/export-validation.json` records export parity).
 - `npm run test:web` (from repo root) — shared web unit test suite.
+
+### Timing local analysis
+
+From `prod/`, run `npm run prepare-assets` and then `node scripts/benchmark-analysis.mjs`.
+Set `WEB_BENCH_INPUT` to a local video, `WEB_BENCH_BROWSER` to a Chromium executable
+and `WEB_BENCH_HARNESS` to a directory containing an installation of `playwright-core`.
+The runner bundles the pipeline in memory, intercepts the browser's requests locally and
+starts with fresh storage. It times rally analysis and score specialists, excluding file
+selection, probing, editor persistence and output hashing. Use the same browser, video,
+model, and window for each revision. Compare the per-field hashes before comparing times.
+Set `WEB_BENCH_CACHE=1` to check a repeat run in the same browser context.
+Keep inputs and benchmark output outside Git.
 
 ## Run locally
 
