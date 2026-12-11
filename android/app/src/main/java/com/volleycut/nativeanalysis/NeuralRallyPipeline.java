@@ -33,6 +33,17 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
         );
     }
 
+    /**
+     * Identical MobileNetV3 encoder options for both shared and independent paths so FP32
+     * embeddings stay bit-identical across decode modes while leaving CPU headroom for
+     * concurrent parallel video decoders and speculative audio.
+     */
+    static OrtSession.SessionOptions createEncoderSessionOptions() throws OrtException {
+        return createSessionOptions(
+                Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2))
+        );
+    }
+
     static OrtSession.SessionOptions createSessionOptions(int intraOpThreads) throws OrtException {
         OrtSession.SessionOptions options = new OrtSession.SessionOptions();
         try {
@@ -56,7 +67,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             AnalysisTypes.ProgressListener progress) throws Exception {
         if(servingEmbedding!=null && Arrays.stream(needed).allMatch(t -> Arrays.binarySearch(servingEmbedding.times(),t)>=0)) return servingEmbedding;
         OrtEnvironment env=OrtEnvironment.getEnvironment();
-        try(OrtSession.SessionOptions options=createSessionOptions()) {
+        try(OrtSession.SessionOptions options=createEncoderSessionOptions()) {
             JSONObject videoSpec=new JSONObject().put("id",modelId()+"-serving").put("videoUri",uri.toString())
                 .put("imageSize",224).put("sampleFps",2).put("seconds",duration).put("startSeconds",needed[0])
                 .put("requestedTimes",new JSONArray(needed)).put("dynamicPoolWeights",true)
@@ -179,7 +190,8 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                     profile.put("neural/shared_video_span",video.getDouble("totalMs"));
                 } else {
                     progress.onProgress("inference", .65, "Loading the selected image model; reusing cached motion and audio features");
-                    try(OrtSession encoder=env.createSession(model("-encoder-fp32.onnx").toString(),options)) {
+                    try(OrtSession.SessionOptions encoderOptions=createEncoderSessionOptions();
+                        OrtSession encoder=env.createSession(model("-encoder-fp32.onnx").toString(),encoderOptions)) {
                         profile.put("neural/encoder_load",ms(stage));
                         video=NeuralVideoEncoder.run(context,encoder,env,file("unused"),root,videoSpec,cancelled,
                                 (fraction, detail) -> progress.onProgress("inference", .65 + .30 * fraction, detail));

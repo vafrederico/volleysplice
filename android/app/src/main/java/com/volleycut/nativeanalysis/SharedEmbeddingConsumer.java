@@ -188,9 +188,9 @@ final class SharedEmbeddingConsumer implements SharedVideoFrameConsumer {
 
     private void encode() {
         Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
-        // Use 1 intra-op thread during shared decoding so MobileNetV3 runs concurrently in the
-        // background without competing with parallel video chunk decoders and speculative audio.
-        try (OrtSession.SessionOptions options = NeuralRallyPipeline.createSessionOptions(1)) {
+        // Match NeuralRallyPipeline's independent encoder session options so shared and
+        // independent decoding produce bit-identical FP32 embeddings with low CPU contention.
+        try (OrtSession.SessionOptions options = NeuralRallyPipeline.createEncoderSessionOptions()) {
             OrtEnvironment env = OrtEnvironment.getEnvironment();
             long start = System.nanoTime();
             File tokensFile = new File(root, id + "-tokens.f32");
