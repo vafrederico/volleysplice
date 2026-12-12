@@ -1,12 +1,15 @@
 import {
   ALL_FORMATS,
   BlobSource,
+  CustomSource,
   Input,
   UrlSource,
   type InputAudioTrack,
   type InputVideoTrack,
 } from "mediabunny";
 
+import { isIosBrowser } from "./browser-support.ts";
+import { createFileStreamReader } from "./file-stream.ts";
 import type { OnDeviceMediaInfo } from "./types";
 
 export type OpenedMedia = {
@@ -78,14 +81,43 @@ async function probeMedia(input: Input, messages: ProbeMessages): Promise<Opened
   }
 }
 
-export function openLocalMedia(file: File): Promise<OpenedMedia> {
-  return probeMedia(new Input({
-    source: new BlobSource(file, { maxCacheSize: MAX_SOURCE_CACHE_SIZE }),
-    formats: ALL_FORMATS,
-  }), {
-    unreadable: "This browser cannot read the selected media container.",
-    noVideo: "The selected file has no video track.",
-  });
+function isDesktopMacChrome() {
+  if (typeof navigator === "undefined" || isIosBrowser()) return false;
+  const { userAgent } = navigator;
+  return /Macintosh/.test(userAgent) && /\bChrome\/\d/.test(userAgent)
+    && !/\b(?:Edg|OPR|Vivaldi|Chromium)\//.test(userAgent);
+}
+
+export async function openLocalMedia(
+  file: File,
+  options?: { analyzeAudio: boolean; signal?: AbortSignal },
+): Promise<OpenedMedia> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
+  // Reopening sparse AAC ranges stalled for over a second each in macOS
+  // Chrome. Other browsers and non-analysis callers keep the default cache.
+  const streaming = options?.analyzeAudio && isDesktopMacChrome() && typeof file.stream === "function";
+  // Use high-latency prefetch to group nearby requests. Both tracks share
+  // the same local File and cache. No network requests are made.
+  const source = streaming ? new CustomSource({
+    getSize: () => file.size,
+    ...createFileStreamReader(file),
+    prefetchProfile: "network",
+    // Allow room for two 8 MiB read-ahead windows per track.
+    maxCacheSize: 32 * 1024 * 1024,
+  }) : new BlobSource(file, { maxCacheSize: MAX_SOURCE_CACHE_SIZE });
+  const input = new Input({ source, formats: ALL_FORMATS });
+  // The caller can only dispose the input itself once probing has completed.
+  const close = () => input.dispose();
+  signal?.addEventListener("abort", close, { once: true });
+  try {
+    return await probeMedia(input, {
+      unreadable: "This browser cannot read the selected media container.",
+      noVideo: "The selected file has no video track.",
+    });
+  } finally {
+    signal?.removeEventListener("abort", close);
+  }
 }
 
 export function openUrlMedia(

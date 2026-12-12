@@ -320,10 +320,7 @@ function WebApp() {
   const activeJobRef = useRef<string | null>(null);
   const activeProjectWorkRef = useRef<QueuedProjectWork | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
-  const activeMediaRef = useRef<{
-    projectId: string;
-    media: OpenedMedia;
-  } | null>(null);
+  const activeMediaRef = useRef<OpenedMedia | null>(null);
   const deletedProjectInstancesRef = useRef(new Set<string>());
   const previewUrlRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
@@ -386,7 +383,8 @@ function WebApp() {
       exportTargetRequestsRef.current.delete(project.id);
       exportQueueRef.current = exportQueueRef.current.filter((job) => job.projectId !== project.id || job.projectInstanceId === project.instanceId);
       setExportJobs([...exportJobsRef.current.values()]);
-      if (activeMediaRef.current?.projectId === project.id) activeAbortRef.current?.abort();
+      const active = activeProjectWorkRef.current;
+      if (active?.id === project.id && active.instanceId === current.instanceId) activeAbortRef.current?.abort();
     }
     replaceProject(project);
   }
@@ -847,7 +845,7 @@ function WebApp() {
     return () => {
       mountedRef.current = false;
       activeAbortRef.current?.abort();
-      activeMediaRef.current?.media.input.dispose();
+      activeMediaRef.current?.input.dispose();
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
       for (const url of videoUrlsRef.current.values()) URL.revokeObjectURL(url);
       videoUrlsRef.current.clear();
@@ -1173,7 +1171,7 @@ function WebApp() {
       releaseWakeLock = await holdScreenWakeLock(setWakeLockState);
       abort.signal.throwIfAborted();
       media = await openLocalMedia(work.sourceFile);
-      activeMediaRef.current = { projectId, media };
+      activeMediaRef.current = media;
       abort.signal.throwIfAborted();
       await runScoreStages(project, media, abort);
     } catch (cause) {
@@ -1240,8 +1238,11 @@ function WebApp() {
       });
       releaseWakeLock = await holdScreenWakeLock(setWakeLockState);
       abort.signal.throwIfAborted();
-      opened = await openLocalMedia(sourceFile);
-      activeMediaRef.current = { projectId: projectIdToRun, media: opened };
+      opened = await openLocalMedia(sourceFile, {
+        analyzeAudio: project.info.hasAudio && project.info.canDecodeAudio,
+        signal: abort.signal,
+      });
+      activeMediaRef.current = opened;
       abort.signal.throwIfAborted();
       const result = await analyzeOpenedMedia(
         opened,
@@ -1393,9 +1394,11 @@ function WebApp() {
     if (!mountedRef.current || !projectsRef.current.some(
       (project) => project.id === selectedProject.id && project.instanceId === selectedProject.instanceId,
     )) return;
-    if (activeMediaRef.current?.projectId === selectedProject.id) {
+    // The active job already owns the file while its input is being probed.
+    const active = activeProjectWorkRef.current;
+    if (active?.id === selectedProject.id && active.instanceId === selectedProject.instanceId) {
       activeAbortRef.current?.abort();
-      activeMediaRef.current.media.input.dispose();
+      activeMediaRef.current?.input.dispose();
     }
     setQueueIds((current) => current.filter((id) => id !== selectedProject.id));
     queuedProjectWorkRef.current.delete(selectedProject.id);
