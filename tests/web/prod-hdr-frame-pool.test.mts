@@ -64,12 +64,24 @@ test("HDR lanes respect hardware capacity and skip unsupported tracks", async t 
   for (const [width, cores, memory] of [[1920, 2, 8], [1920, 16, 2], [0, 16, 8], [NaN, 16, 8]]) {
     assert.equal(hdrWorkerCount(width, 1080, cores, memory), 0);
   }
-  for (const track of [media("avc"), media("hevc", "bt709"), media("hevc", "hlg", true)]) {
+  for (const track of [
+    media("avc"), media("hevc", "bt709"), media("hevc", "hlg", true),
+    media("av1", "bt709"), media("av1", "unknown"), media("av1", "hlg", true),
+  ]) {
     assert.equal(await createHdrFramePool(track), undefined);
   }
   navigator.deviceMemory = 0;
   assert.equal(await createHdrFramePool(media()), undefined);
   assert.equal(workers.length, 0);
+});
+
+test("opaque AV1 with HLG or PQ uses the shared HDR pool", async t => {
+  browser(t);
+  for (const transfer of ["hlg", "pq"]) {
+    const pool = await createHdrFramePool(media("av1", transfer));
+    assert.ok(pool, transfer);
+    t.after(pool.dispose);
+  }
 });
 
 test("changed resolution and non-square pixels bypass conversion without borrowing a frame", async t => {

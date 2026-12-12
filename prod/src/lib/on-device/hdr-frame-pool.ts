@@ -13,7 +13,9 @@ export function hdrWorkerCount(width: number, height: number, cores: number, mem
 
 export async function createHdrFramePool(media: OpenedMedia, signal?: AbortSignal, onFrame?: () => void,
   onWait?: (milliseconds: number) => void) {
-  if (media.info.videoCodec !== "hevc" || typeof Worker === "undefined" ||
+  const { videoCodec } = media.info;
+  if (videoCodec !== "hevc" && videoCodec !== "av1") return;
+  if (typeof Worker === "undefined" ||
       typeof OffscreenCanvas === "undefined" || typeof VideoFrame === "undefined") return;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0;
   const depth = hdrWorkerCount(media.info.width, media.info.height, navigator.hardwareConcurrency, memory);
