@@ -1,3 +1,5 @@
+import { awaitWithAbort } from "./abortable.ts";
+
 export type TimestampedClosableSample<Sample> = {
   timestamp: number;
   clone(): Sample;
@@ -8,6 +10,71 @@ export type SequentialSampleSource<Sample> = {
   samples(startTimestamp?: number, endTimestamp?: number): AsyncGenerator<Sample, void, unknown>;
 };
 
+export type SelectedFrameProcessor<Sample> = {
+  depth: number;
+  /** Release queued originals if preparation stops during a decoder wait. */
+  fallback?: AbortSignal;
+  onWait?: (milliseconds: number) => void;
+  /** Own the supplied clone and return an independently closable result. */
+  prepare(sample: Sample): Promise<Sample>;
+};
+
+// The selector lends samples until its next iteration. Adjacent targets can
+// select the very same picture, even across the image and motion schedules.
+// Use object identity here: two distinct source pictures can share a PTS.
+async function* prepareSelectedFrames<Sample extends TimestampedClosableSample<Sample>>(
+  selected: AsyncGenerator<Sample | null, void, unknown>,
+  processor: SelectedFrameProcessor<Sample>,
+): AsyncGenerator<Sample | null, void, unknown> {
+  const pending: { source: Sample | null; copies: number; result: Promise<Sample | null> }[] = [];
+  async function* oldest() {
+    const entry = pending.shift()!;
+    const start = processor.onWait ? performance.now() : 0;
+    const frame = await entry.result;
+    try {
+      processor.onWait?.(performance.now() - start);
+      for (let i = 0; i < entry.copies; i++) yield frame?.clone() ?? null;
+    } finally {
+      frame?.close();
+    }
+  }
+  try {
+    while (true) {
+      const next = selected.next();
+      // A decoder can be blocked by the very surfaces the pool returned
+      // on failure. Drain them before waiting for the next picture again.
+      if (pending.length && processor.fallback) {
+        try {
+          await awaitWithAbort(next, processor.fallback);
+        } catch (error) {
+          if (error !== processor.fallback.reason) throw error;
+          while (pending.length) yield* oldest();
+        }
+      }
+      const row = await next;
+      if (row.done) break;
+      const source = row.value;
+      const last = pending.at(-1);
+      if (last && last.source === source) {
+        last.copies++;
+        continue;
+      }
+      while (pending.length && (pending.length >= processor.depth || processor.fallback?.aborted)) yield* oldest();
+      if (processor.fallback?.aborted) {
+        yield source?.clone() ?? null;
+        continue;
+      }
+      const result = source ? processor.prepare(source.clone()) : Promise.resolve(null);
+      void result.catch(() => {}); // Observed in presentation order.
+      pending.push({ source, copies: 1, result });
+    }
+    while (pending.length) yield* oldest();
+  } finally {
+    for (const entry of pending) void entry.result.then(frame => frame?.close(), () => {});
+    await selected.return(undefined);
+  }
+}
+
 async function* selectFromSequentialPass<
   Sample extends TimestampedClosableSample<Sample>,
 >(
@@ -17,6 +84,7 @@ async function* selectFromSequentialPass<
   exclusiveEnd: number | undefined,
   nearest: boolean,
   targetEnd?: (index: number) => number,
+  borrow = false,
 ): AsyncGenerator<Sample | null, void, unknown> {
   if (timestamps.length === 0) return;
   const sampleIterator = source.samples(timestamps[0], exclusiveEnd);
@@ -43,7 +111,7 @@ async function* selectFromSequentialPass<
         const selected = !nearest || (targetEnd && sample.timestamp >= targetEnd(targetIndex)) ? candidate
           : candidate && target - candidate.timestamp <= sample.timestamp - target + 1e-10
             ? candidate : sample;
-        yield selected?.clone() ?? null;
+        yield borrow ? selected : selected?.clone() ?? null;
         targetIndex += 1;
       }
       candidate?.close();
@@ -51,7 +119,7 @@ async function* selectFromSequentialPass<
       lookahead = null;
     }
     while (targetIndex < timestamps.length) {
-      yield candidate?.clone() ?? null;
+      yield borrow ? candidate : candidate?.clone() ?? null;
       targetIndex += 1;
     }
   } finally {
@@ -73,8 +141,10 @@ export function samplesAtTimestampsFromSequentialPass<Sample extends Timestamped
 export function nearestSamplesAtTimestampsFromSequentialPass<Sample extends TimestampedClosableSample<Sample>>(
   source: SequentialSampleSource<Sample>, timestamps: readonly number[], onSourceFrame: () => void,
   exclusiveEnd?: number,
+  processor?: SelectedFrameProcessor<Sample>,
 ) {
-  return selectFromSequentialPass(source, timestamps, onSourceFrame, exclusiveEnd, true);
+  const selected = selectFromSequentialPass(source, timestamps, onSourceFrame, exclusiveEnd, true, undefined, !!processor);
+  return processor ? prepareSelectedFrames(selected, processor) : selected;
 }
 
 export type ImageSamplingPlan<Sample> = {
@@ -96,6 +166,7 @@ export async function* sampleMotionAndImages<Sample extends TimestampedClosableS
   motionEnd: number,
   images: ImageSamplingPlan<Sample>,
   onSourceFrame: () => void,
+  processor?: SelectedFrameProcessor<Sample>,
 ): AsyncGenerator<Sample | null, void, unknown> {
   const targets: number[] = [];
   const imageRows = new Map<number, number>();
@@ -107,10 +178,11 @@ export async function* sampleMotionAndImages<Sample extends TimestampedClosableS
     targets.push(time);
   }
   while (motion < motionTimes.length) targets.push(motionTimes[motion++]);
-  const samples = selectFromSequentialPass(
+  const selected = selectFromSequentialPass(
     createSource(targets), targets, onSourceFrame, images.end, true,
-    index => imageRows.has(index) ? images.end : motionEnd,
+    index => imageRows.has(index) ? images.end : motionEnd, !!processor,
   );
+  const samples = processor ? prepareSelectedFrames(selected, processor) : selected;
   let row = 0;
   for await (const sample of samples) {
     const image = imageRows.get(row++);

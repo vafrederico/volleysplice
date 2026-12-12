@@ -19,6 +19,7 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 - **Workers & WASM:** OpenCV runs in a dedicated worker; feature reductions and FFmpeg-compatible audio resampling run in bundled WASM; neural inference runs in a worker using the portable ONNX graph (WebGPU when available, falling back to WASM). The legacy ensemble runs on CPU.
 - **Video processing** shares one decode between 2 Hz neural images and 4 Hz motion features. Their sampling windows and caches remain independent. Browsers reporting at least 8 GiB of memory and 8 logical processors can split motion processing across two workers. Progressive AVC in MP4 and QuickTime can skip disposable pictures between samples and seek across unused groups of pictures. Other inputs and decoder failures use the regular Mediabunny path.
+- **HDR HEVC** uses the browser's existing color conversion once per selected picture and shares it between motion and neural image processing. For opaque HLG or PQ video with square pixels, eligible browsers run conversions in parallel on 4–10 workers. The pool uses at most half the reported logical processors and 24 million canvas pixels in total. It requires at least 8 GiB of reported memory. Unsupported inputs, insufficient capacity, and conversion failures use the original per-consumer draws.
 - **Queueing:** Multiple projects can be queued; one extracts features at a time while completed projects stay openable from the top-bar project selector.
 - **Storage:** Visual checkpoints, completed audio features, project metadata, and inference results live in IndexedDB; edit drafts live in `localStorage`. Deleting a project removes its cached features, inference, and draft.
 - **Source identity & reconnecting:** Raw video bytes are never copied into storage, so after a browser restart you only reconnect the local file—no reanalysis needed.
@@ -60,6 +61,9 @@ starts with fresh storage. It times rally analysis and score specialists, exclud
 selection, probing, editor persistence and output hashing. Use the same browser, video,
 model, and window for each revision. Compare the per-field hashes before comparing times.
 Set `WEB_BENCH_CACHE=1` to check a repeat run in the same browser context.
+In the feature profile, `hdrFrames` counts pictures converted by the pool.
+`hdrWaitMs` measures time waiting for those pictures in presentation order
+and excludes conversion time that overlaps other work.
 Keep inputs and benchmark output outside Git.
 
 ## Run locally

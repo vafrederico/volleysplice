@@ -53,6 +53,10 @@ export type FeatureExtractionPerformance = {
   decoderWaitMs: number;
   /** Time waiting on the image encoder queue, including initialization and cache flush. */
   imageQueueWaitMs: number;
+  /** Unique selected frames converted to sRGB ahead of the feature workers. */
+  hdrFrames: number;
+  /** Wall time blocked on prepared frames, excluding overlapped conversion. */
+  hdrWaitMs: number;
   decoderOverlapMs: number;
   canvasDrawMs: number;
   canvasDrawFrames: number;
