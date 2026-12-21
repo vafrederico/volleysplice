@@ -6,6 +6,7 @@ ordered pairs of frame indices. Each predictions file contains JSON Lines with
 frame, actor, action and optional bbox960 (xyxy in a 960x540 coordinate system).
 An optional tracks path points to a 10 Hz NPZ with players, tracks (xyxy and
 score), ids (negative for missing measurements), and optional valid tick mask.
+Optional ballPeaks points to an NPZ with 10 Hz peaks (tick, 12, x/y/score).
 Keep both the configuration and the resulting HTML outside version control.
 """
 
@@ -100,6 +101,12 @@ def prepare_video(record, directory):
                  rallies=record["rallies"], events=events)
     if record.get("tracks"):
         video["tracks"] = prepare_tracks(directory / record["tracks"], video)
+    if record.get("ballPeaks"):
+        if __package__:
+            from .ball import prepare_ball
+        else:
+            from ball import prepare_ball
+        video["ball"] = prepare_ball(directory / record["ballPeaks"], video)
     return video
 
 

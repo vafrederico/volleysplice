@@ -5,6 +5,7 @@ const film = $('movie');
 const kinds = {serve:'Serve', pass:'Pass', set:'Set', attack:'Attack', block:'Block', freeball:'Free ball'};
 const levels=[0,40,60,80,100];
 const icons = {
+  ball:'M12 2a10 10 0 1 0 .01 0M12 12Q10 6 6 4M12 12Q17 12 22 10M12 12Q9 16 9 21M14 4Q6 7 4 16M10 17Q15 17 20 14M15 12Q15 6 11 2',
   keys:'M2 5h20v14H2z M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8',
   play:'M6 4v16l14-8z', pause:'M6 4h4v16H6zM14 4h4v16h-4z',
   next:'M4 5v14l11-7zM18 5h1v14h-1z',prev:'M20 5v14L9 12zM5 5h1v14H5z',
@@ -349,6 +350,38 @@ function drawBoxes(f){
   }
 }
 
+const trail=Array.from({length:4},(_,i)=>{
+  const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+  line.style.opacity=String(.85-i*.2);
+  $('trace').append(line);
+  return line;
+});
+function drawBall(f){
+  const ball=game.ball;
+  const visible=ball && pressed('ball') && !inGap && focus.core;
+  const tick=visible?Math.floor(f/ball.step):0;
+  const t=visible?f/ball.step-tick:0;
+  const a=visible && ball.samples[tick], b=visible && ball.samples[tick+1];
+  const linked=a && b && Math.hypot(a[0]-b[0],a[1]-b[1])<155;
+  let point=t<.5?a:b;
+  if(linked&&t>0)point=[a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),a[2]||b[2]];
+  $('flight').style.display=point?'':'none';
+  if(!point)return;
+  $('ring').setAttribute('transform','translate('+point[0]+' '+point[1]+')');
+  $('ring').classList.toggle('estimate',!!point[2]);
+  let prev=point;
+  let i=tick+(linked&&t>0||t>=.5?0:-1);
+  for(const line of trail){
+    const p=ball.samples[i];
+    if(!p||!prev||i*ball.step<focus.lo||Math.hypot(p[0]-prev[0],p[1]-prev[1])>=155){
+      line.style.display='none';prev=null;continue;
+    }
+    line.style.display='';
+    line.setAttribute('x1',prev[0]);line.setAttribute('y1',prev[1]);
+    line.setAttribute('x2',p[0]);line.setAttribute('y2',p[1]);
+    prev=p;i--;
+  }
+}
 function sync(f){
   if(!game)return;
   if(pressed('repeat')&&focus&&!film.paused&&f>focus.hi){
@@ -373,6 +406,7 @@ function sync(f){
     detail();follow();
   }
   drawBoxes(f);
+  drawBall(f);
 }
 function frame(){return clamp(Math.floor(film.currentTime*game.fps+.0001),0,game.frames-1);}
 function seek(f,i=null){
@@ -395,6 +429,8 @@ function changeGame(){
   game=videos[Number($('source').value)];
   current=undefined;focus=null;selected=null;lastBox=null;
   outline.options[0].disabled=!game.tracks;
+  $('ball').disabled=!game.ball;
+  $('model').textContent=game.model?'Model release · '+game.model:'';
   if(outline.value!=='off')outline.value=game.tracks?preferredBoxes:'contact';
   set('repeat',false);set('follow',true);
   $('error').hidden=true;
@@ -416,7 +452,7 @@ film.onloadedmetadata=()=>{
 };
 film.onerror=()=>{
   $('error').hidden=false;
-  $('error').textContent='Video unavailable. Open the local viewer in Chrome with the media drive connected.';
+  $('error').textContent=location.protocol==='file:'?'Video unavailable. Check the media drive.':'Video unavailable. Check the Lab host and its NAS connection.';
 };
 function play(){
   if(film.paused)film.play().catch(err=>{if(err.name!=='AbortError')film.onerror();});
@@ -480,6 +516,7 @@ rails.addEventListener('click',ev=>{
   if(ev.detail&&ev.target.closest('.rail'))ev.stopPropagation();
 },true);
 $('rate').onchange=()=>film.playbackRate=Number($('rate').value);
+$('ball').onclick=()=>{set('ball',!pressed('ball'));drawBall(Number($('time').value));};
 outline.onchange=()=>{
   if(outline.value!=='off')preferredBoxes=outline.value;
   lastBox=null;
@@ -502,7 +539,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey||e.ctrlKey||e.metaKey||$('guide').open)return;
   if(e.target.matches('select,input')&&['ArrowLeft','ArrowRight',' '].includes(e.key))return;
   const key=e.key.toLowerCase();
-  const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow','?':'help'};
+  const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow',o:'ball','?':'help'};
   if(key==='b'||key==='v'){
     if(e.repeat)return;
     if(key==='b')outline.value=outline.value==='off'?(game.tracks?preferredBoxes:'contact'):'off';

@@ -18,6 +18,10 @@
     <div id="screen">
       <video id="movie" playsinline preload="auto" muted aria-label="Match video"></video>
       <div id="boxes"></div>
+      <svg id="flight" viewBox="0 0 960 540" aria-hidden="true">
+        <g id="trace"></g>
+        <g id="ring"><circle r="16" stroke="#111" stroke-width="5"/><circle r="16" stroke="#f6ff55" stroke-width="3"/></g>
+      </svg>
       <div id="error" role="alert" hidden></div>
     </div>
     <div id="scrub"><div id="segments"></div><input id="time" aria-label="Video position" type="range" min="0" step="1"></div>
@@ -32,6 +36,7 @@
         <option value="contact">Contact only</option>
         <option value="off">Boxes off</option>
       </select>
+      <button id="ball" title="Show or hide ball (O)" aria-pressed="true" data-icon="ball">Ball</button>
       <button id="audio" title="Mute or unmute (M)" data-icon="mute"></button>
       <button id="expand" title="Fullscreen (F)" data-icon="full"></button>
     </div>
@@ -78,12 +83,15 @@
   <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. The filters narrow the sidebar only.</p>
   <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
   <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
+  <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
+  <p id="model"></p>
   <p>Rally windows include predictions up to one second beyond the recorded edges. A dotted column marks actions farther outside.</p>
   <dl>
     <dt>Space</dt><dd>Play / pause</dd><dt>← →</dt><dd>Previous / next action</dd>
     <dt>[ ]</dt><dd>Previous / next rally</dd><dt>, .</dt><dd>Step one frame</dd>
     <dt>R / L</dt><dd>Replay touch / loop rally</dd><dt>B / V</dt><dd>Show boxes / switch box view</dd>
     <dt>A</dt><dd>Follow action list</dd>
+    <dt>O</dt><dd>Show or hide ball</dd>
     <dt>T</dt><dd>Rally / game timeline</dd>
     <dt>S / M</dt><dd>Playback speed / mute</dd><dt>F / ?</dt><dd>Fullscreen / help</dd>
   </dl>
