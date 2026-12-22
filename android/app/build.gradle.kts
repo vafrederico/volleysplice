@@ -42,8 +42,8 @@ android {
         // Android 14 is the minimum supported platform for the release build.
         minSdk = 34
         targetSdk = providers.gradleProperty("volleycut.targetSdk").orElse("37").get().toInt()
-        versionCode = 54
-        versionName = "0.10.40"
+        versionCode = 55
+        versionName = "0.10.41"
 
         buildConfigField("boolean", "BLACK_VIDEO_PREVIEW", "false")
 
@@ -233,6 +233,8 @@ val verifyServingSideAsset by tasks.registering {
 }
 
 val verifySideSwitchAsset by tasks.registering {
+    val detector = layout.projectDirectory.file("src/main/assets/player-appearance-fp32.onnx")
+    inputs.file(detector)
     val asset = layout.projectDirectory.file(
         "src/main/assets/side-switch-c2570481c30d.json",
     )
@@ -247,6 +249,11 @@ val verifySideSwitchAsset by tasks.registering {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         check(actual == expected) {
             "Frozen team-switch asset hash mismatch: expected $expected, got $actual"
+        }
+        val detectorDigest = MessageDigest.getInstance("SHA-256")
+            .digest(detector.asFile.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
+        check(detectorDigest == "fc8a0a4291c0e4726504cf94a56b81dc5a25ccd006a80b56fb4e8a350e19cbef") {
+            "Player appearance detector integrity mismatch"
         }
     }
 }

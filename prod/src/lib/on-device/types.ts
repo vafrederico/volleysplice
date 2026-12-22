@@ -201,11 +201,19 @@ export type SideSwitchCandidateVerdict = {
   sourceRangeIds: string[];
 };
 
-export type OnDeviceSideSwitchOutput = {
+type SideSwitchContract =
+  | {
+      featureVersion: "SIDE-SWITCH-UNION34-V1";
+      candidateContract: "range-boundaries-dead-peaks-v1";
+    }
+  | {
+      featureVersion: "SIDE-SWITCH-PLAYER8-V1";
+      candidateContract: "player-appearance-gaps-v1";
+    };
+
+export type OnDeviceSideSwitchOutput = SideSwitchContract & {
   modelId: string;
   modelFingerprint: string;
-  featureVersion: "SIDE-SWITCH-UNION34-V1";
-  candidateContract: "range-boundaries-dead-peaks-v1";
   features: {
     rows: number;
     columns: number;

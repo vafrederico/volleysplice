@@ -179,13 +179,19 @@ final class SpecialistFrameDecoder {
 
     private final Context context;
     private final double maximumSequentialGapSeconds;
+    private final PlayerVideo players;
 
     SpecialistFrameDecoder(Context context) {
         this(context, MAX_SEQUENTIAL_GAP_SECONDS);
     }
 
     SpecialistFrameDecoder(Context context, double maximumSequentialGapSeconds) {
+        this(context, maximumSequentialGapSeconds, null);
+    }
+
+    SpecialistFrameDecoder(Context context, double maximumSequentialGapSeconds, PlayerVideo players) {
         this.context = context.getApplicationContext();
+        this.players = players;
         if (!(maximumSequentialGapSeconds > 0)) {
             throw new IllegalArgumentException("Maximum sequential gap must be positive");
         }
@@ -295,6 +301,22 @@ final class SpecialistFrameDecoder {
         validate(servingTimes, "Serving-side");
         validate(sideSwitchTimes, "Team-switch");
         TreeMap<Double, boolean[]> merged = new TreeMap<>();
+        // When there is no fresh rally decode, stream the same 2 Hz player
+        // samples alongside serving frames. Do not retain a video-sized map of crops.
+        if (players != null) {
+            long[] pts;
+            if (preopenedContainer != null) {
+                pts = preopenedContainer.track().sortedPresentationUs();
+            } else {
+                try (Mp4ContainerSource index = Mp4ContainerSource.tryOpenVideo(context, uri, null)) {
+                    pts = index == null ? scanVideoPresentationUsWithExtractor(uri, cancelled)
+                            : index.track().sortedPresentationUs();
+                }
+            }
+            for (long time : players.planStandalone(pts)) {
+                merged.put(time / 1e6, new boolean[2]);
+            }
+        }
         for (double time : servingTimes) {
             merged.computeIfAbsent(time, ignored -> new boolean[2])[0] = true;
         }
@@ -385,7 +407,7 @@ final class SpecialistFrameDecoder {
                         ? new Mp4SegmentPacketSource(container, resolvedMime)
                         : new ExtractorSegmentPacketSource(context, uri, exactServingFrames, cancelled);
                 workers.add(new AsyncCodecWorker(
-                        0, firstCodec, firstWorkerFormat, w0Source,
+                        0, firstCodec, firstWorkerFormat, w0Source, players,
                         media, roi, durationUs, exactServingFrames,
                         requests.size(), segments, plans, nextSegmentIdx,
                         serving, switches, completedFrames, progressLock,
@@ -406,7 +428,7 @@ final class SpecialistFrameDecoder {
                         if (workerMime == null) workerMime = resolvedMime;
                         workers.add(new AsyncCodecWorker(
                                 w, extraCodec, workerFormat,
-                                new Mp4SegmentPacketSource(container, workerMime),
+                                new Mp4SegmentPacketSource(container, workerMime), players,
                                 media, roi, durationUs, exactServingFrames,
                                 requests.size(), segments, plans, nextSegmentIdx,
                                 serving, switches, completedFrames, progressLock,
@@ -729,6 +751,7 @@ final class SpecialistFrameDecoder {
         private final MediaFormat configuredFormat;
         private final SegmentPacketSource packetSource;
         private final FrameConverter converter;
+        private final PlayerVideo players;
         private final HandlerThread callbackThread;
         private final Handler callbackHandler;
         private final AnalysisTypes.MediaInfo media;
@@ -793,6 +816,7 @@ final class SpecialistFrameDecoder {
                 MediaCodec codec,
                 MediaFormat configuredFormat,
                 SegmentPacketSource packetSource,
+                PlayerVideo players,
                 AnalysisTypes.MediaInfo media,
                 AnalysisTypes.Roi roi,
                 long durationUs,
@@ -815,6 +839,7 @@ final class SpecialistFrameDecoder {
             this.codec = codec;
             this.configuredFormat = configuredFormat;
             this.packetSource = packetSource;
+            this.players = players;
             this.converter = new FrameConverter(media, roi);
             this.media = media;
             this.durationUs = durationUs;
@@ -1033,10 +1058,9 @@ final class SpecialistFrameDecoder {
                                 MediaFormat outFmt = mc.getOutputFormat(outputIndex);
                                 AnalysisVideoDecoder.requireOutput(outFmt, configuredFormat);
                                 long conversionStarted = System.nanoTime();
-                                converted = converter.convert(
-                                        image, produceServing, produceSideSwitch,
-                                        DecodedVideoColor.resolve(outFmt, configuredFormat).conversion()
-                                );
+                                YuvColorConversion.Profile color = DecodedVideoColor.resolve(outFmt, configuredFormat);
+                                if (players != null) players.acceptSpecialist(image, info.presentationTimeUs, color);
+                                converted = converter.convert(image, produceServing, produceSideSwitch, color.conversion());
                                 st.conversionNanos += System.nanoTime() - conversionStarted;
                                 st.convertedOutputs++;
                             }

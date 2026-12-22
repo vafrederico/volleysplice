@@ -24,6 +24,12 @@ import java.util.*;
 /** Independent MediaCodec-to-encoder path for cached AV features and bounded fallbacks.
  * Shares pixel preparation with the production asynchronous decoder consumer. */
 public class NeuralVideoEncoder {
+    /** Optional companion using the same sampled images. Images are borrowed only for the callback. */
+    public interface SampleConsumer {
+        void begin(long[] presentationUs);
+        void accept(Image image, long pts, YuvColorConversion.Profile color) throws IOException;
+    }
+
     private static final int TOKEN_STREAM_BUFFER_BYTES = 65536;
     private static final int DEFAULT_TOKEN_FLOATS = 3840;
 
@@ -34,6 +40,12 @@ public class NeuralVideoEncoder {
     public static JSONObject run(Context context, OrtSession session, OrtEnvironment env, File video, File root,
                           JSONObject spec, java.util.function.BooleanSupplier cancelled,
                           java.util.function.BiConsumer<Double, String> progress) throws Exception {
+        return run(context, session, env, video, root, spec, cancelled, progress, null);
+    }
+
+    public static JSONObject run(Context context, OrtSession session, OrtEnvironment env, File video, File root,
+                          JSONObject spec, java.util.function.BooleanSupplier cancelled,
+                          java.util.function.BiConsumer<Double, String> progress, SampleConsumer companion) throws Exception {
         long started = SystemClock.elapsedRealtimeNanos();
         int size = spec.getInt("imageSize");
         double fps = spec.getDouble("sampleFps");
@@ -128,6 +140,7 @@ public class NeuralVideoEncoder {
             }
             samplePlanNs = SystemClock.elapsedRealtimeNanos() - planStarted;
             if (plan.selectedPresentationUs().length == 0) throw new IOException("No frames in sampling window");
+            if (companion != null) companion.begin(plan.selectedPresentationUs());
             Set<Long> materializedPts = new HashSet<>(Math.max(16, plan.selectedPresentationUs().length * 2));
             for (long pts : plan.selectedPresentationUs()) materializedPts.add(pts);
 
@@ -184,6 +197,7 @@ public class NeuralVideoEncoder {
                                 AnalysisVideoDecoder.requireOutput(codec.getOutputFormat(index), format);
                                 YuvColorConversion.Profile color = DecodedVideoColor.resolve(
                                         codec.getOutputFormat(index), format);
+                                if (companion != null) companion.accept(image, info.presentationTimeUs, color);
                                 if (!color.equals(previousColor)) {
                                     colorProfiles.put(new JSONObject().put("firstSampleSeconds", timestamp)
                                             .put("standard", color.standard()).put("range", color.range())

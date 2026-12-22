@@ -155,6 +155,11 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
     }
     @Override public List<AnalysisTypes.Interval> run(Uri uri,AnalysisTypes.Roi roi,double[] times,float[] contextual,double duration,Map<String,Double> profile,
             AnalysisTypes.ProgressListener progress) throws IOException {
+        return run(uri, roi, times, contextual, duration, profile, progress, null);
+    }
+    List<AnalysisTypes.Interval> run(Uri uri, AnalysisTypes.Roi roi, double[] times, float[] contextual,
+            double duration, Map<String,Double> profile, AnalysisTypes.ProgressListener progress,
+            NeuralVideoEncoder.SampleConsumer companion) throws IOException {
         long start=System.nanoTime();
         try {
             checkCancelled();
@@ -194,7 +199,7 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                         OrtSession encoder=env.createSession(model("-encoder-fp32.onnx").toString(),encoderOptions)) {
                         profile.put("neural/encoder_load",ms(stage));
                         video=NeuralVideoEncoder.run(context,encoder,env,file("unused"),root,videoSpec,cancelled,
-                                (fraction, detail) -> progress.onProgress("inference", .65 + .30 * fraction, detail));
+                                (fraction, detail) -> progress.onProgress("inference", .65 + .30 * fraction, detail), companion);
                     }
                     profile.put("neural/embedding_video_pass",video.getDouble("totalMs"));
                 }

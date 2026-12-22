@@ -139,6 +139,11 @@ final class AnalysisEngine {
         double[] times;
         double analyzedDurationSeconds;
         NativeAudioDecoder.Result audio;
+        PlayerVideo playerVideo = null;
+        boolean usePlayerVideo = includeServingSide && includeSideSwitch && stages.inference()
+                && sourceFrameLimit == FeatureSchema.FULL_SOURCE_FRAME_LIMIT
+                && (rallyOverride == null || rallyOverride instanceof NeuralRallyPipeline)
+                && PlayerSwitchInference.INSTANCE.supports(media, roi);
         SpeculativeAudioTask speculativeAudio = null;
         try {
             if (!stages.videoFeatures()) {
@@ -191,9 +196,13 @@ final class AnalysisEngine {
                 }
                 progress.onProgress("video-preparing", 0,
                         "Preparing image analysis. Frame scanning starts after setup.");
-                try (SharedVideoFrameConsumer shared = rallyOverride != null && cachedVisual.rows() == 0
+                SharedVideoFrameConsumer encoder = rallyOverride != null && cachedVisual.rows() == 0
                         ? rallyOverride.prepareSharedVideo(media, roi, analysisWindow,
-                                sourceFrameLimit, cancelled::get) : null) {
+                                sourceFrameLimit, cancelled::get) : null;
+                if (usePlayerVideo && cachedVisual.rows() == 0) {
+                    playerVideo = new PlayerVideo(context, media.rotation(), analysisWindow, cancelled::get, encoder);
+                }
+                try (SharedVideoFrameConsumer shared = playerVideo != null ? playerVideo : encoder) {
                     video = new NativeVideoDecoder(context).decode(
                             uri, media, roi, requestedTimes, sourceFrameLimit, decoderOptions,
                             cachedVisual, visualWriter, progress, cancelled::get, shared
@@ -405,8 +414,22 @@ final class AnalysisEngine {
                 // Production signals remain available to the frozen score specialists.
                 // The override alone determines the selected rally boundaries.
                 progress.onProgress("inference", .65, "Running the selected neural rally model");
-                ranges = clipIntervals(rallyOverride.run(uri, roi, times, contextual, analyzedDurationSeconds, profile, progress),
-                        analysisWindow.start(), analyzedDurationSeconds);
+                List<AnalysisTypes.Interval> predictions;
+                // Cached visual features skip the shared decoder. The neural encoder
+                // still reads images, so attach to it when the sample grids coincide.
+                if (usePlayerVideo && playerVideo == null && rallyOverride instanceof NeuralRallyPipeline neural
+                        && times.length > 0 && Math.floor(times[0] * 2) == Math.floor(analysisWindow.start() * 2)) {
+                    try (PlayerVideo players = new PlayerVideo(context, media.rotation(), analysisWindow,
+                            cancelled::get, null)) {
+                        predictions = neural.run(uri, roi, times, contextual, analyzedDurationSeconds,
+                                profile, progress, players);
+                        players.finish();
+                        playerVideo = players;
+                    }
+                } else {
+                    predictions = rallyOverride.run(uri, roi, times, contextual, analyzedDurationSeconds, profile, progress);
+                }
+                ranges = clipIntervals(predictions, analysisWindow.start(), analyzedDurationSeconds);
             } else {
                 operation = System.nanoTime();
                 ranges = ProductionEnsemble.merge(allLabelsRaw, previousRaw);
@@ -423,7 +446,7 @@ final class AnalysisEngine {
                             rallyOverride instanceof NeuralRallyPipeline neural ? neural.modelId() : FeatureSchema.MODEL_ID,
                             rallyOverride instanceof NeuralRallyPipeline neural ? neural : null,
                             null,
-                            video.sortedPresentationUs()
+                            video.sortedPresentationUs(), analysisWindow, playerVideo
                     );
                     servingSide = scoreSpecialists.getServingSide();
                     sideSwitch = scoreSpecialists.getSideSwitch();

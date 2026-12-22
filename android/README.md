@@ -28,6 +28,28 @@ video URI
   -> unpadded candidates with agreement provenance + stage timings
 ```
 
+### Automatic team switches
+
+When automatic switches are enabled, new Android analysis uses the bundled
+FP32 player appearance detector on the CPU for full-frame 16:9 landscape video
+at 224 × 126 or larger after rotation. The detector takes two images per second
+regardless of the source frame rate. On fresh neural runs it shares the rally
+encoder's decoded frames. A later request for score tracking can sample the
+same game window during the serving pass. HDR requires device support for
+decoding to SDR, as it does for rally analysis.
+
+The detector uses a 224 × 96 color crop and its change from the previous
+sample. It compares anonymous clothing descriptors across rally gaps with
+at least two supported rallies on each side. A selected gap produces a marker
+at the midpoint between rallies. No team schedule or player names are inputs.
+
+The previous detector handles other aspect ratios, partial-frame analysis,
+fewer than four rallies, missing player evidence and unavailable player inference.
+A valid player result with zero switches is final. Existing saved results and
+manual corrections remain available. Project feedback carries eight features
+per eligible player gap or 34 per legacy proposal, with distinct feature and
+candidate versions. Neither format stores player images or descriptors.
+
 ### Project export/import & cacheless cleanup compatibility
 
 - Project exports include model ID, all four raw neural probability heads (`live`, `serve`, `end`, `keep`) for new neural runs, AV features, and score edits—never image embeddings. Import restores results without re-analyzing video (older projects without saved neural scores import with a warning).

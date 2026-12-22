@@ -50,7 +50,7 @@ final class NativeVideoDecoder {
     static final int MIN_PARALLEL_TOTAL_PACKETS = 240;
     static final int MIN_PARALLEL_ANALYSIS_ROWS = 8;
     static final int MIN_CHUNK_PACKETS = 100;
-    static final int MAX_PARALLEL_CHUNKS = 3;
+    static final int MAX_PARALLEL_CHUNKS = 4;
 
     private final Context context;
 
@@ -156,7 +156,7 @@ final class NativeVideoDecoder {
                             && (bounds.endPacketIdx() - bounds.startPacketIdx()) >= MIN_PARALLEL_TOTAL_PACKETS
                             && (shared == null || shared.supportsParallelIndexed());
                     int maxWorkers = parallelEligible
-                            ? computeMaxParallelWorkers(primaryCodec, mime)
+                            ? computeMaxParallelWorkers(primaryCodec, mime, shared instanceof PlayerVideo)
                             : 1;
                     if (maxWorkers >= 2) {
                         chunks = planChunks(
@@ -629,10 +629,10 @@ final class NativeVideoDecoder {
         return format;
     }
 
-    private static int computeMaxParallelWorkers(MediaCodec codec, String mime) {
+    private static int computeMaxParallelWorkers(MediaCodec codec, String mime, boolean playerDetection) {
         int maxInstances = CodecThreading.maxSupportedInstances(codec, mime);
         int cpuBudget = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
-        return Math.min(MAX_PARALLEL_CHUNKS, Math.min(cpuBudget, maxInstances));
+        return Math.min(playerDetection ? MAX_PARALLEL_CHUNKS : 3, Math.min(cpuBudget, maxInstances));
     }
 
     private static boolean isSampleIdr(Mp4SampleReader reader, int sampleIndex, String mime) {

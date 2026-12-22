@@ -549,9 +549,11 @@ class ProjectAnalysisService : Service() {
                     it.agreement,
                 )
             }
-            val stateOutputs = if (project.sideSwitchEnabled) {
+            // Older projects may have lost the cached features required to
+            // reconstruct dead-state traces. Only the fallback consumes them.
+            val fallbackStates = lazy {
                 ProductionStateLoader.loadIfMissing(this, project)
-            } else project.productionStateOutputs
+            }
             val output = ScoreSpecialistInference.run(
                 this,
                 Uri.parse(project.source.uri),
@@ -559,7 +561,7 @@ class ProjectAnalysisService : Service() {
                 project.roi,
                 ranges,
                 project.productionServeOutputs,
-                stateOutputs,
+                project.productionStateOutputs,
                 project.productionComponents,
                 object : AnalysisTypes.ProgressListener {
                     override fun onProgress(stage: String, fraction: Double, detail: String) {
@@ -588,10 +590,13 @@ class ProjectAnalysisService : Service() {
                 rangeIds = project.ranges.mapIndexed { index, range ->
                     range.id ?: "R${(index + 1).toString().padStart(3, '0')}"
                 },
+                analysisWindow = project.analysisWindow,
+                fallbackStates = fallbackStates,
             )
             if (!cancelled.get() && NativeProjectStore.get(this, projectId) != null) {
                 NativeProjectStore.completeServingSide(
-                    this, projectId, output.servingSide, output.sideSwitch, stateOutputs,
+                    this, projectId, output.servingSide, output.sideSwitch,
+                    if (fallbackStates.isInitialized()) fallbackStates.value else null,
                     output.profile,
                 )
                 val reviewCount = output.servingSide.candidates.count {
