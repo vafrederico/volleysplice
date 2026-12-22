@@ -408,6 +408,60 @@ selected the previous 237-column Maximum coverage serving model. Its
 separate pass took 47.12 s. These are single functional checks with
 different input regions, outside the fresh-analysis timing comparison.
 
+## Shared player detection and team switches
+
+After committing the Android integration, we measured the extra cost of
+enabling automatic switches during a fresh analysis. Both settings use
+the same 2 Hz player detector and the same 10 Hz ball triplets. Switching
+also resizes player crops, computes appearance descriptors, matches them
+across gaps and scores those gaps. The descriptor work overlaps the rally
+scan. The switch evaluation column below counts only matching and scoring.
+
+| 121 s input | Pairs | Off, s | On, s | Change | Paired difference, s | Pair range, s | Switch evaluation, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p60 | 4 | 17.45 | 17.71 | +1.5% | +0.14 | +0.08 to +0.70 | 95 |
+| 540p30 | 3 | 17.56 | 17.73 | +1.0% | +0.17 | −0.62 to +1.60 | 106 |
+| Dolby Vision 1080p30 | 2 | 22.31 | 23.00 | +3.1% | +0.69 | +0.39 to +0.98 | 178 |
+
+Each pair used the same optimized application and media, bypassed caches,
+and opened the models anew. Order alternated within each series. The
+1080p60 and 540p30 series exclude one warm-up per setting. Dolby Vision
+is a smaller two-pair check including both runs per setting. The paired
+difference is the median of on minus off within pairs. It can differ from
+the difference of the two medians. Negative values mean the measured run
+with switches on finished earlier. The media and serving results, including
+the 470-column feature hashes, matched between settings. These estimates
+apply to shared player detection during fresh scoring. If the player path
+is unavailable, the previous switch model may require its own frame reads.
+
+### Videos with no expected changes of ends
+
+We regenerated player detections on five full 960 × 540 research proxies
+with the packaged CPU detector, host OpenCV decoding and Android's Kotlin
+box decoding, appearance matching and switch scoring. Automatic rally
+windows were held fixed. There was no fitting or threshold adjustment.
+The 0.35 decision threshold is applied to an uncalibrated score.
+
+| Scope | Recording index | Automatic rallies | Scored gaps | Highest score | Calls | Wrong-side reference rallies |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Held out | indoor-source-01 | 39 | 36 | 0.0555 | 0 | 0 / 38 |
+| Held out | indoor-source-07 | 37 | 34 | 0.0310 | 0 | 0 / 36 |
+| Held out | recording-044 | 37 | 34 | 0.2727 | 0 | 0 / 37 |
+| Development | indoor-source-04 | 43 | 40 | 0.0634 | 0 | 0 / 41 |
+| Development | indoor-source-06 | 42 | 39 | 0.0887 | 0 | 0 / 39 |
+
+The three held-out recordings represent two source groups. They had zero
+calls in 104 eligible gaps. The two development recordings had zero in 79.
+No candidate midpoint fell inside an ignored interval. The closest score
+was 0.2727 at 12:01 on recording-044. Roster checks and the source projects
+support the no-switch labels, though two recordings used sampled roster
+checks. These games were previously
+examined and only test false alarms. Their 183 gaps are correlated within
+games. The earlier [seven-game replay](side-switch-player-change-2026-12-21.md)
+counted one false call and one miss on automatic windows, even though the
+side at each reference rally midpoint was correct. Keep the optional
+switch control while checking additional independent games.
+
 ## Original investment decision
 
 Prioritize validating player-only serving on new full games. In the

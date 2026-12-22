@@ -58,9 +58,20 @@ candidate versions. Neither format stores player images or descriptors.
 
 ## Serving-side and score tracking
 
-Android packages and verifies the frozen web serving-side runtime, extracts the exact 82 court-flow + 155 fixed-flight columns, ranks each column across the recording, and composes results with both legacy serve heads and the hybrid gate:
+For new scoring runs on full-frame, unrotated 16:9 video of at least 224 × 126,
+Android uses the [two-window serving model](../models/serving-side/README.md)
+with all three rally models. It shares the 2 Hz player detector with automatic
+team switches and collects 10 Hz ball observations near rally starts. Turning
+switches off skips clothing descriptors and switch inference. Serving still
+uses player locations. The second window can resolve a low-confidence call.
+The independent serve checks and recovery reviews still apply.
 
-- **Neural serving heads:** **Balanced** and **Maximum coverage** run their encoder-paired centered serving heads (13-frame windows + 249 specialist/quality features, requiring all three seeds to accept the same side; independent serve/recovery reviews still apply). **Legacy model** keeps fixed-flight v3. Fresh runs reuse matching image embeddings; deferred scoring generates sparse half-second samples. Cache reuse checks serving ID and fingerprint.
+The app preserves existing predictions, manual edits and model-specific
+feedback. Joint outputs store 470 raw values per start. Unsupported inputs or
+unavailable joint inference use the earlier 237-column serving pipeline.
+An intentional review stays a review.
+
+- **Fallback models** for **Balanced** and **Maximum coverage** use their encoder-paired centered serving heads (13-frame windows and 249 specialist/quality features, requiring all three seeds to accept the same side). **Legacy model** keeps fixed-flight v3. Fresh runs reuse matching image embeddings. Deferred scoring generates sparse half-second samples. Cache reuse checks the producing model ID and fingerprint.
 - **Frame selection & open-GOP HEVC:** Neural serving motion features pick the latest presentation timestamp at or before each requested time (matching web). Planned images must decode at that exact timestamp or fail closed. For open-GOP HEVC clips where Android's previous-sync seek lands after the first planned image, the sampler backs up until the sync sample is at or before that image and decodes forward without substituting a later frame.
 - **Deferred & recoverable:** **Prepare score tracking** defaults on at project creation; turning it off skips serving-side sampling until you turn score tracking on later (which queues only the missing specialist pass in the foreground worker, reusing rallies and serve-head outputs). Specialist failures never discard valid rally results.
 - **Editor & export:** Seeds editable serve markers (manual serves, not-serve, replays, side switches), reduces them to score for both preview and optional Media3 MP4 overlay, and exports/imports browser-compatible schema v3 feedback. Normative contract: [`../docs/serving-side-score-tracking-android-spec.md`](../docs/serving-side-score-tracking-android-spec.md). Pixel instrumentation verifies real H.264 exports across 0°/90°/180°/270° rotations (full cross-runtime corpus gate stays required before signed parity release claims).

@@ -1,13 +1,19 @@
 # Serving-side score tracking and video overlay: Android spec
 
-**Status:** Shipped in the production web app (`prod/`); native Android implementation landed, with physical-device and cross-runtime release validation pending.
+**Android default** for compatible footage is [serving-side-joint-v1](../models/serving-side/README.md).
+The [feature pipeline](../FEATURE_PIPELINE.md) defines its 2 Hz player inputs,
+10 Hz ball windows, offline ranks and confidence rules. The existing serve
+gate, review reasons, anchors and score editor apply to both paths.
 
-This spec defines the exact product and parity contract for porting the web `SERVSIDE237-FLIGHT` serving-side pipeline, score editor, timeline markers, feedback schema v3, preview, and burned-in MP4 score overlay to Android. Historical experiments under [`docs/research/`](research/) do not override this spec. If prose and web code disagree, stop and fix both—never silently diverge on Android.
+The fixed-flight extraction, asset, ranking and flow details below describe the
+237-column fallback for unavailable joint inference or unsupported video.
+The neural fallback pairs these features with the selected rally encoder.
+The Android joint model has a separate feature and cache contract.
 
 ## Scope and non-goals
 
 Android must implement:
-1. Fixed-flight serving-side inference for every included merged production rally.
+1. Serving-side inference for every included merged production rally.
 2. The hybrid serve gate and review reasons.
 3. Persistent, editable serve and side-switch markers.
 4. Deterministic score reduction and point history.
@@ -17,7 +23,11 @@ Android must implement:
 8. Model-feedback schema v3 export/import parity.
 9. Cross-platform parity fixtures for features, inference, scoring, and overlay layout.
 
-Both web and Android also support the optional beta side-switch model, unioning its frame requests into the same specialist video decode pass (Android uses its 5-second gap-aware schedule; web uses a full sequential pass). Neither client infers set boundaries, match format, serving player, penalty points, or the winner of the final rally without a later serve; neither burns the point-history rail into video unless `renderScoreTimeline` is enabled; and serving-side features never enter F104/520.
+Android shares player detections when both serving and switch scoring use
+them. The legacy specialists can combine frame requests in one decode.
+Neither client infers set boundaries, match format, serving player, penalty
+points, or the winner of the final rally without a later serve. The point
+history rail requires `renderScoreTimeline`. Serving features stay outside F104/520.
 
 ## Canonical web reference files
 
@@ -34,6 +44,11 @@ Both web and Android also support the optional beta side-switch model, unioning 
 | Guided tour | `prod/src/components/GuidedTour.tsx` |
 
 ## End-to-end lifecycle
+
+The joint path collects players during the rally scan, then samples the
+union of two ball windows around the sorted anchors. Only a deferral from
+the first classifier can use the second answer. Both classifiers compute
+ranks over every start. The following diagram covers legacy fallback.
 
 ```text
 decode game window -> F104 rows
@@ -55,7 +70,15 @@ decode game window -> F104 rows
 
 Anchor contract `merged-production-interval-start-v1`: take every valid included production interval, sort by `start`, `end`, then unique non-empty `id`, use `interval.start` as anchor, and keep `id`, `start`, `end`, and `agreement`.
 
-Cache is reusable **only** when all match:
+The joint cache requires `serving-side-joint-v1`, the SHA-256 of its
+[manifest](../models/serving-side/joint-v1/manifest.json) normalized to LF,
+`serving-side-player-ball-2hz-10hz-v1`, and 470 raw float64 columns per anchor.
+The 288 formation values precede 91 primary and 91 shifted trajectory values.
+All paths check source, window, anchor and candidate identity. Restore
+cached predictions under the model that produced them. Never relabel a
+237-column result as a joint one.
+
+The legacy fixed-flight cache requires all of the following.
 - Model ID `serving-side-fixed-flight-v3`
 - Fingerprint `85bc3325fbd43abba6ba3726ac091dc6a3a1eafc68d63d979cb2a7450eb49e06`
 - Feature version `SERVSIDE237-FLIGHT` and anchor contract `merged-production-interval-start-v1`
@@ -126,7 +149,15 @@ Persisted schema v2: `enabled` (default `true`), `team1Name` (non-blank, default
 ## Persistence, feedback v3, and Android map
 
 - Migrate project/editor schemas atomically (existing projects keep cuts/suppression, default score tracking on, overlay off). Persist stage timings and profiler breakdown in **Analysis measurements**, and mirror web's live step panel (video, audio, rally, serving side, optional side-switch) with progress, elapsed time, rate, and ETA.
-- Upgrade feedback export/import to `volleycut-model-feedback` schema v3 ([`../prod/docs/model-feedback-bundle.md`](../prod/docs/model-feedback-bundle.md)): retain both component serve outputs; export serving-side model identity, raw float64 237-column matrix, anchor contract, candidates, probabilities, review reasons, and both heads' evidence; export complete score state, tombstones, excluded rally IDs, and derived point history; preserve ignored ranges and final materialization provenance; and support importing the same bundle into a new local project without rerunning inference. Encode every large numeric array in the bundle (including the retained serve traces and raw feature matrix) as base64 little-endian with explicit dtype and shape—never include raw video bytes. Keep `renderScoreOverlay` and `renderScoreTimeline` in edit-list JSON (and portable UI v1 where adopted), not in feedback schema v3 unless revised on both platforms.
+- Export and import [feedback schema v3](../prod/docs/model-feedback-bundle.md)
+  with both serve traces, the serving model identity, its 237- or 470-column
+  float64 matrix, anchor contract, candidates, probabilities, review reasons
+  and both heads' evidence. Retain complete score state, tombstones, excluded
+  rally IDs, point history, ignored ranges and final materialization provenance.
+  Restore a project without running inference again. Large numeric arrays use
+  base64 little-endian bytes with explicit dtype and shape. Exclude raw video.
+  Keep `renderScoreOverlay` and `renderScoreTimeline` in edit-list JSON and
+  portable UI v1 where adopted.
 - **Android modules:** `ServingSideRuntime`, `ServingSideFeatureExtractor`, `ServingSideModelRunner`, `ServingSideCache`, `ScoreTrackingModels`, `ScoreReducer`, `ScoreOverlayLayout`, Compose controls/preview, and Media3 `CanvasOverlay`/`OverlayEffect`—wired through `ProjectAnalysisService.kt`, `NativeProjectStore.kt`, `EditorDraftStore.kt`, `EditorActivity.kt`, `ModelFeedbackExporter.kt`, `GuidedTour.kt`, and `ExportService.kt`.
 
 ## Acceptance gates
