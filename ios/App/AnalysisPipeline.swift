@@ -147,6 +147,9 @@ enum AnalysisPipeline {
         stepProgress(.init(.video, fraction: cache.complete ? 1 : resumeSeconds / (end - start), detail: cache.complete ? "Reusing video features" : "Scanning video",
                            completedFrames: Double(cache.times.count), processedVideoSeconds: Double(cache.times.count) / Double(FeatureSchema.analysisFPS), resetsMeasurement: true))
         let neuralBox = UncheckedSendableBox(value: neural)
+        let players = prepareScore && !cache.complete && cache.times.isEmpty
+            ? PlayerVideo.make(media: media, roi: roi, start: start, end: end, switches: generateSideSwitchMarkers)
+            : nil
         if !cache.complete {
             var began = Date()
             let savedDecoded = cache.decodedTimes
@@ -170,6 +173,7 @@ enum AnalysisPipeline {
             let visual = try await MediaDecoder.video(url: url, media: media, roi: roi, start: start, end: end,
                 resumeTimes: cache.times, resumeVisual: cache.visual,
                 neuralRuntime: (neural?.ready == false) ? neural : nil,
+                players: players,
                 measurement: { fraction, frames, seconds in
                     let n = neuralBox.value
                     let detail = n.map { "Decoded \(frames) samples; image features \($0.completedFrames)/\($0.expectedTimes.count)" }
@@ -317,9 +321,11 @@ enum AnalysisPipeline {
                     previous: ProductionServeOutput(modelId: "model-9c92b8e9333f", times: cache.times, probabilities: previous.serveProbabilities, detections: previous.serveDetections),
                     cacheURL: cacheFolder.appendingPathComponent(identity + "-" + rallyModel.rawValue + "-serving.plist"),
                     rallyModel: rallyModel, rallyRuntime: neural,
+                    players: players, windowStart: start, windowEnd: end,
                     switchInput: generateSideSwitchMarkers ? ScoreAnalysis.input(ranges: merged, times: cache.times, all: all, previous: previous) : nil,
                     stepProgress: stepProgress) { progress(0.94 + $0 * 0.06, $1) }
                 servingSide = score.servingSide; sideSwitch = score.sideSwitch; scoreError = score.error
+                for (key, value) in score.stageSeconds { stages["score/" + key] = value }
             } catch is CancellationError { throw CancellationError() }
             catch {
                 scoreError = String(describing: error)

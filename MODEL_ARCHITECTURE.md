@@ -15,10 +15,10 @@ The following table describes model selection in this source tree. Deployment an
 
 | Client and rally option | Serving-side model |
 | --- | --- |
-| Android and web, any rally option on compatible video | [`serving-side-joint-v1`](#android-player-and-ball-serving-side-model) |
-| Android and web fallback plus iOS, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
-| Android and web fallback plus iOS, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
-| Android and web fallback plus iOS, Legacy | `serving-side-fixed-flight-v3` |
+| All three platforms, any rally option on compatible video | [`serving-side-joint-v1`](#player-and-ball-serving-side-model) |
+| All three fallbacks, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
+| All three fallbacks, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
+| All three fallbacks, Legacy | `serving-side-fixed-flight-v3` |
 
 ```text
 Video -> 2 Hz 224-pixel image encoder -> four 960-value regional pools
@@ -71,7 +71,7 @@ Every 250 ms (4 Hz), VolleySplice computes low-resolution video and audio signal
 - Contact-like audio transients, repeated live-play onset cadence, and post-play cadence collapse
 - Frequency-band energy relative to the recording's background noise
 
-The fixed-flight serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far` even when the server is partly offscreen. The centered serving variant adds image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values. Android's [joint model](#android-player-and-ball-serving-side-model) uses explicit player and ball detections.
+The fixed-flight serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far` even when the server is partly offscreen. The centered serving variant adds image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values. Android's [joint model](#player-and-ball-serving-side-model) uses explicit player and ball detections.
 
 All of these are statistical cues rather than semantic rules: a sharp sound isn't always a serve, and court motion isn't always live play. Confusing dead time (walking, chasing balls, switching sides, lining up to serve) is explicitly represented in training and evaluation.
 
@@ -231,7 +231,7 @@ Side-switch detection is separate from rally detection. Indoor matches are fixed
 
 ### Player appearance and switch fallback
 
-The [Android](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerSwitchInference.kt) and [web](prod/src/lib/on-device/player-switch-model.ts) implementations share the 2 Hz player detector with serving. Switching adds an appearance descriptor to each player observation and compares groups of rallies across each eligible gap. A frozen eight-input logistic head selects adjacent boundaries at probability ≥0.35. It uses no supplied team identities or switch labels at inference. [Input construction and eligibility](FEATURE_PIPELINE.md#production-browser-side-switch-pipeline) and [validation limits](docs/research/serving-side-android-timing-2026-12-21.md) describe why the control remains optional.
+The [Android](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerSwitchInference.kt), [web](prod/src/lib/on-device/player-switch-model.ts) and [iOS](ios/Sources/VolleyCore/PlayerSwitch.swift) implementations share the 2 Hz player detector with serving. Switching adds an appearance descriptor to each player observation and compares groups of rallies across each eligible gap. A frozen eight-input logistic head selects adjacent boundaries at probability ≥0.35. It uses no supplied team identities or switch labels at inference. [Input construction and eligibility](FEATURE_PIPELINE.md#production-browser-side-switch-pipeline) and [validation limits](docs/research/serving-side-android-timing-2026-12-21.md) describe why the control remains optional.
 
 ### Side-switch fallback contract
 
@@ -255,10 +255,10 @@ existing production range union + 4 Hz rally/dead-state traces
 - **Decoder:** Sorts by score, keeps candidate indices at least 2 apart, applies no penalty to the first 6 outputs, and subtracts `0.5` logits for each additional output. No cadence, re-anchoring, time-distance NMS, or hard cap. Excludes serve-anchor features, suppression, recording reliability, expanded union, internal specialist, and boundary-only ablations.
 - **Browser fallback:** Pinned in [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json). Runs when enabled and player-based scoring is unavailable. The two earlier models share one sequential pass if both are needed. Device profiling and independent exhaustive validation are still needed before dropping the beta tag.
 
-## Android player and ball serving-side model
+## Player and ball serving-side model
 
 For new scoring runs on full-frame, unrotated 16:9 video at least 224×126,
-Android and web use [`serving-side-joint-v1`](models/serving-side/README.md) with
+Android, web and iOS use [`serving-side-joint-v1`](models/serving-side/README.md) with
 Maximum coverage, Balanced and Legacy. The joint model depends on candidate timings.
 It has no input for a player's identity, team-switch decision, court
 assignment, score or rally encoder embedding.
@@ -274,7 +274,7 @@ merged rally starts
                       independent serve gate + recovery checks
 ```
 
-The [feature pipeline](FEATURE_PIPELINE.md#android-player-and-ball-serving-features)
+The [feature pipeline](FEATURE_PIPELINE.md#player-and-ball-serving-features)
 builds 758 inputs per head. Each head applies a frozen affine transform
 to clipped standardized values, then a sigmoid. Predict near for
 `pNear >= 0.5`, far otherwise. Accept if `max(pNear, 1 − pNear)` reaches
@@ -305,7 +305,7 @@ model ID and feature version identify the path that actually ran. A joint
 review stays a review. Individual deferrals never request a third opinion
 from an older classifier. Cancellation stops processing.
 
-The [web coordinator](prod/src/lib/on-device/score-specialists.ts) makes this decision separately for serving and switches. It checkpoints valid outputs and only samples earlier-model frames for missing stages. The [web build](prod/scripts/prepare-neural-assets.mjs) verifies the same graphs and weights against the joint manifest. See [browser timings](docs/research/serving-side-platform-timing-2026-12-22.md).
+The [web coordinator](prod/src/lib/on-device/score-specialists.ts) makes this decision separately for serving and switches. It checkpoints valid outputs and only samples earlier-model frames for missing stages. The [web build](prod/scripts/prepare-neural-assets.mjs) verifies the same graphs and weights against the joint manifest. The [iOS coordinator](ios/App/ScoreAnalysis.swift) selects the same heads and independently retries missing stages. The [iOS detector](ios/App/JointVideo.swift) computes six input planes in native code and runs the original convolutions and peak decoder in ONNX Runtime. The [Swift model](ios/Sources/VolleyCore/JointServingModel.swift) computes both recording-wide rank matrices and passes the chosen probabilities to the existing serve gate. See [platform timings](docs/research/serving-side-platform-timing-2026-12-22.md).
 
 ## Web temporal serving-side heads
 
@@ -363,7 +363,7 @@ Code: [`export-neural-serving-side-runtime.py`](scripts/export-neural-serving-si
 
 ## Fixed-flight serving-side reference and hybrid serve gate
 
-`serving-side-fixed-flight-v3` superseded the 38-input v1 baseline. It remains the Legacy fallback on Android and web and the Legacy model on iOS. At a source-aligned anchor, the classifier maps 237 tied recording ranks to a near-side score.
+`serving-side-fixed-flight-v3` superseded the 38-input v1 baseline. It remains the Legacy fallback on all three platforms. At a source-aligned anchor, the classifier maps 237 tied recording ranks to a near-side score.
 
 ```text
 filled[i] = feature[i], or the fitted median when missing
@@ -455,7 +455,7 @@ Code pointers:
 ```text
 selected neural rally model, or legacy recall-safety ensemble
               +
-joint player and ball model on compatible Android and web video
+joint player and ball model on compatible video
 or encoder-matched centered consensus / fixed-flight v3 elsewhere
               +
 independent serve confirmation and recovery review gates

@@ -14,7 +14,7 @@ spec.loader.exec_module(benchmark)
 
 
 class BenchmarkRunnerTests(unittest.TestCase):
-    def run_case(self, platform, success=True, retain=False, retained_by_build=True):
+    def run_case(self, platform, success=True, retain=False, retained_by_build=True, coverage_only=False, switches=True):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             source = root / 'private-source.mp4'
@@ -27,6 +27,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
             args = ['benchmark', '--platform', platform, '--xctestrun', str(plan),
                     '--source', str(source), '--source-index', 'recording-1', '--output', str(output)]
             if platform == 'simulator': args += ['--destination', 'test-device']
+            if coverage_only: args += ['--maximum-coverage-only', '--seconds', '122']
+            if not switches: args += ['--no-switches']
             retained = root / 'retained'
             if retain: args += ['--retain-outputs', str(retained)]
 
@@ -42,8 +44,15 @@ class BenchmarkRunnerTests(unittest.TestCase):
                                      str(retained.resolve()))
                 self.assertEqual(command[command.index('-destination') + 1],
                                  'platform=macOS,arch=' + benchmark.platform.machine() if platform == 'macos' else 'id=test-device')
-                for model in ['legacy', 'distilled-large-recall-v1', 'distilled-large-f1-v1']:
-                    stdout.write('NEURAL_PIPELINE_BENCHMARK ' + json.dumps({'modelId': model}) + '\n')
+                env = generated[target]['EnvironmentVariables']
+                if coverage_only: self.assertEqual(env['VOLLEYCUT_IOS_BENCHMARK_SECONDS'], '122.0')
+                self.assertEqual(env['VOLLEYCUT_IOS_BENCHMARK_COVERAGE_ONLY'], str(int(coverage_only)))
+                self.assertEqual(env['VOLLEYCUT_IOS_BENCHMARK_SWITCHES'], str(int(switches)))
+                models = ['distilled-large-recall-v1']
+                if not coverage_only: models.extend(['legacy', 'distilled-large-f1-v1'])
+                for model in models:
+                    row = {'modelId': model, 'switchesEnabled': switches}
+                    stdout.write('NEURAL_PIPELINE_BENCHMARK ' + json.dumps(row) + '\n')
                     if retain and retained_by_build:
                         (retained / model).mkdir(parents=True)
                         (retained / model / 'analysis.json').write_text('{}')
@@ -64,6 +73,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
 
     def test_simulator_target_is_preserved(self): self.run_case('simulator')
     def test_native_target_and_destination(self): self.run_case('macos')
+    def test_coverage_without_switches(self):
+        self.run_case('simulator', coverage_only=True, switches=False, retain=True)
     def test_xctest_failure_cannot_publish_success(self): self.run_case('macos', success=False)
     def test_retention_reaches_test_host(self): self.run_case('simulator', retain=True)
     def test_old_test_build_cannot_claim_retained_outputs(self):

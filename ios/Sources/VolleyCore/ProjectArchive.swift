@@ -165,6 +165,45 @@ public enum ProjectArchive {
         default: break
         }
     }
+    /// Validate companion metadata after the generic numeric decoder has checked the payload bytes.
+    /// The switch matrix also contains unselected rows. A stable game can have no candidates.
+    private static func validatePlayerEvidence(_ inference: JSONValue) throws {
+        func matrix(_ output: JSONValue, columns: Int, serving: Bool) throws {
+            guard let features = output["features"], let rows = features["rows"]?.double,
+                  features["columns"]?.double == Double(columns),
+                  let values = features["values"], values["encoding"]?.string == "base64",
+                  values["dataType"]?.string == "float64",
+                  values["shape"] == .array([.number(rows), .number(Double(columns))]),
+                  let candidates = output["candidates"]?.array,
+                  (serving ? rows == Double(candidates.count) : rows >= Double(candidates.count)) else {
+                throw ProjectError.invalid("Invalid player feature matrix or candidate count")
+            }
+        }
+        if let output = inference["servingSide"],
+           output["modelId"]?.string == JointServingModel.modelID ||
+           output["featureVersion"]?.string == JointServingModel.featureVersion ||
+           output["features"]?["columns"]?.double == Double(JointServingModel.rawColumns) {
+            guard output["modelId"]?.string == JointServingModel.modelID,
+                  output["modelFingerprint"]?.string == JointServingModel.modelFingerprint,
+                  output["featureVersion"]?.string == JointServingModel.featureVersion,
+                  output["anchorContract"]?.string == ServingSideInference.anchorContract else {
+                throw ProjectError.invalid("Inconsistent joint serving model identity")
+            }
+            try matrix(output, columns: JointServingModel.rawColumns, serving: true)
+        }
+        if let output = inference["sideSwitch"],
+           output["modelId"]?.string == PlayerSwitch.modelID ||
+           output["featureVersion"]?.string == PlayerSwitch.featureVersion ||
+           output["features"]?["columns"]?.double == Double(PlayerSwitch.columns) {
+            guard output["modelId"]?.string?.isEmpty == false, output["modelFingerprint"]?.string?.isEmpty == false,
+                  output["featureVersion"]?.string == PlayerSwitch.featureVersion,
+                  output["candidateContract"]?.string == PlayerSwitch.candidateContract,
+                  output["candidates"]?.array?.allSatisfy({ $0["kind"]?.string == SideSwitchCandidateKind.adjacentRallyBoundary.rawValue }) == true else {
+                throw ProjectError.invalid("Invalid player team-switch feedback")
+            }
+            try matrix(output, columns: PlayerSwitch.columns, serving: false)
+        }
+    }
     static func wireRange(_ cut: EditableCut) -> JSONValue {
         var result: JSONValue = .object(["id": .string(cut.id), "start": .number(Double(cut.coreStartMs) / 1_000),
             "end": .number(Double(cut.coreEndMs) / 1_000), "confidence": .number(Double(cut.confidence))])
@@ -391,6 +430,7 @@ public enum ProjectArchive {
         guard roi[0] >= 0, roi[1] >= 0, roi[2] > 0, roi[3] > 0, roi[0] + roi[2] <= 1.000001, roi[1] + roi[3] <= 1.000001 else { throw ProjectError.invalid("Invalid source ROI") }
         let inference = try required(bundle["initialInference"], "initialInference")
         try validateNumericPayloads(inference)
+        try validatePlayerEvidence(inference)
         let selectedId = inference["modelId"]?.string
         let selected = selectedId.flatMap(RallyModel.init(rawValue:))
         guard selectedId == modelId || selected?.isNeural == true else { throw ProjectError.invalid("Feedback uses an unsupported rally model") }

@@ -5,6 +5,7 @@ import UIKit
 @testable import VolleySplice
 
 final class RenderingIntegrationTests: XCTestCase {
+    #if DEBUG
     @MainActor func testAndroidScoreAndPointPixelsAndYUVBlend() throws {
         try ScoreOverlayRenderer.checkPixels()
         try YUVScoreCompositor.checkKernels()
@@ -14,6 +15,7 @@ final class RenderingIntegrationTests: XCTestCase {
         XCTAssertFalse(result.contains("FAIL"), result)
         XCTAssertTrue(result.contains("4/4 fixtures passed"), result)
     }
+    #endif
     @MainActor func testRemovingQueueEntryPreservesSourceAndFinishedOutput() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -59,6 +61,7 @@ final class RenderingIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "shouldMoveFile must remove the private source after successful import")
     }
 
+    #if DEBUG
     @MainActor func testEncodedPointTimelineAppearsAndPreservesSourceOutsideOverlay() async throws {
         let fixture = try XCTUnwrap(Bundle.main.url(forResource: "ios-export-fixture", withExtension: "mp4"))
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -129,6 +132,7 @@ final class RenderingIntegrationTests: XCTestCase {
         }
         let artifact = XCTAttachment(string: destination.path); artifact.name = "encoded-overlay-artifact"; artifact.lifetime = .keepAlways; add(artifact)
     }
+    #endif
 
     @MainActor func testInstalledBundleHasAppIconAndTransparentBrandMark() throws {
         let icons = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any])

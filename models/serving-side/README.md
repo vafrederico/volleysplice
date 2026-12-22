@@ -7,7 +7,7 @@ serve gate can still reject a candidate or require review.
 ## Player and ball model
 
 [`serving-side-joint-v1`](joint-v1/manifest.json) is the default for new
-Android and web scoring runs on compatible full-frame, unrotated 16:9 video with any
+Android, web and iOS scoring runs on compatible full-frame, unrotated 16:9 video with any
 rally model. The minimum dimensions are 224×126. It uses the same 2 Hz player detector as team-switch analysis
 and a 10 Hz ball detector near rally starts. Disabling team-switch analysis
 does not disable the player inputs to this model.
@@ -26,8 +26,8 @@ and decision policy. Its own SHA-256 uses LF line endings. Always compute
 both heads' ranks over the entire recording's candidate set. Only consult
 the shifted decision when the primary head defers.
 
-See [input construction](../../FEATURE_PIPELINE.md#android-player-and-ball-serving-features),
-[decision logic](../../MODEL_ARCHITECTURE.md#android-player-and-ball-serving-side-model),
+See [input construction](../../FEATURE_PIPELINE.md#player-and-ball-serving-features),
+[decision logic](../../MODEL_ARCHITECTURE.md#player-and-ball-serving-side-model),
 [training and selection](../../MODELS.md#joint-player-and-ball-serving-side-model),
 [evaluation](../../docs/research/serving-side-joint-windows-2026-12-22.md)
 and [Android processing time](../../docs/research/serving-side-android-timing-2026-12-21.md).
@@ -52,9 +52,9 @@ per-recording features and decision files outside Git.
 
 The [Android](android-manifest.json) and [web](web-manifest.json) manifests
 describe centered temporal heads for Maximum coverage and Balanced.
-The Android and web fallbacks and iOS pair each head with its own rally
+All three platforms retain fallback models and pair each head with its own rally
 encoder. Legacy uses fixed-flight v3 on those paths. The
 [export validation](export-validation.json) covers the centered heads.
 These models retain their original 237-column feature contract and their
 own fingerprints. Existing project results retain the model that produced them.
-The [web runtime](../../prod/src/lib/on-device/tracking-inference.ts) uses the same graphs and heads as Android. See [platform measurements](../../docs/research/serving-side-platform-timing-2026-12-22.md).
+The [web runtime](../../prod/src/lib/on-device/tracking-inference.ts) and [iOS runtime](../../ios/App/JointScoreRuntime.swift) use the same learned weights as Android. iOS also packages a [derived ball graph](../../ios/Models/ball-head.onnx) that accepts six planes from native preprocessing. See [iOS verification](../../ios/TESTING.md#player-and-ball-scoring). See [platform measurements](../../docs/research/serving-side-platform-timing-2026-12-22.md).

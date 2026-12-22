@@ -131,6 +131,7 @@ for test_name, folder, ui_test in [('VolleySpliceTests', 'Tests/AppIntegrationTe
                   'SWIFT_VERSION': '5.0', 'GENERATE_INFOPLIST_FILE': 'YES', 'CODE_SIGNING_ALLOWED': 'NO'}
         if ui_test: values['TEST_TARGET_NAME'] = 'VolleySplice'
         else:
+            if config == 'Debug': values['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = 'DEBUG'
             values['TEST_HOST'] = '$(BUILT_PRODUCTS_DIR)/VolleySplice.app/VolleySplice'
             values['BUNDLE_LOADER'] = '$(TEST_HOST)'
         test_configs.append(obj(test_name + ':' + config, 'isa = XCBuildConfiguration; name = ' + config + '; buildSettings = {' + ''.join(f'{k} = {quote(v)};' for k,v in values.items()) + '};'))
@@ -144,13 +145,14 @@ for test_name, folder, ui_test in [('VolleySpliceTests', 'Tests/AppIntegrationTe
 mac_app_files = [
     'AnalysisPipeline', 'AnalysisVideoColor', 'MediaDecoder', 'NeuralRallyRuntime',
     'NeuralServingRuntime', 'ProjectSession', 'ScoreAnalysis', 'ServingSideFeatureExtractor',
+    'JointVideo', 'JointScoreRuntime',
     'SideSwitchFeatureExtractor', 'SpecialistFrameDecoder', 'SpecialistFrameReader',
     'VideoToolboxDecoder', 'VisualFeatureExtractor',
 ]
 mac_sources = sorted((root / 'Sources/VolleyCore').glob('*.swift'))
 mac_sources += [root / 'App' / (name + '.swift') for name in mac_app_files]
 mac_sources += [root / 'App' / (name + '.mm') for name in
-                ['OpenCVBridge', 'ServingSideBridge', 'SideSwitchBridge', 'VideoPreprocessingBridge']]
+                ['OpenCVBridge', 'ServingSideBridge', 'SideSwitchBridge', 'VideoPreprocessingBridge', 'JointVideoBridge']]
 mac_sources += [root / 'Tests/MacBenchmark/BenchmarkHost.swift']
 mac_builds = []
 for file in mac_sources:

@@ -3,7 +3,7 @@ import Foundation
 
 /// Opt-in physical-device diagnostic. Private inputs and receipts stay in Documents.
 /// Exercises deferred scoring with native extraction, then replays the saved browser
-/// Float64 specialist matrix through the same encoder/head to isolate classifier parity.
+/// Float64 specialist matrix through its corresponding head to isolate classifier parity.
 enum DeviceNeuralServingCheck {
     struct Plan: Decodable { let source: String, projects: [String] }
     static func run(documents: URL, cache: URL, progress: @escaping @Sendable (Double, String) -> Void) async throws -> String {
@@ -28,13 +28,15 @@ enum DeviceNeuralServingCheck {
             let pipeline = try await AnalysisPipeline.analyze(url: source, roi: roi, start: 0, end: min(30, media.duration),
                 cacheFolder: cache.appendingPathComponent("serving-pipeline-check"), rallyModel: model,
                 prepareScore: true, generateSideSwitchMarkers: false, progress: progress)
-            guard pipeline.scoreError == nil, pipeline.servingSide?.modelId == "serving-side-centered-\(model.assetDirectory!)-v1",
-                  pipeline.servingSide?.candidates.count == pipeline.intervals.count else {
-                throw AnalysisError.invalid("Fresh neural analysis did not run its paired serving-side head")
+            guard pipeline.scoreError == nil, let output = pipeline.servingSide,
+                  ServingSideInference.isReusable(output, ranges: pipeline.intervals, rallyModel: model) else {
+                throw AnalysisError.invalid("Fresh neural analysis produced incompatible serving evidence")
             }
             let native = try await ScoreAnalysis.prepare(project: project, source: source, cacheFolder: cache) { fraction, detail in
                 progress((Double(index) + fraction * 0.9) / Double(plan.projects.count), detail)
             }
+            let joint = saved["modelId"]?.string == JointServingModel.modelID
+            let columns = joint ? JointServingModel.rawColumns : ServingSideInference.columns
             var original = ServingSideOutput(candidates: try rows.map { row in
                 guard let id = row["id"]?.string, let anchor = row["anchor"]?.double, let end = row["interval"]?["end"]?.double,
                       let side = row["side"]?.string.flatMap(ServingSide.init(rawValue:)),
@@ -46,9 +48,24 @@ enum DeviceNeuralServingCheck {
                     nearProbability: row["nearProbability"]?.double ?? 0.5, side: side, verdict: verdict, serveDecisionSource: decision,
                     reviewReasons: row["reviewReasons"]?.array?.compactMap { $0.string.flatMap(ServingSideReviewReason.init(rawValue:)) } ?? [],
                     allLabelsV2Evidence: row["serveEvidence"]?["allLabelsV2"], previousProductionEvidence: row["serveEvidence"]?["previousProduction"])
-            }, rawFeatures: try FeedbackNumericArray.decode(raw, shape: [rows.count, 237], type: "float64"))
-            original = try await NeuralServingRuntime.evaluate(original, model: model, url: source, media: media, roi: roi,
-                cacheFolder: cache) { _, detail in progress(Double(index + 1) / Double(plan.projects.count), detail) }
+            }, rawFeatures: try FeedbackNumericArray.decode(raw, shape: [rows.count, columns], type: "float64"))
+            if joint {
+                let assets = try JointAssets.load()
+                let replay = try JointServingModel.score(raw: original.rawFeatures,
+                    primary: Data(contentsOf: assets.url("primary")), fallback: Data(contentsOf: assets.url("fallback")))
+                original.modelId = JointServingModel.modelID
+                original.modelFingerprint = JointServingModel.modelFingerprint
+                original.featureVersion = JointServingModel.featureVersion
+                original.columns = columns
+                original.candidates = original.candidates.enumerated().map { i, candidate in
+                    let probability = replay.near[i]
+                    return NeuralServingContract.apply(.init(nearProbability: probability,
+                        side: probability >= 0.5 ? .near : .far, accepted: replay.accepted[i]), to: candidate)
+                }
+            } else {
+                original = try await NeuralServingRuntime.evaluate(original, model: model, url: source, media: media, roi: roi,
+                    cacheFolder: cache) { _, detail in progress(Double(index + 1) / Double(plan.projects.count), detail) }
+            }
             receipts.append(.object(["modelId": .string(model.modelId), "seconds": .number(Date().timeIntervalSince(began)),
                 "pipelineCandidates": .number(Double(pipeline.intervals.count)),
                 "native": try ProjectSession.servingFeedback(native.servingSide), "replay": try ProjectSession.servingFeedback(original)]))

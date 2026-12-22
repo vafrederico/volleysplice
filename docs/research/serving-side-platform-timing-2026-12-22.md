@@ -25,3 +25,48 @@ Each column reports its own median. Scoring begins at the end of rally inference
 - A separate 121-second 4K60 VP9 run with switches on took 38.041 s and used both new models for five starts. This is a compatibility check with no paired 4K web baseline. A fractional 540p30 game window also produced identical fresh and cached results.
 - Repeating a cached analysis produced identical hashes on 1080p60 with switches off and 540p30 with switches on. The repeat regenerates player samples from video when only encoder features are cached. Blocking the player graph restored both earlier outputs. Blocking the ball graph alone restored earlier serving and retained player-based switches. Balanced and Legacy also ran joint scoring on 540p30.
 - To reproduce, use the same authorized source on each revision. In `prod`, run `npm run prepare-assets`, set `WEB_BENCH_INPUT`, `WEB_BENCH_BROWSER` and `WEB_BENCH_HARNESS` as described in [the runner](../../prod/scripts/benchmark-analysis.mjs), then run `node scripts/benchmark-analysis.mjs`. Set `WEB_BENCH_SIDE_SWITCH` to `0` or `1`. Use separate runs for `WEB_BENCH_CACHE=1` or `WEB_BENCH_MISSING_DETECTOR=player` or `ball`. Keep raw logs outside Git.
+
+## iOS Release on the Macbox simulator
+
+The paired tests used the same iOS simulator and source clips with optimizations enabled in the app and hosted tests (`-O` Swift, `-O3` native code). They start with empty analysis caches. Elapsed time includes source fingerprinting, decoding, feature generation, rally inference, serving and any requested switch scoring. It excludes simulator startup, project serialization and export. Small differences between runs do not establish a speed advantage.
+
+The previous version ran `serving-side-centered-recall-v1` and, when enabled, `side-switch-hard-negative-mining-v1/union34-top2-x2`. Check the active IDs in each receipt. A successful run alone cannot distinguish the new models from fallback. Simulator CPU and software video decoding make these measurements unsuitable for estimating physical iPhone throughput or thermal behavior.
+
+### Full-duration benchmark
+
+| Full clip | Switches | Trials per build | Prior (s) | Joint (s) | Change | Prior reviews | Joint reviews |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p60 | Off | 1 | 63.786 | 63.562 | −0.4% | 1 / 7 | 1 / 7 |
+| 1080p60 | On | 1 | 72.816 | 61.459 | −15.6% | 1 / 7 | 1 / 7 |
+| 540p30 | Off | 3 | 7.943 | 9.042 | +13.8% | 6 / 8 | 4 / 8 |
+| 540p30 | On | 3 | 8.165 | 8.905 | +9.1% | 6 / 8 | 4 / 8 |
+
+HD uses HEVC and SD uses AVC. SD entries are medians of three fresh trials per version. The HD comparison has one trial per configuration. With switching off, HD stayed near the previous total, and the SD median increased by 1.10 s. With switching on, HD took 11.36 s less and SD took 0.74 s more. The new switch model scored four HD gaps and five SD gaps, selecting none. The slightly lower joint totals with switching on are consistent with run-to-run noise. The SD scoring medians were 2.565 s off and 2.649 s on.
+
+The iOS run had seven HD starts, including one near the end of the clip that was absent on Android and web. The eight SD starts also differed in timing across platforms. All prior and joint iOS runs on each full clip had identical rally anchors, so use the within-platform comparison for speed. Changes in the number of reviews on these clips are descriptive and do not measure correctness.
+
+During profiling, a single worker took 62.97 s on 1080p60 versus 63.79 s for the old build. Both returned seven starts and one review. The first 540p30 baseline took 7.94 s, including 1.46 s of scoring. With one detector worker the first joint version took 11.70 s, including 5.13 s of scoring. That regression motivated parallel execution of independent ball triplets. Player detection remains sequential because it needs the preceding frame.
+
+The three-worker version using the entire ball graph took 9.66 and 9.75 s in two SD runs with switches off, versus 7.94 and 8.04 s for the baseline. With switches on, that version took 10.16 s versus 8.17 s. To reduce intermediate arrays, [native code](../../ios/App/VideoPreprocessingBridge.mm) now builds six input planes in one pass. The [derived graph](../../ios/Models/ball-head.onnx) uses the original detector weights. Each worker can hold four triplets including the one being processed. Five non-uniform synthetic triplets gave byte-identical logits and peaks in both graphs in the Release iOS test host.
+
+In a separate CPU test, the production C++ packing function reproduced all 7,077,888 values of the six input planes across eight synthetic triplets. The first SD run with these changes took 9.00 s. Sampling, decoding and input conversion used about 2.38 s, and only 0.03 s was spent submitting and draining the detector jobs. The 4.19 s of summed inference work overlapped with decoding and other workers. These times are part of the 2.45 s scoring stage. On HD, the final scorer took 10.69 s, including 10.63 s sampling and 0.02 s waiting. On the same inputs all eight SD and seven HD serving probabilities and decisions matched the original joint graph. Frame selection and rally counts can differ across the three platforms.
+
+### Window boundary check
+
+An initial test capped the same media at exactly 120 s and used one ball worker. On each source the two versions used the same rally starts. Both new models were active when requested. With switches enabled the HD run scored four gaps and SD scored six, with zero selected. The new serving probabilities were identical with switches off and on for each clip.
+
+| 120 s window | Switches | Prior (s) | Joint (s) | Change | Joint reviews / starts |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1080p60 | Off | 113.05 | 65.25 | −42.3% | 1 / 7 |
+| 1080p60 | On | 123.74 | 61.87 | −50.0% | 1 / 7 |
+| 540p30 | Off | 13.28 | 12.27 | −7.6% | 3 / 9 |
+| 540p30 | On | 12.82 | 11.83 | −7.7% | 3 / 9 |
+
+An end-of-window cut can change the final candidate list and how much of the centered model's image context the earlier rally pass already supplied. For example, the 120 s HD run included a start at 118.875 s, requiring context beyond the cutoff. At full duration, the last HD start shifted to 120.125 s and the earlier scorer could use the source boundary. On the previous build the HD scoring stage fell from 58.26 s to 11.97 s, and the SD scoring stage fell from 6.56 s to 1.46 s in the first full trial. Reporting the trimmed window alone would overstate the benefit of changing models. The full-duration runs are the primary comparison.
+
+### Model and resource checks
+
+- The Release app loaded the two heads and both bundled ONNX detectors. Hosted tests exercised NV12 conversion, out-of-order samples, ball triplets separated by time gaps and the earlier scoring path on a cropped video. The cropped-video test read the synthetic fixture from the staged test source because the Release app excludes test media. The Macbox Swift suite passed 290 tests. The packaging suite passed 49 tests.
+- A separate optimized Swift replay on Linux used the frozen refit, cached formation features and ball peaks. It matched all 968 primary, shifted and final serving decisions. A rounding difference below 3 × 10⁻¹⁷ in a velocity feature changed a tied rank. The largest individual head probability difference was below 0.000182. The chosen probability differed by less than 10⁻¹⁵. The frozen refit saw eligible development examples during fitting, so this replay measures implementation consistency. Use the [held-source results](serving-side-joint-windows-2026-12-22.md) for review and error estimates.
+- On 61,281 common 16×32 player patches across 14 games, Swift and the Android JVM agreed on 515 gap decisions and 34 selected gaps. This isolates appearance descriptors and gap scoring. It excludes video decoding, detection and patch resizing. A separate synthetic comparison found identical player crop bytes and packed tensor inputs for 96 combinations of size, orientation, color matrix and range.
+- Reproduce with [the iOS instructions](../../ios/TESTING.md#player-and-ball-scoring). Run the same hosted test harness with a 122 s limit against both builds to cover the entire clip, including fractional final seconds. Keep detailed receipts and project exports in private storage.

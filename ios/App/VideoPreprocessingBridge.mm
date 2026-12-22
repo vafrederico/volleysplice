@@ -666,6 +666,92 @@ void dispatchBilinearOriented(int rotation, const uint8_t *y, int ys, const uint
 }
 } // namespace
 
+// Android's player crop converts the four contributing pixels before interpolation.
+// Keep the same Q11 weights and intermediate truncation as the byte resize kernel.
+int vc_player_crop(const uint8_t *y, int ys, const uint8_t *uv, int uvs,
+                   int left, int top, int w, int h, int rotation, int matrix, int full, uint8_t *out) {
+    const bool transpose = rotation == 90 || rotation == 270;
+    const int width = transpose ? h : w, height = transpose ? w : h;
+    if (!out || width < 224 || height < 126 || width * 9LL != height * 16LL ||
+        !valid(y, ys, uv, uvs, left, top, w, h, rotation, matrix)) return -1;
+    struct Axis { int a, b, weight; };
+    auto axes = [](Axis *dst, int n, int skip, int length, int origin, bool reverse) {
+        const double scale = double(length) / (skip + n);
+        auto pos = [&](int index) { return origin + (reverse ? length - 1 - index : index); };
+        for (int i = 0; i < n; ++i) {
+            const float center = float((i + skip + .5) * scale - .5);
+            const int first = std::min(int(center), length - 1);
+            dst[i] = {pos(first), pos(std::min(first + 1, length - 1)), int(std::nearbyint((center - first) * 2048))};
+        }
+    };
+    Axis cols[224], rows[96];
+    axes(cols, 224, 0, width, transpose ? top : left, rotation == 90 || rotation == 180);
+    axes(rows, 96, 30, height, transpose ? left : top, rotation == 180 || rotation == 270);
+    const auto &table = color(matrix, full);
+    auto read = [&](int x, int row) {
+        if (transpose) std::swap(x, row);
+        const auto *chroma = uv + (row / 2) * uvs + (x / 2) * 2;
+        std::array<int, 3> bgr;
+        table.rgb(y[row * ys + x], chroma[0], chroma[1], bgr[2], bgr[1], bgr[0]);
+        return bgr;
+    };
+    for (auto row : rows) for (auto col : cols) {
+        const auto a = read(col.a, row.a), b = read(col.b, row.a);
+        const auto c = read(col.a, row.b), d = read(col.b, row.b);
+        for (int i = 0; i < 3; ++i) {
+            const int upper = ((a[i] << 11) + (b[i] - a[i]) * col.weight) >> 4;
+            const int lower = ((c[i] << 11) + (d[i] - c[i]) * col.weight) >> 4;
+            *out++ = ((upper * (2048 - row.weight) >> 16) + (lower * row.weight >> 16) + 2) >> 2;
+        }
+    }
+    return 0;
+}
+
+void vc_player_pack(const uint8_t *current, const uint8_t *previous, float *chw) {
+    constexpr int n = 224 * 96;
+    for (int i = 0; i < n; ++i) for (int c = 0; c < 3; ++c) {
+        int value = current[3 * i + c];
+        chw[c * n + i] = (value - 128) / 128.f;
+        chw[(c + 3) * n + i] = std::abs(value - previous[3 * i + c]) / 128.f;
+    }
+}
+
+// Same Float32 operation order as the original graph up to the first convolution.
+// Each pixel yields center BGR, mean motion to each neighbor, and their minimum.
+void vc_ball_pack(const uint8_t *a, const uint8_t *b, const uint8_t *c, float *out) {
+    constexpr int n = 512 * 288;
+    static const auto normalized = [] {
+        std::array<float, 256> table{};
+        for (int i = 0; i < 256; ++i) table[i] = (i - 114) / 60.f;
+        return table;
+    }();
+    for (int i = 0; i < n; ++i) {
+        float left = 0, right = 0;
+        for (int ch = 0; ch < 3; ++ch) {
+            const int j = i * 3 + ch;
+            const float value = normalized[b[j]];
+            out[ch * n + i] = value;
+            left += std::abs(value - normalized[a[j]]);
+            right += std::abs(value - normalized[c[j]]);
+        }
+        left /= 3.f;
+        right /= 3.f;
+        out[3*n+i] = left;
+        out[4*n+i] = right;
+        out[5*n+i] = std::min(left, right);
+    }
+}
+
+// Ball input uses independently resized luma and interleaved chroma.
+void vc_ball_bgr(const uint8_t *y, const uint8_t *uv, int matrix, int full, uint8_t *out) {
+    const auto &table = color(matrix, full);
+    for (int i = 0; i < 512 * 288; ++i) {
+        int r, g, b;
+        table.rgb(y[i], uv[2*i], uv[2*i+1], r, g, b);
+        *out++ = b; *out++ = g; *out++ = r;
+    }
+}
+
 int vc_nv12_area(const uint8_t *y, int ys, const uint8_t *uv, int uvs, int left, int top, int w, int h,
                  int rotation, int matrix, int full, const double *roi, int ow, int oh, uint8_t *rgba) {
     return nv12AreaImpl<AreaFormat::Rgba>(y, ys, uv, uvs, left, top, w, h, rotation, matrix, full, roi, ow, oh, rgba);

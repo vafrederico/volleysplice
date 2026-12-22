@@ -39,6 +39,7 @@ class ReleaseResourceTests(unittest.TestCase):
         self.files[audit.NEURAL_MANIFEST] = json.dumps(self.neural).encode()
         serving = audit.expected_serving_resources()
         self.files[audit.SERVING_MANIFEST] = json.dumps(serving).encode()
+        self.files.update(audit.joint_assets.payloads())
         repository = Path(__file__).resolve().parents[3]
         for variant in serving['variants'].values():
             name = 'serving-models/' + variant['directory'] + '/' + variant['file']['name']
@@ -72,7 +73,7 @@ class ReleaseResourceTests(unittest.TestCase):
             models.write_text(json.dumps(self.neural), encoding='utf-8')
             audit.audit_release(archive, ipa, self.manifest_path, root / 'audit.json', models, self.licenses)
             report = json.loads((root / 'audit.json').read_text(encoding='utf-8'))
-            self.assertEqual(len(report['ipa']['neural_assets']), 8)
+            self.assertEqual(len(report['ipa']['neural_assets']), 13)
             self.assertEqual(report['archive']['neural_assets'], report['ipa']['neural_assets'])
             # A fixture introduced during export must fail even if the archive is clean.
             with zipfile.ZipFile(ipa, 'a') as exported:
@@ -89,6 +90,11 @@ class ReleaseResourceTests(unittest.TestCase):
                 self.checked(files)
 
     def test_missing_manifest_or_production_model(self):
+        for name, payload in audit.joint_assets.payloads():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.checked(self.files | {name: bytes(len(payload))})
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                self.checked({k: v for k, v in self.files.items() if k != name})
         for name in ['PrivacyInfo.xcprivacy', next(iter(audit.MODELS)), audit.NEURAL_MANIFEST,
                      'rally-models/recall/encoder.onnx', audit.SERVING_MANIFEST,
                      'serving-models/f1/head.onnx', 'licenses/DINOv2-Apache-2.0.txt']:

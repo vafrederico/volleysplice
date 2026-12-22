@@ -133,13 +133,16 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
             return
         }
         let url = URL(fileURLWithPath: path), media = try await MediaDecoder.describe(url)
-        let end = min(120, configuredSeconds, media.duration), root = try temporaryRoot()
+        let end = min(180, configuredSeconds, media.duration), root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let expectedTimes = try VideoFrameSelection.targets(start: 0, end: end, fps: 4)
-        for model in [RallyModel.legacy, .maximumCoverage, .balanced] {
+        let switchesOn = environment["VOLLEYCUT_IOS_BENCHMARK_SWITCHES"] != "0"
+        let models: [RallyModel] = environment["VOLLEYCUT_IOS_BENCHMARK_COVERAGE_ONLY"] == "1"
+            ? [.maximumCoverage] : [.legacy, .maximumCoverage, .balanced]
+        for model in models {
             let cache = root.appendingPathComponent(model.rawValue), began = Date()
             let result = try await AnalysisPipeline.analyze(url: url, roi: .fullFrame, start: 0, end: end,
-                cacheFolder: cache, rallyModel: model, prepareScore: true, generateSideSwitchMarkers: true,
+                cacheFolder: cache, rallyModel: model, prepareScore: true, generateSideSwitchMarkers: switchesOn,
                 progress: { _, _ in })
             let readySeconds = Date().timeIntervalSince(began)
             XCTAssertEqual(result.rallyModel, model)
@@ -157,8 +160,9 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
             XCTAssertEqual(serving.candidates.map(\.id), servingPlan.candidates.map(\.id))
             XCTAssertTrue(serving.candidates.allSatisfy { $0.nearProbability.isFinite && (0...1).contains($0.nearProbability) })
             XCTAssertTrue(serving.rawFeatures.allSatisfy(\.isFinite))
-            let switches = try XCTUnwrap(result.sideSwitch)
-            XCTAssertTrue(switches.features.allSatisfy(\.isFinite))
+            let switches = result.sideSwitch
+            XCTAssertEqual(switchesOn, switches != nil)
+            if let switches { XCTAssertTrue(switches.features.allSatisfy(\.isFinite)) }
             if model.isNeural {
                 let scores = try XCTUnwrap(result.neuralScores)
                 XCTAssertEqual(scores.modelId, model.modelId)
@@ -189,16 +193,18 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
                 "fixture": "external-indexed-fixture", "modelId": model.modelId,
                 "videoSeconds": end, "allReadySeconds": readySeconds,
                 "stageSeconds": result.stageSeconds, "rallies": result.intervals.count,
-                "servingCandidates": serving.candidates.count, "sideSwitchCandidates": switches.candidates.count,
+                "servingCandidates": serving.candidates.count, "sideSwitchCandidates": switches?.candidates.count ?? 0,
+                "serveModel": serving.modelId, "switchModel": switches?.modelId ?? "", "switchesEnabled": switchesOn,
+                "reviews": serving.candidates.filter { $0.verdict == .review }.count,
                 "analysisRows": result.times.count, "avCacheHit": result.cacheHit,
                 "baseFeatureBytes": result.base.count * MemoryLayout<Float>.size,
                 "contextualFeatureBytes": result.contextual.count * MemoryLayout<Float>.size,
                 "timestampBytes": (result.times.count + result.decodedTimes.count) * MemoryLayout<Double>.size,
                 "servingFeatureBytes": serving.rawFeatures.count * MemoryLayout<Double>.size,
-                "sideSwitchFeatureBytes": switches.features.count * MemoryLayout<Double>.size,
+                "sideSwitchFeatureBytes": (switches?.features.count ?? 0) * MemoryLayout<Double>.size,
                 "neuralScoreBytes": (result.neuralScores?.probabilities.count ?? 0) * MemoryLayout<Float>.size,
                 "embeddingCacheBytes": embeddingBytes, "projectJSONBytes": exported.count,
-                "scope": "\(benchmarkPlatform); CPU inference; cold cache per model; serve-side and side-switch included"
+                "scope": "\(benchmarkPlatform); CPU inference; cold cache per model; serving enabled"
             ]
             let bytes = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
             print("NEURAL_PIPELINE_BENCHMARK " + String(decoding: bytes, as: UTF8.self))

@@ -12,6 +12,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macho_versions import check_bundle_version, version
+import joint_assets
 
 MODELS = {
     'model-1ca43e38eefc.json', 'model-9c92b8e9333f.json',
@@ -92,7 +93,9 @@ def audit(files, read, expected_manifest, expected_neural=None, expected_license
     serving = expected_serving_resources()
     for variant in serving['variants'].values():
         assets['serving-models/' + variant['directory'] + '/' + variant['file']['name']] = variant['file']
-    neural_files = set(assets) | {NEURAL_MANIFEST, SERVING_MANIFEST}
+    joint_manifest, joint_files = joint_assets.inventory()
+    assets.update(joint_files)
+    neural_files = set(assets) | {NEURAL_MANIFEST, SERVING_MANIFEST, joint_assets.MANIFEST}
     forbidden = []
     for name in files:
         path = PurePosixPath(name)
@@ -100,7 +103,8 @@ def audit(files, read, expected_manifest, expected_neural=None, expected_license
         if (path.is_absolute() or '..' in path.parts or '\\' in name
                 or any(word in lower for word in ('fixture', 'golden', '.xctest', 'xctestrunner'))
                 or any(part.lower() in ('tests', 'test', 'plugIns'.lower()) for part in path.parts)
-                or path.suffix.lower() in ('.bin', '.b64', '.mp4', '.swift', '.py', '.sh')
+                or (path.suffix.lower() == '.bin' and name not in joint_files)
+                or path.suffix.lower() in ('.b64', '.mp4', '.swift', '.py', '.sh')
                 or (path.suffix.lower() in ('.json', '.onnx', '.ort') and name not in MODELS | neural_files)
                 or (path.parts[0] in ('rally-models', 'serving-models') and name not in neural_files)
                 or (path.parts[0] == 'licenses' and name not in required_licenses)):
@@ -114,6 +118,8 @@ def audit(files, read, expected_manifest, expected_neural=None, expected_license
         raise ValueError('Bundled neural manifest differs from pinned source')
     if json.loads(read(SERVING_MANIFEST)) != serving:
         raise ValueError('Bundled serving manifest differs from pinned source')
+    if read(joint_assets.MANIFEST) != joint_manifest:
+        raise ValueError('Bundled joint serving manifest differs from pinned source')
     verified_assets = {}
     for name, expected in assets.items():
         content = read(name)
