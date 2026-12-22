@@ -8,3 +8,4 @@ public/licenses/
 vite.config.local.ts
 
 public/runtime/ort/
+public/runtime/joint-v1/

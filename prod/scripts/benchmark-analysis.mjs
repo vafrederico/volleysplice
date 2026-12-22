@@ -43,14 +43,21 @@ const files = new Map(output.map((item) => [
 ]));
 files.set("/", '<!doctype html><input type="file"><script type="module" src="./bench.js"></script>');
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm" };
+// Exercise production recovery without altering the installed model assets.
+const missing = env.WEB_BENCH_MISSING_DETECTOR;
+if (missing && missing !== "ball" && missing !== "player") throw new Error("Unknown detector");
 const origin = "https://benchmark.invalid";
 const browser = await chromium.launch({ executablePath: env.WEB_BENCH_BROWSER, headless: true });
 try {
   const page = await browser.newPage({ serviceWorkers: "block" });
+  page.on("console", message => {
+    if (message.type() === "warning" || message.type() === "error") console.error(message.text());
+  });
   await page.context().route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin || route.request().method() !== "GET") return route.abort();
     const path = url.pathname;
+    if (missing && path.startsWith(`/runtime/joint-v1/${missing}`) && path.endsWith(".onnx")) return route.abort();
     let body = files.get(path);
     if (/^\/runtime\/(?:[\w-]+\/)*[\w-][\w.-]*$/.test(path)) {
       body = await readFile(join(root, "public", path)).catch(() => undefined);

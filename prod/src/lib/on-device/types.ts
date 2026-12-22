@@ -178,7 +178,7 @@ export type ServingSideCandidateVerdict = {
 export type OnDeviceServingSideOutput = {
   modelId: string;
   modelFingerprint: string;
-  featureVersion: "SERVSIDE237-FLIGHT";
+  featureVersion: "SERVSIDE237-FLIGHT" | "serving-side-player-ball-2hz-10hz-v1";
   anchorContract: "merged-production-interval-start-v1";
   /** Raw, source-derived features aligned row-for-row with `candidates`. */
   features: {

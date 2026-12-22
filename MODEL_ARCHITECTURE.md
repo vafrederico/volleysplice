@@ -15,10 +15,10 @@ The following table describes model selection in this source tree. Deployment an
 
 | Client and rally option | Serving-side model |
 | --- | --- |
-| Android, any rally option on compatible video | [`serving-side-joint-v1`](#android-player-and-ball-serving-side-model) |
-| Web, iOS and Android fallback, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
-| Web, iOS and Android fallback, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
-| Web, iOS and Android fallback, Legacy | `serving-side-fixed-flight-v3` |
+| Android and web, any rally option on compatible video | [`serving-side-joint-v1`](#android-player-and-ball-serving-side-model) |
+| Android and web fallback plus iOS, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
+| Android and web fallback plus iOS, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
+| Android and web fallback plus iOS, Legacy | `serving-side-fixed-flight-v3` |
 
 ```text
 Video -> 2 Hz 224-pixel image encoder -> four 960-value regional pools
@@ -226,10 +226,14 @@ Side-switch detection is separate from rally detection. Indoor matches are fixed
   - Square-root class balancing cut 2 FP at unchanged TP (50.94% -> 51.92% F1); robust-logit/percentile transforms failed, and a symmetric no-switch head proved numerically identical to `1 - P(switch)`. ([report](docs/research/side-switch-imbalance-calibration-2026-08-23.md))
   - An internal-peak logit penalty nudged nested F1 from 53.47% to 54.90%, but 6/11 folds picked zero penalty and it killed the only correct internal TP—rejected. ([report](docs/research/side-switch-internal-peak-penalty-2026-08-23.md))
   - Lowering the internal dead-state threshold (`0.98 -> 0.80`) and spacing (`14 s -> 10 s`) grew internal candidates from 80 to 228 (100% coverage) but crashed nested ±4 s F1 to 42.74% (1/13 internal TPs)—rejected. ([report](docs/research/side-switch-expanded-internal-candidates-2026-08-23.md))
-- **Hard-negative mining (current winner & web beta):** Kept the exact 704-candidate graph. Training fits an initial square-root-weighted head, upweights each recording's top scoring labeled negatives, and refits. Nested selection reached 54.00% ±4 s F1, and fixed `union34/top-2/2×` reached **56.86%**—promoted as the research winner and shipped as the web score-tracking beta with zero extra inference cost. ([report](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md))
+- **Hard-negative mining (web fallback):** Kept the exact 704-candidate graph. Training fits an initial square-root-weighted head, upweights each recording's top scoring labeled negatives, and refits. Nested selection reached 54.00% ±4 s F1, and fixed `union34/top-2/2×` reached **56.86%**—promoted as the research winner and shipped as the web score-tracking beta with zero extra inference cost. ([report](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md))
 - **Later rejected follow-ups:** Within-recording pairwise ranking (+7 FP, nested F1 regressed; [report](docs/research/side-switch-pairwise-ranking-2026-08-23.md)), 13-feature recording-reliability ridge threshold offsets (all 11 outer folds chose zero, fixed offsets traded 1 TP for >= 6 FP; [report](docs/research/side-switch-recording-reliability-2026-08-23.md)), focal and effective-number losses (no outer F1 gain; [report](docs/research/side-switch-rare-event-losses-2026-08-23.md)), soft `+0/+1/+2` latent-count cadence priors (both exact and uncertain hazards regressed; [report](docs/research/side-switch-soft-score-prior-2026-08-23.md)), and a separate internal-peak specialist head over 228 expanded peaks (no held-out internal TP added; dropping the internal branch entirely removed 4 FP and 1 TP and stays an unpromoted precision option; [report](docs/research/side-switch-internal-specialist-2026-08-23.md)).
 
-### Selected side-switch production beta contract
+### Player appearance and switch fallback
+
+The [Android](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerSwitchInference.kt) and [web](prod/src/lib/on-device/player-switch-model.ts) implementations share the 2 Hz player detector with serving. Switching adds an appearance descriptor to each player observation and compares groups of rallies across each eligible gap. A frozen eight-input logistic head selects adjacent boundaries at probability ≥0.35. It uses no supplied team identities or switch labels at inference. [Input construction and eligibility](FEATURE_PIPELINE.md#production-browser-side-switch-pipeline) and [validation limits](docs/research/serving-side-android-timing-2026-12-21.md) describe why the control remains optional.
+
+### Side-switch fallback contract
 
 ```text
 existing production range union + 4 Hz rally/dead-state traces
@@ -249,12 +253,12 @@ existing production range union + 4 Hz rally/dead-state traces
 
 - **Windows & features:** Boundaries compare the full ranges before and after the gap; internal peaks compare `[t-4, t-1]` vs. `[t+1, t+4]` inside the containing range. Visuals use recording net calibration, court normalization, translation alignment, motion-weighted HSV palettes, and motion-component player proposals (22 features), plus 10 production rally/dead-state gap summaries and 2 metadata values (candidate kind and generator score).
 - **Decoder:** Sorts by score, keeps candidate indices at least 2 apart, applies no penalty to the first 6 outputs, and subtracts `0.5` logits for each additional output. No cadence, re-anchoring, time-distance NMS, or hard cap. Excludes serve-anchor features, suppression, recording reliability, expanded union, internal specialist, and boundary-only ablations.
-- **Browser integration:** Pinned in [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json). Runs after rally inference when the default-off project toggle is enabled, sharing the single sequential specialist video decode pass with serving-side inference. Device profiling and independent exhaustive validation are still needed before dropping the beta tag.
+- **Browser fallback:** Pinned in [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json). Runs when enabled and player-based scoring is unavailable. The two earlier models share one sequential pass if both are needed. Device profiling and independent exhaustive validation are still needed before dropping the beta tag.
 
 ## Android player and ball serving-side model
 
 For new scoring runs on full-frame, unrotated 16:9 video at least 224×126,
-Android uses [`serving-side-joint-v1`](models/serving-side/README.md) with
+Android and web use [`serving-side-joint-v1`](models/serving-side/README.md) with
 Maximum coverage, Balanced and Legacy. The joint model depends on candidate timings.
 It has no input for a player's identity, team-switch decision, court
 assignment, score or rally encoder embedding.
@@ -301,8 +305,7 @@ model ID and feature version identify the path that actually ran. A joint
 review stays a review. Individual deferrals never request a third opinion
 from an older classifier. Cancellation stops processing.
 
-Web and iOS continue to use their existing centered and fixed-flight models.
-Joint inference on those platforms remains unimplemented.
+The [web coordinator](prod/src/lib/on-device/score-specialists.ts) makes this decision separately for serving and switches. It checkpoints valid outputs and only samples earlier-model frames for missing stages. The [web build](prod/scripts/prepare-neural-assets.mjs) verifies the same graphs and weights against the joint manifest. See [browser timings](docs/research/serving-side-platform-timing-2026-12-22.md).
 
 ## Web temporal serving-side heads
 
@@ -360,7 +363,7 @@ Code: [`export-neural-serving-side-runtime.py`](scripts/export-neural-serving-si
 
 ## Fixed-flight serving-side reference and hybrid serve gate
 
-`serving-side-fixed-flight-v3` superseded the 38-input v1 baseline. Web and iOS use it with Legacy, as does Android's Legacy fallback. At a source-aligned anchor, the classifier maps 237 tied recording ranks to a near-side score.
+`serving-side-fixed-flight-v3` superseded the 38-input v1 baseline. It remains the Legacy fallback on Android and web and the Legacy model on iOS. At a source-aligned anchor, the classifier maps 237 tied recording ranks to a near-side score.
 
 ```text
 filled[i] = feature[i], or the fitted median when missing
@@ -452,7 +455,7 @@ Code pointers:
 ```text
 selected neural rally model, or legacy recall-safety ensemble
               +
-joint player and ball model on compatible Android video
+joint player and ball model on compatible Android and web video
 or encoder-matched centered consensus / fixed-flight v3 elsewhere
               +
 independent serve confirmation and recovery review gates
@@ -462,4 +465,4 @@ optional gated suppression for legacy ensemble proposals
 human review and padding protect the final export
 ```
 
-Android's joint serving model tracks short ball trajectories around candidate starts. Legal contacts, possession and match outcomes remain outside this classifier's scope. Treat every prediction as an editable starting point. Rally models are compared on source-separated data with recall guardrails, ignored-interval subtraction and [`F1_padP_coreR`](docs/model-ranking-metric.md). Serving-side models compare accepted precision and review load and still need untouched-source and full production-candidate validation, including false serves and recovery gates.
+The joint serving model tracks short ball trajectories around candidate starts. Legal contacts, possession and match outcomes remain outside this classifier's scope. Treat every prediction as an editable starting point. Rally models are compared on source-separated data with recall guardrails, ignored-interval subtraction and [`F1_padP_coreR`](docs/model-ranking-metric.md). Serving-side models compare accepted precision and review load and still need untouched-source and full production-candidate validation, including false serves and recovery gates.

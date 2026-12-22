@@ -14,6 +14,12 @@ export const SIDE_SWITCH_MODEL_FINGERPRINT =
 export const SIDE_SWITCH_FEATURE_VERSION = "SIDE-SWITCH-UNION34-V1" as const;
 export const SIDE_SWITCH_CANDIDATE_CONTRACT =
   "range-boundaries-dead-peaks-v1" as const;
+export const PLAYER_SWITCH_MODEL_ID = "side-switch-player-appearance-v1/tiny-fp32";
+export const PLAYER_SWITCH_MODEL_FINGERPRINT =
+  "sha256:c66565fe6f036c6dbc1047d22bcd30e4820fcb15859e09b4ab595637159cd895";
+export const PLAYER_SWITCH_FEATURE_VERSION = "SIDE-SWITCH-PLAYER8-V1";
+export const PLAYER_SWITCH_CANDIDATE_CONTRACT = "player-appearance-gaps-v1";
+export const PLAYER_SWITCH_FEATURE_COLUMNS = 8;
 
 export const SIDE_SWITCH_VISUAL_FEATURE_NAMES = [
   "v4BroadSameAssignmentCost",
@@ -628,26 +634,32 @@ export function isReusableSideSwitchOutput(
   if (!value || typeof value !== "object") return false;
   const output = value as Partial<OnDeviceSideSwitchOutput>;
   const candidates = Array.isArray(output.candidates) ? output.candidates : [];
-  return (
-    output.modelId === SIDE_SWITCH_MODEL_ID &&
+  const player = output.modelId === PLAYER_SWITCH_MODEL_ID &&
+    output.modelFingerprint === PLAYER_SWITCH_MODEL_FINGERPRINT &&
+    output.featureVersion === PLAYER_SWITCH_FEATURE_VERSION &&
+    output.candidateContract === PLAYER_SWITCH_CANDIDATE_CONTRACT &&
+    output.features?.columns === PLAYER_SWITCH_FEATURE_COLUMNS;
+  const legacy = output.modelId === SIDE_SWITCH_MODEL_ID &&
     output.modelFingerprint === SIDE_SWITCH_MODEL_FINGERPRINT &&
     output.featureVersion === SIDE_SWITCH_FEATURE_VERSION &&
     output.candidateContract === SIDE_SWITCH_CANDIDATE_CONTRACT &&
-    Boolean(output.features) &&
+    output.features?.columns === SIDE_SWITCH_FEATURE_NAMES.length;
+  const features = output.features;
+  return (
+    (player || legacy) &&
+    !!features &&
     Array.isArray(output.candidates) &&
-    output.features!.columns === SIDE_SWITCH_FEATURE_NAMES.length &&
-    Number.isInteger(output.features!.rows) &&
-    output.features!.rows >= 0 &&
-    output.features!.values instanceof Float64Array &&
-    output.features!.values.length ===
-      output.features!.rows * output.features!.columns &&
-    !output.features!.values.some((item) => !Number.isFinite(item)) &&
-    candidates.length <= output.features!.rows &&
-    new Set(candidates.map((candidate) => candidate.id)).size ===
+    Number.isInteger(features.rows) &&
+    features.rows >= 0 &&
+    features.values instanceof Float64Array &&
+    features.values.length === features.rows * features.columns &&
+    !features.values.some((item) => !Number.isFinite(item)) &&
+    candidates.length <= features.rows &&
+    new Set(candidates.map((candidate) => candidate?.id)).size ===
       candidates.length &&
     candidates.every(
       (candidate) =>
-        typeof candidate.id === "string" &&
+        typeof candidate?.id === "string" &&
         candidate.id.length > 0 &&
         Number.isFinite(candidate.timestamp) &&
         candidate.timestamp >= 0 &&
@@ -655,8 +667,9 @@ export function isReusableSideSwitchOutput(
         candidate.probability >= 0 &&
         candidate.probability <= 1 &&
         (candidate.kind === "adjacent-rally-boundary" ||
-          candidate.kind === "internal-dead-state-peak") &&
+          (legacy && candidate.kind === "internal-dead-state-peak")) &&
         Array.isArray(candidate.sourceRangeIds) &&
+        (!player || candidate.sourceRangeIds.length === 2) &&
         candidate.sourceRangeIds.every(
           (id) => typeof id === "string" && id.length > 0,
         ),

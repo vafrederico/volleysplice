@@ -280,7 +280,7 @@ Android went through several versioned pipeline repairs to align its extracted i
 ## Android player and ball serving features
 
 [`serving-side-joint-v1`](models/serving-side/README.md) uses the
-`serving-side-player-ball-2hz-10hz-v1` input contract. Android selects it
+`serving-side-player-ball-2hz-10hz-v1` input contract. Android and web select it
 for full-frame unrotated 16:9 video with any rally model. The anchor is
 the start of each merged production interval before export padding. An
 independent gate checks for a serve after side scoring. Keep all candidate
@@ -348,7 +348,7 @@ the second window to primary deferrals changes its inputs and decisions.
 
 | Matrix | Ordered columns | Width |
 | --- | --- | ---: |
-| Android project and feedback, per candidate | Player raw, primary ball raw, shifted ball raw | 288 + 91 + 91 = 470 |
+| Android and web projects and feedback, per candidate | Player raw, primary ball raw, shifted ball raw | 288 + 91 + 91 = 470 |
 | Classifier input, per head | Player raw, player ranks, that head's ball raw, that head's ball ranks | 288 + 288 + 91 + 91 = 758 |
 
 The [trainer](analysis/serving_side_tracking.py) learns a mean and population
@@ -364,7 +364,9 @@ and [fit and evaluation scope](MODELS.md#joint-player-and-ball-serving-side-mode
 
 ## Production-browser serving-side pipeline
 
-Web, iOS and the Android fallback follow the chosen rally model. The following section describes the web implementation.
+For compatible inputs the [web coordinator](prod/src/lib/on-device/tracking-inference.ts) uses the joint feature contract above. During fresh neural analysis, a dedicated worker receives the bottom 96 rows of the encoder's 224×126 image at 2 Hz. Restored projects and Legacy analyses can [resample the video](prod/src/lib/on-device/tracking-samples.ts) on the same grid. Player observations are temporary. Ball requests cover the union of both windows and one tick of triplet context at each end. The browser groups nearby timestamps, converts the nearest available frames to 512×288 BGR and distributes triplets across one to three single-threaded ONNX Runtime Web workers. Results are indexed by the central tick before trajectory selection.
+
+The web and Android fallbacks and iOS follow the chosen rally model. The following table describes the web fallback.
 
 | Rally selection | Serving-side model | Input contract |
 | --- | --- | --- |
@@ -466,11 +468,13 @@ For **Legacy model**, near probability in `[0.3121748736511044, 0.50283967038655
 
 ## Production-browser side-switch pipeline
 
-The web app ships the hard-negative side-switch winner as an optional (default-off) score-tracking beta. Enabling it adds side-switch sampling and inference without changing serving-side extraction.
+The optional switch stage is off by default. On compatible recordings the [player model](prod/src/lib/on-device/player-switch-model.ts) adds clothing color, brightness and edge histograms to the shared 2 Hz detections. It compares up to four usable rallies on either side of a positive gap, requiring both neighbors and at least two profiles per side. Six team comparisons and two individual appearance comparisons feed a frozen logistic head. Each eligible gap produces a row of `SIDE-SWITCH-PLAYER8-V1`. Probabilities of at least 0.35 produce a candidate at the gap midpoint. A scored recording with no selected switches is complete.
+
+When player sampling is unavailable or no gap has adequate support, the browser uses the earlier switch model below. The two specialists can fall back independently.
 
 ### Frozen `union34` runtime profile
 
-The winner uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the 10 stored serve-anchor columns unused):
+The fallback uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the 10 stored serve-anchor columns unused):
 
 | Group | Inputs | Behavior |
 | --- | ---: | --- |
@@ -480,7 +484,7 @@ The winner uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the
 
 Candidates are every adjacent production range boundary plus internal `deadState >= 0.98` peaks (4 s range-edge exclusion, 14 s within-range NMS, 1 s proposal half-width). Serve-anchor features, suppression, cadence, reliability offsets, the 0.80 expanded union, and internal-specialist geometry are excluded.
 
-Exact spec: [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) and [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Serving-side and side-switch timestamps union into one sequential decode pass converting only requested frames (`192×108` gray for serving, `256×144` BGR for side-switch, both on overlap) without changing either model's contract (`SERVSIDE237-FLIGHT`, `SIDE-SWITCH-UNION34-V1`) or invalidating compatible caches. Web asset: `prod/public/runtime/side-switch-c2570481c30d.json`. Android runs the port in its benchmark; physical-device parity and release checks remain open.
+Exact spec: [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) and [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). When both stages need fallback, serving-side and side-switch timestamps union into one sequential decode pass converting only requested frames (`192×108` gray for serving, `256×144` BGR for side-switch, both on overlap) without changing either model's contract (`SERVSIDE237-FLIGHT`, `SIDE-SWITCH-UNION34-V1`) or invalidating compatible caches. Web asset: `prod/public/runtime/side-switch-c2570481c30d.json`. Android runs the port in its benchmark; physical-device parity and release checks remain open.
 
 ## Extended feature registry and research lineage
 
@@ -505,8 +509,8 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Ball presence / trajectory | Full-frame or tiled detector outputs and trajectory features | Rejected/skipped after detector failed precision/recall and environment gates ([report](docs/research/minimum-ball-presence-pilot-2026-08-11.md)). |
 | Side-switch v1 appearance context | 7 appearance/detection-change values, before/after summaries, gap duration, missingness flags (36 inputs) | Rejected for auto use; retained review-ranking baseline ([report](docs/research/side-switch-specialist-v1-2026-08-20.md)). |
 | Serving-side v1 existing bank | 19 rally-anchor motion/palette/HOG scalars + 19 missingness flags (38 inputs) | Research baseline; failed on protected indoor recording ([report](docs/research/serving-side-specialist-v1-2026-08-20.md)). |
-| Joint player and ball serving model | 288 formation features, 91 trajectory features per window, and their ranks | Android default on compatible video ([contract](#android-player-and-ball-serving-features)). |
-| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Web and iOS Legacy classifier and Android Legacy fallback. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
+| Joint player and ball serving model | 288 formation features, 91 trajectory features per window, and their ranks | Android and web default on compatible video ([contract](#android-player-and-ball-serving-features)). |
+| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Legacy fallback on Android and web, Legacy classifier on iOS. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
 | Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Independent of the serving-side classifier ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
 | Serving-side temporal embedding head | Recall encoder's 13 frames over ±3 s (4×960 tokens + validity + 2 time scalars) | Retained research comparing temporal vs. anchor-only balanced accuracy ([report](docs/research/serving-side-temporal-head-2026-10-13.md)). |
 | Serving-side hybrid & selective heads | Temporal tokens + 237 ranks + refitted prior; independent far/near evidence for review | Retained research predecessors to centered head ([hybrid](docs/research/serving-side-hybrid-head-2026-10-13.md), [precision](docs/research/serving-side-precision-head-2026-10-14.md)). |
@@ -526,7 +530,7 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Side-switch recording score calibration | Within-recording robust logit MAD or percentile scaling | Rejected; raw scores + square-root balancing kept ([report](docs/research/side-switch-imbalance-calibration-2026-08-23.md)). |
 | Side-switch internal-peak soft penalty | 0–3 logit offset on internal peaks | Rejected (53.47%->54.90% F1, but 6/11 folds picked 0 and it dropped the only internal TP) ([report](docs/research/side-switch-internal-peak-penalty-2026-08-23.md)). |
 | Side-switch `FULL-UNION-EXPANDED-V5-STATE42` | Internal threshold 0.80, 10 s NMS (228 internal peaks; 703 reused + 149 new rows, +2,086 frames) | Rejected; 100% recall but nested F1 fell 50.94%->42.74% (1/13 internal TP) ([report](docs/research/side-switch-expanded-internal-candidates-2026-08-23.md)). |
-| Side-switch hard-negative mining | Training-only per-recording upweighting of top labeled negatives | **Current winner & web beta:** fixed `union34` top-2/2× hit 56.86% F1 with zero extra inference cost ([promotion](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
+| Side-switch hard-negative mining | Training-only per-recording upweighting of top labeled negatives | **Web fallback:** fixed `union34` top-2/2× hit 56.86% F1 with zero extra inference cost ([promotion](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
 | Side-switch pairwise rank loss | Within-recording positive/negative logit pairs (equal weight per video) | Rejected (λ=0.25 AP 44.50%->44.73%, +7 FP, F1 56.86%->53.21%; nested 54.72%) ([report](docs/research/side-switch-pairwise-ranking-2026-08-23.md)). |
 | Side-switch recording reliability | 13 per-video quality/score summaries predicting threshold offset (no direct blur) | Rejected (11/11 folds picked 0; best fixed offset +1 TP / +6 FP, F1 55.05%) ([report](docs/research/side-switch-recording-reliability-2026-08-23.md)). |
 | Side-switch focal / effective-number losses | Training-only focal (γ=1/2) or effective-number (β=0.9/0.99/0.999) losses | Rejected (focal F1 53.85%, effective-number 54.90%, nested 53.47% vs. 56.86%) ([report](docs/research/side-switch-rare-event-losses-2026-08-23.md)). |

@@ -9,9 +9,15 @@ import { parseModelFeedbackText } from "../../prod/src/lib/model-feedback-valida
 import {
   importModelFeedbackProject,
 } from "../../prod/src/lib/model-feedback-import.ts";
-import { createModelFeedbackBundle } from "../../prod/src/lib/model-feedback.ts";
+import { createModelFeedbackBundle, encodeNumericArray } from "../../prod/src/lib/model-feedback.ts";
 import { ALL_LABELS_V2_MODEL_ID, PRODUCTION_ENSEMBLE_MODEL_ID } from "../../prod/src/lib/on-device/ensemble.ts";
 import { RALLY_MODEL_OPTIONS } from "../../prod/src/lib/on-device/rally-model.ts";
+import {
+  isReusableServingSideOutput,
+  JOINT_SERVING_FEATURE_VERSION,
+  JOINT_SERVING_MODEL_FINGERPRINT,
+  JOINT_SERVING_MODEL_ID,
+} from "../../prod/src/lib/on-device/serving-side-cache.ts";
 import {
   SERVING_SIDE_ANCHOR_CONTRACT,
   SERVING_SIDE_FEATURE_COLUMNS,
@@ -232,6 +238,43 @@ function feedbackText(keepRally = false) {
   );
   return JSON.stringify(bundle);
 }
+
+test("joint serving output round-trips and is reusable only for the same feature contract and anchors", () => {
+  const bundle = JSON.parse(feedbackText());
+  const output = bundle.initialInference.servingSide;
+  const values = Float64Array.from({ length: 470 }, (_, i) => (i - 200) / 16);
+  Object.assign(output, {
+    modelId: JOINT_SERVING_MODEL_ID,
+    modelFingerprint: JOINT_SERVING_MODEL_FINGERPRINT,
+    featureVersion: JOINT_SERVING_FEATURE_VERSION,
+    features: { rows: 1, columns: 470, values: encodeNumericArray(values, [1, 470]) },
+  });
+  const { project } = importModelFeedbackProject(JSON.stringify(bundle));
+  const { servingSide, intervals } = project.analysis!;
+  assert.deepEqual(servingSide!.features.values, values);
+  const reopened = normalizeStoredProject({ ...project, importedFeedback: undefined });
+  assert.deepEqual(reopened.analysis!.servingSide, servingSide);
+  const reexport = createModelFeedbackBundle(
+    { ...analysis, servingSide }, project.importedFeedback!.initialDraft, bundle.finalExportIntervals,
+  );
+  assert.deepEqual(reexport.initialInference.servingSide, output);
+  for (const option of RALLY_MODEL_OPTIONS) {
+    assert.equal(isReusableServingSideOutput(servingSide, intervals, option.id), true);
+  }
+  assert.equal(isReusableServingSideOutput(servingSide, [{ ...intervals[0], start: 5.2 }]), false);
+  for (const change of [
+    { modelId: SERVING_SIDE_MODEL_ID },
+    { modelFingerprint: SERVING_SIDE_MODEL_FINGERPRINT },
+    { featureVersion: SERVING_SIDE_FEATURE_VERSION },
+    { anchorContract: "old-anchor" },
+    { features: { ...output.features, columns: SERVING_SIDE_FEATURE_COLUMNS } },
+  ]) {
+    const invalid = structuredClone(bundle);
+    Object.assign(invalid.initialInference.servingSide, change);
+    assert.throws(() => importModelFeedbackProject(JSON.stringify(invalid)), /inconsistent joint serving/);
+    assert.equal(isReusableServingSideOutput({ ...servingSide, ...change }, intervals), false);
+  }
+});
 
 test("native explicit groups survive ordinary persistence/history/archive while full reset restores model cuts", () => {
   const fixture = JSON.parse(readFileSync(new URL("../fixtures/explicit-rally-groups.json", import.meta.url), "utf8"));

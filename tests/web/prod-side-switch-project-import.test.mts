@@ -6,6 +6,7 @@ import { parseModelFeedback, ModelFeedbackValidationError } from "../../prod/src
 import { createModelFeedbackBundle, encodeNumericArray } from "../../prod/src/lib/model-feedback.ts";
 import { createModelReviewDraft } from "../../prod/src/lib/model-review-draft.ts";
 import { isReusableSideSwitchOutput } from "../../prod/src/lib/on-device/side-switch-model.ts";
+import { normalizeStoredProject } from "../../prod/src/lib/project-store.ts";
 import { restoreProjectReviewDraft } from "../../prod/src/lib/review-draft-persistence.ts";
 import { deriveScoreAt } from "../../prod/src/lib/score-tracking.ts";
 
@@ -23,12 +24,19 @@ function playerFeedback() {
   return { ...fixture, output, values };
 }
 
-test("Android player evidence survives import, review reset and re-export without becoming web inference", () => {
+test("pinned player evidence survives local storage, import, review reset and re-export", () => {
   const { analysis, bundle, output, seed, values } = playerFeedback();
   const { project } = importModelFeedbackProject(JSON.stringify(bundle));
   const sideSwitch = project.analysis!.sideSwitch!;
   assert.deepEqual(sideSwitch.features.values, values);
-  assert.equal(isReusableSideSwitchOutput(sideSwitch), false);
+  assert.equal(isReusableSideSwitchOutput(sideSwitch), true);
+  const reopened = normalizeStoredProject({ ...project, importedFeedback: undefined });
+  assert.deepEqual(reopened.analysis!.sideSwitch, sideSwitch);
+  assert.equal(isReusableSideSwitchOutput({ ...sideSwitch, modelFingerprint: "changed" }), false);
+  assert.equal(isReusableSideSwitchOutput({ ...sideSwitch, candidateContract: "range-boundaries-dead-peaks-v1" }), false);
+  assert.equal(isReusableSideSwitchOutput({
+    ...sideSwitch, candidates: [{ ...sideSwitch.candidates[0], kind: "internal-dead-state-peak" }],
+  }), false);
   const reset = createModelReviewDraft(seed, project.analysis!);
   assert.deepEqual(reset.scoreTracking.sideSwitchMarkers.map(m => m.timestamp), [25]);
   const reexport = createModelFeedbackBundle({ ...analysis, sideSwitch }, reset, []);
@@ -40,6 +48,7 @@ test("Android player evidence survives import, review reset and re-export withou
   const archived = parseModelFeedback(bundle).initialInference.sideSwitch!;
   assert.equal(archived.modelId, output.modelId);
   assert.equal(archived.features.rows, 0);
+  assert.equal(isReusableSideSwitchOutput(archived), false);
 });
 
 test("player and union side-switch contracts cannot be mixed", () => {

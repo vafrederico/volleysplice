@@ -13,6 +13,7 @@ import { parseNeuralManifest, parseNeuralConfig, verifiedAsset, type NeuralRally
 import { neuralEmbeddingCacheKey, readNeuralEmbeddings, writeNeuralEmbeddings, type EmbeddingSequence } from "./neural-cache";
 import { NeuralWorkerClient } from "./neural-worker-client";
 import { rememberServingEmbeddings } from "./neural-serving-context";
+import { PlayerScan, supportsPlayers } from "./tracking-samples";
 import type { LocalFeatureSource } from "./feature-cache";
 import type { OnDeviceRuntimeVariant } from "./runtime-variants";
 import type { AnalysisProgress, NormalizedRoi, OnDeviceAnalysis } from "./types";
@@ -44,7 +45,13 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
   const worker = new NeuralWorkerClient(options.signal, (completed, total) => progress({
     stage: "inference", completed, total, detail: `Finding rallies - ${Math.round(completed / total * 100)}%`,
   }));
+  let players: PlayerScan | undefined;
   try {
+    const scoring = options.scoreTracking;
+    if (scoring && !restored && supportsPlayers(media, roi) && (media.info.rotation === 0 || scoring.switches)) {
+      try { players = new PlayerScan(media, window, scoring.switches, options.signal); }
+      catch { options.signal?.throwIfAborted(); }
+    }
     progress({ stage: "video", completed: restored ? duration * .5 : 0, total: duration,
       detail: restored ? "Reusing saved image features for the selected model" : "Loading the selected image model before reading video frames" });
     const ready = worker.request({ type: "initialize", baseUrl, bundle, config, selection,
@@ -66,10 +73,12 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
         const frame = sample.toVideoFrame();
         try {
           const encoding = worker.request({ type: "frame", frame, timestamp: sample.timestamp, duration: sample.duration,
-            rotation: sample.rotation, width: media.info.width, height: media.info.height, roi, offset: sample.timestamp - times[row] }, "frame", [frame])
-            .then(output => {
+            rotation: sample.rotation, width: media.info.width, height: media.info.height, roi, offset: sample.timestamp - times[row],
+            players: players?.wants(times[row]) }, "frame", [frame])
+            .then(async output => {
               embeddings.tokens.set(output.tokens, row * 3840);
               embeddings.quality.set(output.quality, row * 6);
+              if (output.crop) await players?.add(times[row], output.crop);
               video.image(row + 1, provider);
             });
           void encoding.catch(() => {});
@@ -110,7 +119,8 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
         timestamps: new Float64Array(sequence.times), probabilities: result.probabilities },
       suppression: undefined };
     rememberServingEmbeddings(output, result.embedding);
+    await players?.remember(output.intervals);
     progress({ stage: "complete", completed: duration, total: duration, detail: `${intervals.length} rallies ready - ${bundle.label}` });
     return output;
-  } finally { worker.dispose(); }
+  } finally { players?.dispose(); worker.dispose(); }
 }

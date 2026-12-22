@@ -38,11 +38,11 @@ window.runAnalysis = async ({ model = DEFAULT_RALLY_MODEL, start, end, sideSwitc
       featureCache = update.featureCache ?? featureCache;
     };
     const analysis = await analyzeOpenedMedia(media, roi, "local-source", undefined, progress, source,
-      { rallyModel: model, analysisWindow, detailedProfiling: true, signal });
+      { rallyModel: model, analysisWindow, scoreTracking: { switches: sideSwitch }, detailedProfiling: true, signal });
     const rallyMs = elapsed();
     const request = { analysis, onProgress: progress };
     const scores = await inferScoreSpecialists(media, roi,
-      { servingSide: request, sideSwitch: sideSwitch ? request : undefined }, { signal });
+      { servingSide: request, sideSwitch: sideSwitch ? request : undefined }, { signal, analysisWindow });
     const totalMs = elapsed();
     // Keep hashing and output serialization outside both timed regions.
     const hashes = {};
@@ -50,6 +50,9 @@ window.runAnalysis = async ({ model = DEFAULT_RALLY_MODEL, start, end, sideSwitc
     return {
       analysisWindow, model, provider, rows: analysis.times.length, rallies: analysis.intervals.length,
       scores: scores.servingSide.candidates.length, sideSwitches: scores.sideSwitch?.candidates.length,
+      servingModel: scores.servingSide.modelId, switchModel: scores.sideSwitch?.modelId,
+      servingDecisions: scores.servingSide.candidates.map(({ anchor, side, verdict, nearProbability }) =>
+        ({ anchor, side, verdict, nearProbability })),
       rallyMs, specialistsMs: totalMs - rallyMs, totalMs, stages, profile, audio, featureCache, hashes,
     };
   } finally {

@@ -1,6 +1,15 @@
 import type { NeuralRallyScores, OnDeviceSideSwitchOutput } from "./on-device/types";
 import { parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
 import {
+  isJointServingContract,
+  JOINT_SERVING_FEATURE_COLUMNS,
+  JOINT_SERVING_FEATURE_VERSION,
+  JOINT_SERVING_MODEL_ID,
+} from "./on-device/serving-side-cache.ts";
+import {
+  PLAYER_SWITCH_CANDIDATE_CONTRACT,
+  PLAYER_SWITCH_FEATURE_COLUMNS,
+  PLAYER_SWITCH_FEATURE_VERSION,
   SIDE_SWITCH_CANDIDATE_CONTRACT,
   SIDE_SWITCH_FEATURE_NAMES,
   SIDE_SWITCH_FEATURE_VERSION,
@@ -556,6 +565,10 @@ function parseServingSideOutput(
   const rows = integer(features.rows, `${field}.features.rows`);
   const columns = integer(features.columns, `${field}.features.columns`);
   if (columns <= 0) fail(`${field}.features.columns`, "must be positive");
+  if ((output.modelId === JOINT_SERVING_MODEL_ID || output.featureVersion === JOINT_SERVING_FEATURE_VERSION ||
+      columns === JOINT_SERVING_FEATURE_COLUMNS) && !isJointServingContract({ ...output, features: { columns } })) {
+    fail(field, "has inconsistent joint serving identity or features");
+  }
   const values = decodeNumericArray(
     features.values,
     `${field}.features.values`,
@@ -725,10 +738,10 @@ const SIDE_SWITCH_FEEDBACK_FORMATS = [
   },
   {
     contract: {
-      featureVersion: "SIDE-SWITCH-PLAYER8-V1",
-      candidateContract: "player-appearance-gaps-v1",
+      featureVersion: PLAYER_SWITCH_FEATURE_VERSION,
+      candidateContract: PLAYER_SWITCH_CANDIDATE_CONTRACT,
     },
-    columns: 8,
+    columns: PLAYER_SWITCH_FEATURE_COLUMNS,
     kinds: ["adjacent-rally-boundary"],
   },
 ] as const;

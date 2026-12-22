@@ -9,6 +9,7 @@ Private dataset and artifact IDs come from the [private research ledger](./priva
 - [Formation, flight and player-first recovery](serving-side-tracking-2026-12-21.md) compares the earlier Android centered model with standalone classifiers and recovery policies on 968 reviewed serves.
 - [Ball window sensitivity](serving-side-ball-windows-2026-12-22.md) and [two overlapping joint windows](serving-side-joint-windows-2026-12-22.md) compare changes in review workload and automatic errors at reviewed and detected starts.
 - [Additional indoor and grass recordings](serving-side-external-2026-12-22.md) and [beach references](serving-side-beach-2026-12-22.md) distinguish reviewed directions from saved project markers.
+- [Platform measurements](serving-side-platform-timing-2026-12-22.md) compare the old scoring passes with shared player detection and joint serving.
 - [Android processing time](serving-side-android-timing-2026-12-21.md) covers on-device feature generation and inference. The [model package](../../models/serving-side/README.md) links to the frozen weights and input contract.
 
 ## Recent neural & editor studies

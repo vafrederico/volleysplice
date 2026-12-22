@@ -1,6 +1,7 @@
 import { VideoSample } from "mediabunny";
 import type * as Ort from "onnxruntime-web";
 import { prepareImage } from "./neural-image";
+import { createDetector } from "./tracking-detector";
 import { decodeRallies, fuseFeatures, geometry, regionalPoolWeights, roundTokensToFloat16,
   FUSED_DIMENSION, INPUT_SIZE, type NeuralPipelineConfig } from "./neural-contract";
 import { verifiedAsset, type NeuralBundle } from "./rally-model";
@@ -103,12 +104,14 @@ async function encode(request: Extract<NeuralWorkerRequest, { type: "frame" }>) 
       pool: new ort.Tensor("float32", regionalPoolWeights(shape.box), [1, 4, 7, 7]) };
   }
   const { image, pool } = encoderInputs;
-  const quality = prepareImage(cv, rgba, shape, request.offset, image.data);
+  const crop = request.players && width === 224 && height === 126 ? new Uint8Array(224 * 96 * 3) : undefined;
+  const quality = prepareImage(cv, rgba, shape, request.offset, image.data, crop);
   const outputs = await encoder.run({ image, pool_weights: pool });
   try {
     if (outputs.tokens?.dims.join(",") !== "1,4,960") throw new Error("The encoder output shape changed.");
     const tokens = roundTokensToFloat16(outputs.tokens.data as Float32Array);
-    post({ id: request.id, type: "frame", tokens, quality }, [tokens.buffer, quality.buffer]);
+    post({ id: request.id, type: "frame", tokens, quality, crop },
+      [tokens.buffer, quality.buffer, ...(crop ? [crop.buffer] : [])]);
   } finally { for (const output of Object.values(outputs)) output.dispose(); }
 }
 async function temporal(request: Extract<NeuralWorkerRequest, { type: "temporal" }>) {
@@ -165,12 +168,17 @@ async function servingSide(request: Extract<NeuralWorkerRequest, { type: "servin
     } finally { for (const output of Object.values(outputs)) output.dispose(); }
   } finally { windows.dispose(); features.dispose(); }
 }
+let detector: Awaited<ReturnType<typeof createDetector>> | undefined;
 let queue = Promise.resolve();
 scope.addEventListener("message", (event: MessageEvent<NeuralWorkerRequest>) => {
   const request = event.data;
   queue = queue.then(async () => {
     try {
-      if (request.type === "initialize") await initialize(request);
+      if (request.type === "detect") {
+        detector ??= await createDetector(request);
+        const values = await detector(request);
+        post({ id: request.id, type: "detection", values }, [values.buffer]);
+      } else if (request.type === "initialize") await initialize(request);
       else if (request.type === "frame") await encode(request);
       else if (request.type === "temporal") await temporal(request);
       else await servingSide(request);

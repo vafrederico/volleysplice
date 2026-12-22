@@ -4,10 +4,10 @@ The serving-side specialist estimates which end of the court served at a
 candidate rally start. Near and far are relative to the camera. An independent
 serve gate can still reject a candidate or require review.
 
-## Android player and ball model
+## Player and ball model
 
 [`serving-side-joint-v1`](joint-v1/manifest.json) is the default for new
-Android scoring runs on compatible full-frame, unrotated 16:9 video with any
+Android and web scoring runs on compatible full-frame, unrotated 16:9 video with any
 rally model. The minimum dimensions are 224×126. It uses the same 2 Hz player detector as team-switch analysis
 and a 10 Hz ball detector near rally starts. Disabling team-switch analysis
 does not disable the player inputs to this model.
@@ -52,9 +52,9 @@ per-recording features and decision files outside Git.
 
 The [Android](android-manifest.json) and [web](web-manifest.json) manifests
 describe centered temporal heads for Maximum coverage and Balanced.
-Web, iOS and Android's fallback path pair each head with its own rally
+The Android and web fallbacks and iOS pair each head with its own rally
 encoder. Legacy uses fixed-flight v3 on those paths. The
 [export validation](export-validation.json) covers the centered heads.
 These models retain their original 237-column feature contract and their
 own fingerprints. Existing project results retain the model that produced them.
-Running the joint model on web and iOS remains future work.
+The [web runtime](../../prod/src/lib/on-device/tracking-inference.ts) uses the same graphs and heads as Android. See [platform measurements](../../docs/research/serving-side-platform-timing-2026-12-22.md).

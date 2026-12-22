@@ -14,6 +14,7 @@ import { sampleSpecialistFramesSequentially } from "./specialist-frame-sampling.
 import { neuralServingSelection } from "./neural-serving-model.ts";
 import { awaitWithAbort } from "./abortable.ts";
 import type { OpenedMedia } from "./media.ts";
+import type { AnalysisWindow } from "./analysis-window.ts";
 import type {
   NormalizedRoi,
   OnDeviceServingSideOutput,
@@ -37,8 +38,7 @@ export type ScoreSpecialistInferenceOutput = {
 };
 
 /**
- * Runs one shared sequential video decode for every missing score specialist,
- * then evaluates their frozen feature and model contracts independently.
+ * Prefer shared player observations. Only missing stages request legacy frames.
  */
 export async function inferScoreSpecialists(
   media: OpenedMedia,
@@ -46,6 +46,7 @@ export async function inferScoreSpecialists(
   request: ScoreSpecialistInferenceRequest,
   options: {
     signal?: AbortSignal;
+    analysisWindow?: AnalysisWindow;
     /** Save each completed stage before another stage can fail. */
     onOutput?: (output: ScoreSpecialistInferenceOutput) => void | Promise<void>;
   } = {},
@@ -65,12 +66,32 @@ export async function inferScoreSpecialists(
           ? "Getting serve markers ready"
           : "Getting side-switch markers ready",
   });
+  let output: ScoreSpecialistInferenceOutput = {};
+  try {
+    const { inferTracking } = await awaitWithAbort(import("./tracking-inference.ts"), options.signal);
+    output = await inferTracking(media, roi, request, options.analysisWindow, options.signal);
+  } catch (error) {
+    check();
+    console.warn("Player sampling unavailable, using the previous score models.", error);
+  }
+  check();
+  for (const stage of ["servingSide", "sideSwitch"] as const) {
+    const result = output[stage];
+    if (!result) continue;
+    await options.onOutput?.({ [stage]: result });
+    check();
+    request[stage]?.onProgress?.({
+      stage: "complete", completed: result.candidates.length, total: result.candidates.length,
+      detail: stage === "servingSide" ? "Serve markers ready" : "Side switches ready",
+    });
+  }
+  if ((!request.servingSide || output.servingSide) && (!request.sideSwitch || output.sideSwitch)) return output;
   // Planning can itself load a model or reject invalid candidate identity.
   // Capture synchronous and asynchronous failures per stage before building
   // the shared decode schedule, so one failed plan cannot discard the other.
   const [servingResult, switchResult] = await awaitWithAbort(Promise.allSettled([
     Promise.resolve().then(() =>
-      request.servingSide
+      request.servingSide && !output.servingSide
         ? servingSideFramePlan(
             request.servingSide.analysis,
             media.info.duration,
@@ -79,7 +100,7 @@ export async function inferScoreSpecialists(
         : null,
     ),
     Promise.resolve().then(() =>
-      request.sideSwitch
+      request.sideSwitch && !output.sideSwitch
         ? sideSwitchFramePlan(request.sideSwitch.analysis, media.info.duration)
         : null,
     ),
@@ -123,7 +144,6 @@ export async function inferScoreSpecialists(
     },
     options.signal,
   );
-  const output: ScoreSpecialistInferenceOutput = {};
   if (servingPlan && request.servingSide) {
     try {
       check();

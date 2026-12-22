@@ -8,6 +8,26 @@ export const SERVING_SIDE_FEATURE_VERSION = "SERVSIDE237-FLIGHT" as const;
 export const SERVING_SIDE_ANCHOR_CONTRACT =
   "merged-production-interval-start-v1" as const;
 export const SERVING_SIDE_FEATURE_COLUMNS = 237;
+export const JOINT_SERVING_MODEL_ID = "serving-side-joint-v1";
+export const JOINT_SERVING_MODEL_FINGERPRINT =
+  "262ec12c495dbb41e811f0fc7f668e9c74447bacbf4f754387d25728fe4dd141";
+export const JOINT_SERVING_FEATURE_VERSION = "serving-side-player-ball-2hz-10hz-v1";
+export const JOINT_SERVING_FEATURE_COLUMNS = 470;
+
+/** The feature width and model fingerprint travel together, even on older projects. */
+export function isJointServingContract(output: {
+  modelId?: unknown;
+  modelFingerprint?: unknown;
+  featureVersion?: unknown;
+  anchorContract?: unknown;
+  features?: { columns?: unknown };
+}) {
+  return output.modelId === JOINT_SERVING_MODEL_ID &&
+    output.modelFingerprint === JOINT_SERVING_MODEL_FINGERPRINT &&
+    output.featureVersion === JOINT_SERVING_FEATURE_VERSION &&
+    output.anchorContract === SERVING_SIDE_ANCHOR_CONTRACT &&
+    output.features?.columns === JOINT_SERVING_FEATURE_COLUMNS;
+}
 
 /**
  * Confirms that a stored serving-side result belongs to the current frozen
@@ -22,14 +42,18 @@ export function isReusableServingSideOutput(
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const output = value as Partial<OnDeviceServingSideOutput>;
   const neural = neuralServingBundle(rallyModelId);
+  // Only centered heads are paired with an encoder. Preserve fixed-flight
+  // predictions from earlier neural projects under their original identity.
+  const flight = output.featureVersion === SERVING_SIDE_FEATURE_VERSION &&
+    output.features?.columns === SERVING_SIDE_FEATURE_COLUMNS &&
+    ((output.modelId === SERVING_SIDE_MODEL_ID &&
+      output.modelFingerprint === SERVING_SIDE_MODEL_FINGERPRINT) ||
+      (neural && output.modelId === neural.id && output.modelFingerprint === neural.fingerprint));
   if (
-    output.modelId !== (neural?.id ?? SERVING_SIDE_MODEL_ID) ||
-    output.modelFingerprint !== (neural?.fingerprint ?? SERVING_SIDE_MODEL_FINGERPRINT) ||
-    output.featureVersion !== SERVING_SIDE_FEATURE_VERSION ||
+    (!flight && !isJointServingContract(output)) ||
     output.anchorContract !== SERVING_SIDE_ANCHOR_CONTRACT ||
     !output.features ||
     output.features.rows !== output.candidates?.length ||
-    output.features.columns !== SERVING_SIDE_FEATURE_COLUMNS ||
     !(output.features.values instanceof Float64Array) ||
     output.features.values.length !== output.features.rows * output.features.columns ||
     output.features.values.some((value) => !Number.isFinite(value)) ||
