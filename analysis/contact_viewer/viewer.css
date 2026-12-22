@@ -29,7 +29,18 @@ main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1f
 #screen{background:black;position:relative;min-height:0;display:grid;place-items:center;overflow:hidden;border-radius:8px;cursor:pointer}
 #movie,#boxes{position:absolute;width:100%;height:100%;object-fit:contain}
 #boxes{pointer-events:none}
-#flight{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;fill:none}
+#flight,#setPaths{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none}
+#flight{z-index:3}
+#setPaths{stroke:var(--action);stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6;filter:drop-shadow(0 1px 1px #0009)}
+#setPaths path{opacity:.58}
+#setPaths path.live{opacity:1;stroke-width:4}
+#setPaths circle{fill:var(--action);stroke:#151515;stroke-width:1}
+#sets[aria-pressed=true] svg{color:var(--action)}
+#sets:disabled{display:none}
+#setFilters:not([hidden]){display:flex;align-items:center;justify-content:end;gap:6px;padding:2px 0 5px}
+#setCount{font-size:13px;color:#ccc;white-space:nowrap;margin-right:5px}
+#setFilters select{background:#222;height:32px}
+#setFilters select:hover{background:#313131}
 #ring.estimate{stroke-dasharray:6 4}
 #trace{stroke:#f6ff55;stroke-width:3;stroke-linecap:round;filter:drop-shadow(0 1px 1px black)}
 #ball[aria-pressed=true] svg{color:#f6ff55}
@@ -159,11 +170,14 @@ dd{margin:0}
   #list{max-height:60dvh;overscroll-behavior:auto}
   #map{column-gap:1px}#map span{padding-right:4px}
 }
-@media(max-width:540px){
-  #ball{font-size:0;gap:0}
-  #ball[aria-pressed=false]{opacity:.55}
-  .toolbar button{padding-inline:3px}
-  #duration,#range{display:none}
+@media(max-width:735px),(min-width:861px) and (max-width:1050px){
+  #duration{display:none}
+}
+@media(max-width:645px),(min-width:861px) and (max-width:965px){
+  #sets,#ball{font-size:0;gap:0}
+}
+@media(max-width:580px){
+  #range{display:none}
   #focus .line{gap:0}#focus .line button{padding-inline:6px}
   #modes{margin-right:4px}#rally{font-size:13px}
   #repeat{font-size:12px;gap:3px}
@@ -174,6 +188,15 @@ dd{margin:0}
   .rect span,.rect:not([data-action]) span{font-size:10px;padding:0 3px}
   #density .line{gap:5px}
   #hint{font-size:11px}.scale i{width:8px}
+}
+@media(max-width:420px){
+  .toolbar{flex-wrap:wrap;justify-content:space-between;row-gap:2px}
+  #rate,#outline,#ball,#sets{order:1}
+  .toolbar::after{content:"";flex-basis:100%}
+  #ball,#sets{font-size:12px;gap:4px}
+  #stage:fullscreen{grid-template-rows:minmax(0,1fr) 18px auto}
+  #setFilters select{font-size:12px;padding:0 2px}
+  #setCount{margin-right:auto}
 }
 @media(max-width:380px){
   .toolbar button{padding:0 3px}

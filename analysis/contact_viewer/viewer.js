@@ -5,6 +5,7 @@ const film = $('movie');
 const kinds = {serve:'Serve', pass:'Pass', set:'Set', attack:'Attack', block:'Block', freeball:'Free ball'};
 const levels=[0,40,60,80,100];
 const icons = {
+  sets:'M3 17Q11 -4 21 13M16 13h5V8M5 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   ball:'M12 2a10 10 0 1 0 .01 0M12 12Q10 6 6 4M12 12Q17 12 22 10M12 12Q9 16 9 21M14 4Q6 7 4 16M10 17Q15 17 20 14M15 12Q15 6 11 2',
   keys:'M2 5h20v14H2z M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8',
   play:'M6 4v16l14-8z', pause:'M6 4h4v16H6zM14 4h4v16h-4z',
@@ -356,15 +357,106 @@ const trail=Array.from({length:4},(_,i)=>{
   $('trace').append(line);
   return line;
 });
-function drawBall(f){
-  const ball=game.ball;
-  const visible=ball && pressed('ball') && !inGap && focus.core;
-  const tick=visible?Math.floor(f/ball.step):0;
-  const t=visible?f/ball.step-tick:0;
-  const a=visible && ball.samples[tick], b=visible && ball.samples[tick+1];
-  const linked=a && b && Math.hypot(a[0]-b[0],a[1]-b[1])<155;
+function connected(a,b){
+  return a && b && Math.hypot(a[0]-b[0],a[1]-b[1])<155;
+}
+function ballAt(ball,f){
+  const tick=Math.floor(f/ball.step), t=f/ball.step-tick;
+  const a=ball.samples[tick], b=ball.samples[tick+1];
+  const linked=connected(a,b);
   let point=t<.5?a:b;
   if(linked&&t>0)point=[a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),a[2]||b[2]];
+  return {point,tick,t,linked};
+}
+
+// Match only adjacent contacts. A block or a later attack must never
+// extend a set past the first touch that ended its flight.
+let setTraces=[];
+function prepareSets(){
+  const layer=$('setPaths');
+  layer.replaceChildren();
+  setTraces=[];
+  for(const e of game.events){
+    if(!game.ball||e.a!=='set')continue;
+    const next=game.events[e.index+1];
+    const sameRally=next?.group===e.group && next.a!=='serve';
+    // A set outside a labeled rally may still have tracked ball samples.
+    const limit=e.group.core?e.group.end:Math.min(next?.f??game.frames-1,e.group.hi);
+    const end=sameRally?next.f:Math.min(limit,e.f+3*game.fps);
+    const attacker=sameRally && next.a==='attack'?next.p:'none';
+    const path=document.createElementNS(layer.namespaceURI,'path');
+    layer.append(path);
+    setTraces.push({start:e.f,end,setter:e.p,attacker,path,until:null});
+  }
+  for(const role of ['setter','attacker']){
+    const select=$(role);
+    select.replaceChildren();
+    choice(select,'All '+role+'s','');
+    for(const p of [...new Set(setTraces.map(s=>s[role]))].sort()){
+      choice(select,p==='none'?'No attack':(role==='setter'?'Setter ':'Attacker ')+p,p);
+    }
+  }
+  $('sets').disabled=!setTraces.length;
+  if(!setTraces.length)set('sets',false);
+  $('setFilters').hidden=!pressed('sets');
+}
+function setPath(start,end){
+  const ball=game.ball;
+  let d='',prev;
+  // Include exact contact and playhead frames between detector ticks.
+  for(let f=start;;f=Math.min(end,(Math.floor(f/ball.step)+1)*ball.step)){
+    const {point}=ballAt(ball,f);
+    if(point){
+      const xy=point[0]+','+point[1];
+      d+=connected(prev,point)?'L'+xy:'M'+xy+'l0,0';
+    }
+    prev=point;
+    if(f===end)break;
+  }
+  return d;
+}
+function drawSets(f){
+  const enabled=pressed('sets');
+  $('setPaths').style.display=enabled?'':'none';
+  if(!enabled)return;
+  const setter=$('setter').value, attacker=$('attacker').value;
+  let count=0;
+  for(const s of setTraces){
+    const show=f>=s.start && (!setter||setter===s.setter) && (!attacker||attacker===s.attacker);
+    const until=show?Math.min(f,s.end):null;
+    // Completed paths persist across rallies. Only the moving tip changes.
+    if(until!==s.until){
+      s.until=until;
+      const d=show?setPath(s.start,until):'';
+      s.path.setAttribute('d',d);
+      s.path.classList.toggle('live',show && until<s.end);
+      s.drawn=!!d;
+      s.dot?.remove();
+      s.dot=null;
+      if(until===s.end && s.attacker!=='none'){
+        const {point}=ballAt(game.ball,s.end);
+        if(point){
+          s.dot=document.createElementNS(s.path.namespaceURI,'circle');
+          s.dot.dataset.action='attack';
+          s.dot.setAttribute('cx',point[0]);
+          s.dot.setAttribute('cy',point[1]);
+          s.dot.setAttribute('r',4);
+          $('setPaths').append(s.dot);
+        }
+      }
+    }
+    if(s.drawn)count++;
+  }
+  const label=count===1?'1 set':count+' sets';
+  if($('setCount').textContent!==label)$('setCount').textContent=label;
+}
+function drawBall(f){
+  const ball=game.ball;
+  if(!ball || !pressed('ball') || inGap || !focus.core){
+    $('flight').style.display='none';
+    return;
+  }
+  const {point,tick,t,linked}=ballAt(ball,f);
   $('flight').style.display=point?'':'none';
   if(!point)return;
   $('ring').setAttribute('transform','translate('+point[0]+' '+point[1]+')');
@@ -373,7 +465,7 @@ function drawBall(f){
   let i=tick+(linked&&t>0||t>=.5?0:-1);
   for(const line of trail){
     const p=ball.samples[i];
-    if(!p||!prev||i*ball.step<focus.lo||Math.hypot(p[0]-prev[0],p[1]-prev[1])>=155){
+    if(!connected(p,prev)||i*ball.step<focus.lo){
       line.style.display='none';prev=null;continue;
     }
     line.style.display='';
@@ -406,6 +498,7 @@ function sync(f){
     detail();follow();
   }
   drawBoxes(f);
+  drawSets(f);
   drawBall(f);
 }
 function frame(){return clamp(Math.floor(film.currentTime*game.fps+.0001),0,game.frames-1);}
@@ -440,7 +533,7 @@ function changeGame(){
   choice($('who'),'All players','');choice($('what'),'All actions','');
   for(const p of [...new Set(game.events.map(e=>e.p))].sort())choice($('who'),'Player '+p,p);
   for(const [key,label] of Object.entries(kinds))choice($('what'),label,key);
-  groupEvents();drawGame();drawMap();drawList();
+  groupEvents();prepareSets();drawGame();drawMap();drawList();
   $('list').scrollTop=0;
   seekingTo=game.events[0]?.f??0;
   film.src=game.src;
@@ -517,6 +610,12 @@ rails.addEventListener('click',ev=>{
 },true);
 $('rate').onchange=()=>film.playbackRate=Number($('rate').value);
 $('ball').onclick=()=>{set('ball',!pressed('ball'));drawBall(Number($('time').value));};
+$('setter').onchange=$('attacker').onchange=()=>drawSets(Number($('time').value));
+$('sets').onclick=()=>{
+  set('sets',!pressed('sets'));
+  $('setFilters').hidden=!pressed('sets');
+  drawSets(Number($('time').value));
+};
 outline.onchange=()=>{
   if(outline.value!=='off')preferredBoxes=outline.value;
   lastBox=null;
@@ -540,7 +639,13 @@ document.addEventListener('keydown',e=>{
   if(e.target.matches('select,input')&&['ArrowLeft','ArrowRight',' '].includes(e.key))return;
   const key=e.key.toLowerCase();
   const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow',o:'ball','?':'help'};
-  if(key==='b'||key==='v'){
+  if(key==='h'){
+    if(!e.repeat)$('sets').click();
+  }else if((key==='j'||key==='k')&&pressed('sets')){
+    const select=key==='j'?$('setter'):$('attacker');
+    select.selectedIndex=(select.selectedIndex+(e.shiftKey?-1:1)+select.length)%select.length;
+    select.onchange();
+  }else if(key==='b'||key==='v'){
     if(e.repeat)return;
     if(key==='b')outline.value=outline.value==='off'?(game.tracks?preferredBoxes:'contact'):'off';
     else outline.value=game.tracks&&preferredBoxes==='contact'?'rally':'contact';

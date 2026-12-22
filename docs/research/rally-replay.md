@@ -10,6 +10,14 @@ full-rally and contact-only boxes. The ring and short trail follow detections
 sampled at 10 Hz. A dashed ring marks a gap filled from neighboring samples.
 Long gaps stay blank. These are predictions and can be wrong during occlusion.
 
+Use **H** to toggle set traces independently of the ball ring. Teal paths
+accumulate across rallies up to the playhead. Scrub backward to remove later
+paths. A coral dot marks the attack when the ball position is available.
+The next touch must be an attack in the same rally to count as a pairing.
+**No attack** includes free balls and sets with no recorded follow-up.
+Use **J** for the setter and **K** for the attacker. Hold Shift to cycle
+backward. Both filters start at All and reset when switching videos.
+
 ## Serving a release
 
 Only the server needs read access to the private share. Set
