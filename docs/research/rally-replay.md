@@ -13,6 +13,9 @@ Long gaps stay blank. These are predictions and can be wrong during occlusion.
 Use **H** to toggle set traces independently of the ball ring. Teal paths
 accumulate across rallies up to the playhead. Scrub backward to remove later
 paths. A coral dot marks the attack when the ball position is available.
+Click or tap the dot to seek to two seconds before the corresponding set.
+Playback stays paused if you were paused and continues if you were playing.
+When dots coincide, the most recent visible attack is selected first.
 The next touch must be an attack in the same rally to count as a pairing.
 **No attack** includes free balls and sets with no recorded follow-up.
 Use **J** for the setter and **K** for the attacker. Hold Shift to cycle

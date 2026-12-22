@@ -373,6 +373,7 @@ function ballAt(ball,f){
 // extend a set past the first touch that ended its flight.
 let setTraces=[];
 function prepareSets(){
+  highlightSet(null);
   const layer=$('setPaths');
   layer.replaceChildren();
   setTraces=[];
@@ -415,10 +416,42 @@ function setPath(start,end){
   }
   return d;
 }
+let highlightedSet=null;
+function highlightSet(s){
+  if(s===highlightedSet)return;
+  highlightedSet?.path.classList.remove('highlight');
+  highlightedSet?.dot?.classList.remove('highlight');
+  highlightedSet=s;
+  if(s){
+    s.path.classList.add('highlight');
+    s.dot.classList.add('highlight');
+    $('screen').title=s.dot.getAttribute('aria-label');
+  }else $('screen').removeAttribute('title');
+}
+// Give small markers extra hit space without blocking neighboring attacks.
+function attackAt(event){
+  if(!pressed('sets'))return null;
+  const matrix=$('setPaths').getScreenCTM();
+  if(!matrix)return null;
+  const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+  const radius=event.pointerType==='touch'?16:8;
+  let closest=null, distance=Math.max(7,radius/matrix.a);
+  for(const s of setTraces){
+    if(!s.dot)continue;
+    const d=Math.hypot(p.x-s.dot.cx.baseVal.value,p.y-s.dot.cy.baseVal.value);
+    // Newest wins a tie. Seeking removes it, revealing the earlier set.
+    if(d<=distance){closest=s;distance=d;}
+  }
+  return closest;
+}
+function seekSet(s){
+  highlightSet(null);
+  seek(s.start-2*game.fps);
+}
 function drawSets(f){
   const enabled=pressed('sets');
   $('setPaths').style.display=enabled?'':'none';
-  if(!enabled)return;
+  if(!enabled){highlightSet(null);return;}
   const setter=$('setter').value, attacker=$('attacker').value;
   let count=0;
   for(const s of setTraces){
@@ -431,6 +464,7 @@ function drawSets(f){
       s.path.setAttribute('d',d);
       s.path.classList.toggle('live',show && until<s.end);
       s.drawn=!!d;
+      if(s===highlightedSet)highlightSet(null);
       s.dot?.remove();
       s.dot=null;
       if(until===s.end && s.attacker!=='none'){
@@ -441,6 +475,15 @@ function drawSets(f){
           s.dot.setAttribute('cx',point[0]);
           s.dot.setAttribute('cy',point[1]);
           s.dot.setAttribute('r',4);
+          s.dot.setAttribute('role','button');
+          s.dot.setAttribute('tabindex','0');
+          s.dot.setAttribute('aria-label','Set '+s.setter+' → '+s.attacker+' at '+stamp(s.start,true)+' · Seek 2 seconds before set');
+          s.dot.onkeydown=event=>{
+            if(event.key!=='Enter' && event.key!==' ')return;
+            event.preventDefault();
+            event.stopPropagation();
+            seekSet(s);
+          };
           $('setPaths').append(s.dot);
         }
       }
@@ -561,7 +604,14 @@ function tick(){
 film.onplay=()=>{icon($('play'),'pause');cancelAnimationFrame(timer);tick();};
 film.onpause=()=>{icon($('play'),'play');cancelAnimationFrame(timer);};
 film.onseeked=film.ontimeupdate=()=>{if(!film.seeking&&film.readyState>=1)sync(frame());};
-$('screen').onclick=$('play').onclick=play;
+$('screen').onpointermove=event=>highlightSet(attackAt(event));
+$('screen').onpointerleave=()=>highlightSet(null);
+$('screen').onclick=event=>{
+  const s=event.detail===0 ? setTraces.find(t=>t.dot===event.target) : attackAt(event);
+  if(s)seekSet(s);
+  else play();
+};
+$('play').onclick=play;
 $('prev').onclick=()=>move(-1);
 $('next').onclick=()=>move(1);
 $('back').onclick=()=>openGroup(groups[focus.i-(frame()>focus.hi?0:1)]);

@@ -17,7 +17,7 @@
   <section id="stage" aria-label="Video playback">
     <div id="screen">
       <video id="movie" playsinline preload="auto" muted aria-label="Match video"></video>
-      <svg id="setPaths" viewBox="0 0 960 540" data-action="set" aria-hidden="true"></svg>
+      <svg id="setPaths" viewBox="0 0 960 540" data-action="set" role="group" aria-label="Set traces"></svg>
       <div id="boxes"></div>
       <svg id="flight" viewBox="0 0 960 540" aria-hidden="true">
         <g id="trace"></g>
@@ -91,7 +91,7 @@
   <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
   <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
   <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
-  <p>Set traces show ball paths from the start of the video to the playhead. A coral dot marks an attack. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost. Choose either player or both to narrow the traces.</p>
+  <p>Set traces show ball paths from the start of the video to the playhead. Select a coral attack dot to jump to two seconds before its set. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost. Choose either player or both to narrow the traces.</p>
   <p id="model"></p>
   <p>Rally windows include predictions up to one second beyond the recorded edges. A dotted column marks actions farther outside.</p>
   <dl>

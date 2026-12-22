@@ -34,7 +34,9 @@ main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1f
 #setPaths{stroke:var(--action);stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6;filter:drop-shadow(0 1px 1px #0009)}
 #setPaths path{opacity:.58}
 #setPaths path.live{opacity:1;stroke-width:4}
-#setPaths circle{fill:var(--action);stroke:#151515;stroke-width:1}
+#setPaths circle{fill:var(--action);stroke:#151515;stroke-width:1;pointer-events:all}
+#setPaths circle.highlight,#setPaths circle:focus-visible{stroke:white;stroke-width:2;r:7px}
+#setPaths path.highlight{opacity:1;stroke-width:4}
 #sets[aria-pressed=true] svg{color:var(--action)}
 #sets:disabled{display:none}
 #setFilters:not([hidden]){display:flex;align-items:center;justify-content:end;gap:6px;padding:2px 0 5px}
