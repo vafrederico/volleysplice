@@ -18,6 +18,13 @@ internal const val SERVING_SIDE_RUNTIME_SHA256 =
 internal const val SERVING_SIDE_WIDTH = 192
 internal const val SERVING_SIDE_HEIGHT = 108
 internal const val SERVING_SIDE_FEATURE_COLUMNS = 237
+internal const val JOINT_SERVING_MODEL_ID = "serving-side-joint-v1"
+// SHA-256 of joint-v1/manifest.json with canonical LF line endings.
+internal const val JOINT_SERVING_MODEL_FINGERPRINT =
+    "262ec12c495dbb41e811f0fc7f668e9c74447bacbf4f754387d25728fe4dd141"
+internal const val JOINT_SERVING_FEATURE_VERSION = "serving-side-player-ball-2hz-10hz-v1"
+// Raw player formation followed by the primary and shifted ball features. Ranks are derived.
+internal const val JOINT_SERVING_FEATURE_COLUMNS = JointServingModel.RAW_COLUMNS
 internal const val SERVING_SIDE_SIDE_THRESHOLD = 0.4783744762021848
 internal const val SERVING_SIDE_FAR_REVIEW_THRESHOLD = 0.3121748736511044
 internal const val SERVING_SIDE_NEAR_REVIEW_THRESHOLD = 0.5028396703865513
@@ -107,14 +114,44 @@ internal data class ServingSideOutput(
     val rawFeatures: DoubleArray,
     val candidates: List<ServingSideCandidate>,
 ) {
+    /** Validate the producing model, independently of which model a fresh run would select. */
+    fun hasValidContract(): Boolean {
+        val knownModel = if (modelId == JOINT_SERVING_MODEL_ID) {
+            modelFingerprint == JOINT_SERVING_MODEL_FINGERPRINT &&
+                featureVersion == JOINT_SERVING_FEATURE_VERSION && columns == JOINT_SERVING_FEATURE_COLUMNS
+        } else {
+            featureVersion == SERVING_SIDE_FEATURE_VERSION && columns == SERVING_SIDE_FEATURE_COLUMNS &&
+                listOf(FeatureSchema.MODEL_ID, RallyModels.F1, RallyModels.RECALL).any {
+                    val identity = NeuralServingContract.identity(it)
+                    modelId == identity.first && modelFingerprint == identity.second
+                }
+        }
+        return knownModel && anchorContract == SERVING_SIDE_ANCHOR_CONTRACT &&
+            rows == candidates.size && rawFeatures.size.toLong() == rows.toLong() * columns &&
+            rawFeatures.all(Double::isFinite) && candidates.all { candidate ->
+                candidate.id.isNotBlank() && candidate.anchor.isFinite() &&
+                    candidate.intervalStart.isFinite() && candidate.intervalEnd.isFinite() &&
+                    candidate.anchor == candidate.intervalStart && candidate.intervalEnd > candidate.intervalStart &&
+                    candidate.nearProbability in 0.0..1.0 && candidate.side != ServingSide.REVIEW &&
+                    (candidate.agreement == null || RallyModels.isValidAgreement(candidate.agreement)) &&
+                    candidate.allLabelsV2Evidence.modelId == FeatureSchema.ALL_LABELS_V2_MODEL_ID &&
+                    candidate.previousProductionEvidence.modelId == FeatureSchema.PREVIOUS_PRODUCTION_MODEL_ID &&
+                    validEvidence(candidate.allLabelsV2Evidence) && validEvidence(candidate.previousProductionEvidence)
+            }
+    }
+
+    private fun validEvidence(value: ServingSideHeadEvidence): Boolean =
+        value.threshold in 0.0..1.0 && value.peakProbability in 0.0..1.0 &&
+            value.peakTime.isFinite() && value.peakTime >= 0 &&
+            (value.nearestDetection == null ||
+                (value.nearestDetection.time().isFinite() && value.nearestDetection.time() >= 0 &&
+                    value.nearestDetection.confidence() in 0f..1f))
+
     fun isReusableFor(ranges: List<SeedRange>, rallyModelId: String = FeatureSchema.MODEL_ID): Boolean {
-        val expectedIdentity = NeuralServingContract.identity(rallyModelId)
-        if (modelId != expectedIdentity.first ||
-            modelFingerprint != expectedIdentity.second ||
-            featureVersion != SERVING_SIDE_FEATURE_VERSION ||
-            anchorContract != SERVING_SIDE_ANCHOR_CONTRACT ||
-            columns != SERVING_SIDE_FEATURE_COLUMNS || rows != candidates.size ||
-            rawFeatures.size != rows * columns || !rawFeatures.all(Double::isFinite)
+        if (!RallyModels.isSupported(rallyModelId) || !hasValidContract()) return false
+        // Older neural projects can contain fixed-flight decisions. Only centered heads require a paired encoder.
+        if (modelId != JOINT_SERVING_MODEL_ID && modelId != SERVING_SIDE_MODEL_ID &&
+            modelId != NeuralServingContract.identity(rallyModelId).first
         ) return false
         val expected = ServingSideModelRunner.candidates(ranges)
         return expected.size == candidates.size && expected.indices.all { index ->
@@ -418,9 +455,17 @@ internal object ServingSideModelRunner {
         previousProduction: AnalysisTypes.ProductionServeOutput,
         runtime: ServingSideRuntime,
     ): ServingSideCandidate {
+        return gated(candidate, allLabelsV2, previousProduction, nearProbability(ranked, runtime))
+    }
+
+    fun gated(
+        candidate: CandidateInterval,
+        allLabelsV2: AnalysisTypes.ProductionServeOutput,
+        previousProduction: AnalysisTypes.ProductionServeOutput,
+        probability: Double,
+    ): ServingSideCandidate {
         val allEvidence = serveHeadEvidence(allLabelsV2, candidate.start)
         val previousEvidence = serveHeadEvidence(previousProduction, candidate.start)
-        val probability = nearProbability(ranked, runtime)
         val side = if (probability >= SERVING_SIDE_SIDE_THRESHOLD) ServingSide.NEAR else ServingSide.FAR
         val reasons = mutableListOf<ServingSideReviewReason>()
         val decisionSource: ServingSideDecisionSource

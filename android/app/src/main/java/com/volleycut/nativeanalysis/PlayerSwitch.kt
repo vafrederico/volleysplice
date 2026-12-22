@@ -21,6 +21,8 @@ internal object PlayerSwitch {
         val bottom: Double,
         val confidence: Double,
         val descriptor: FloatArray,
+        val left: Double = 0.0,
+        val right: Double = 0.0,
     )
 
     private val regions = intArrayOf(5, 11, 16, 23)

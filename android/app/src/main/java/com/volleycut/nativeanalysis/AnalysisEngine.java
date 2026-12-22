@@ -140,10 +140,11 @@ final class AnalysisEngine {
         double analyzedDurationSeconds;
         NativeAudioDecoder.Result audio;
         PlayerVideo playerVideo = null;
-        boolean usePlayerVideo = includeServingSide && includeSideSwitch && stages.inference()
+        boolean usePlayerVideo = includeServingSide && stages.inference()
                 && sourceFrameLimit == FeatureSchema.FULL_SOURCE_FRAME_LIMIT
                 && (rallyOverride == null || rallyOverride instanceof NeuralRallyPipeline)
-                && PlayerSwitchInference.INSTANCE.supports(media, roi);
+                && (includeSideSwitch ? PlayerSwitchInference.INSTANCE.supports(media, roi)
+                                      : JointServingInference.INSTANCE.supports(media, roi));
         SpeculativeAudioTask speculativeAudio = null;
         try {
             if (!stages.videoFeatures()) {
@@ -200,7 +201,7 @@ final class AnalysisEngine {
                         ? rallyOverride.prepareSharedVideo(media, roi, analysisWindow,
                                 sourceFrameLimit, cancelled::get) : null;
                 if (usePlayerVideo && cachedVisual.rows() == 0) {
-                    playerVideo = new PlayerVideo(context, media.rotation(), analysisWindow, cancelled::get, encoder);
+                    playerVideo = new PlayerVideo(context, media.rotation(), analysisWindow, cancelled::get, encoder, includeSideSwitch);
                 }
                 try (SharedVideoFrameConsumer shared = playerVideo != null ? playerVideo : encoder) {
                     video = new NativeVideoDecoder(context).decode(
@@ -420,7 +421,7 @@ final class AnalysisEngine {
                 if (usePlayerVideo && playerVideo == null && rallyOverride instanceof NeuralRallyPipeline neural
                         && times.length > 0 && Math.floor(times[0] * 2) == Math.floor(analysisWindow.start() * 2)) {
                     try (PlayerVideo players = new PlayerVideo(context, media.rotation(), analysisWindow,
-                            cancelled::get, null)) {
+                            cancelled::get, null, includeSideSwitch)) {
                         predictions = neural.run(uri, roi, times, contextual, analyzedDurationSeconds,
                                 profile, progress, players);
                         players.finish();

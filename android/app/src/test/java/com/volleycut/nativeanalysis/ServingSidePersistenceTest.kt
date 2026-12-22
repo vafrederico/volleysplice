@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -12,6 +13,98 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 class ServingSidePersistenceTest {
+    private fun jointProject(model: String): NativeProject {
+        val base = projectFixture()
+        val agreement = if (RallyModels.isNeural(model)) "neural" else ProductionEnsemble.BOTH_MODELS
+        val old = requireNotNull(base.servingSide)
+        val output = old.copy(
+            modelId = JOINT_SERVING_MODEL_ID,
+            modelFingerprint = JOINT_SERVING_MODEL_FINGERPRINT,
+            featureVersion = JOINT_SERVING_FEATURE_VERSION,
+            columns = JOINT_SERVING_FEATURE_COLUMNS,
+            rawFeatures = DoubleArray(470) { (it - 288) / 91.0 },
+            candidates = old.candidates.map { it.copy(agreement = agreement) },
+        )
+        val project = base.copy(
+            roi = AnalysisTypes.Roi(0.0, 0.0, 1.0, 1.0, "Full frame"),
+            modelId = model, servingSide = output,
+            ranges = base.ranges.map { it.copy(agreement = agreement) },
+        )
+        return project.copy(servingSideCacheIdentity = ServingSideCache.identity(project))
+    }
+
+    @Test
+    fun jointFeaturesAndEditedMarkersSurviveProjectAndFeedbackForEveryRallyModel() {
+        val manifest = Files.readString(repositoryRoot().resolve("models/serving-side/joint-v1/manifest.json"))
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(manifest.replace("\r\n", "\n").toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        assertEquals(digest, JOINT_SERVING_MODEL_FINGERPRINT)
+        for (model in listOf(FeatureSchema.MODEL_ID, RallyModels.F1, RallyModels.RECALL)) {
+            val project = jointProject(model)
+            val expected = requireNotNull(project.servingSide)
+            val original = EditorMath.newDraft(requireNotNull(project.editorSeed()))
+            val draft = original.copy(scoreTracking = original.scoreTracking.copy(
+                serveMarkers = original.scoreTracking.serveMarkers.map { it.copy(side = ServingSide.FAR) },
+            ))
+            val bundle = ModelFeedbackExporter.createBundle(project, draft,
+                EditorMath.finalIntervals(draft), null, null)
+            assertBrowserAccepts(bundle.toString())
+            val imported = ModelFeedbackImporter.parse(bundle.toString(), 300)
+            assertEquals(ServingSide.FAR, imported.draft.scoreTracking.serveMarkers.single().side)
+            for (source in listOf(project, imported.project)) {
+                val restored = NativeProjectStore.normalizeStored(requireNotNull(
+                    NativeProjectStore.decode(NativeProjectStore.encode(source))))
+                val actual = requireNotNull(restored.servingSide)
+                assertEquals(expected.modelId, actual.modelId)
+                assertEquals(expected.modelFingerprint, actual.modelFingerprint)
+                assertEquals(expected.featureVersion, actual.featureVersion)
+                assertEquals(470, actual.columns)
+                assertEquals(expected.candidates, actual.candidates)
+                assertArrayEquals(expected.rawFeatures, actual.rawFeatures, 0.0)
+            }
+        }
+    }
+
+    @Test
+    fun jointAndFlightContractsCannotBeInterchangedOrReusedAfterChanges() {
+        val project = jointProject(RallyModels.RECALL)
+        val joint = requireNotNull(project.servingSide)
+        val identity = requireNotNull(project.servingSideCacheIdentity)
+        val flight = requireNotNull(projectFixture().servingSide).copy(candidates = joint.candidates)
+        val prior = project.copy(servingSide = flight)
+        val legacyIdentity = ServingSideCache.identity(prior)
+        assertTrue(ServingSideCache.isReusable(legacyIdentity, prior, flight))
+        assertFalse(ServingSideCache.isReusable(legacyIdentity, project, joint))
+        assertFalse(ServingSideCache.isReusable(identity, prior, flight))
+        assertFalse(ServingSideCache.isReusable(identity, project.copy(modelId = RallyModels.F1), joint))
+        val oldProject = prior.copy(servingSideCacheIdentity = legacyIdentity)
+        val restored = NativeProjectStore.normalizeStored(requireNotNull(
+            NativeProjectStore.decode(NativeProjectStore.encode(oldProject))))
+        assertEquals(SERVING_SIDE_MODEL_ID, restored.servingSide?.modelId)
+        assertEquals(flight.candidates, restored.servingSide?.candidates)
+        for (invalid in listOf(
+            joint.copy(modelFingerprint = "stale"),
+            joint.copy(featureVersion = SERVING_SIDE_FEATURE_VERSION),
+            joint.copy(anchorContract = "different"),
+            joint.copy(columns = flight.columns, rawFeatures = flight.rawFeatures),
+            flight.copy(columns = joint.columns, rawFeatures = joint.rawFeatures),
+            joint.copy(rawFeatures = DoubleArray(470) { Double.NaN }),
+        )) {
+            assertFalse(invalid.isReusableFor(project.ranges, project.modelId))
+            assertEquals(null, ServingSideJson.decodeOutput(ServingSideJson.encodeOutput(invalid)))
+        }
+        val draft = EditorMath.newDraft(requireNotNull(project.editorSeed()))
+        val bundle = ModelFeedbackExporter.createBundle(project, draft, EditorMath.finalIntervals(draft), null, null)
+        val serving = bundle.getJSONObject("initialInference").getJSONObject("servingSide")
+        serving.put("modelFingerprint", "stale")
+        assertThrows(IllegalArgumentException::class.java) { ModelFeedbackImporter.decodeServingSide(serving) }
+        serving.put("modelFingerprint", JOINT_SERVING_MODEL_FINGERPRINT)
+        val shape = serving.getJSONObject("features").getJSONObject("values").getJSONArray("shape")
+        shape.put(0, 470).put(1, 1)
+        assertThrows(IllegalArgumentException::class.java) { ModelFeedbackImporter.decodeServingSide(serving) }
+    }
+
     @Test
     fun importedNeuralRangeIdsSurviveCachesExportsAndRescoringWithoutLosingCorrections() {
         for (model in listOf(RallyModels.F1, RallyModels.RECALL)) {

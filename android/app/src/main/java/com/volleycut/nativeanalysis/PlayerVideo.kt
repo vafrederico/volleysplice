@@ -49,11 +49,12 @@ internal class PlayerVideo(
     private val window: AnalysisTypes.AnalysisWindow,
     private val cancelled: BooleanSupplier,
     private val rally: SharedVideoFrameConsumer? = null,
+    private val appearance: Boolean = true,
 ) : SharedVideoFrameConsumer, NeuralVideoEncoder.SampleConsumer {
     private data class Job(val index: Int, val crop: ByteArray, val previous: ByteArray)
     private val end = Job(-1, byteArrayOf(), byteArrayOf())
     private val jobs = ArrayBlockingQueue<Job>(4)
-    private val start = floor(window.start() * 2) / 2
+    val gridStart = floor(window.start() * 2) / 2
     private var selected = longArrayOf()
     val sampleCount: Int get() = selected.size
     private var next = 0
@@ -74,7 +75,7 @@ internal class PlayerVideo(
     fun planStandalone(pts: LongArray): LongArray = sampleTimes(pts).also(::begin)
 
     private fun sampleTimes(pts: LongArray) =
-        EmbeddingFrameRequests.create(pts, start, window.end(), 2.0).selectedPresentationUs()
+        EmbeddingFrameRequests.create(pts, gridStart, window.end(), 2.0).selectedPresentationUs()
 
     override fun begin(samples: LongArray) {
         check(worker == null)
@@ -87,7 +88,7 @@ internal class PlayerVideo(
                     while (!failed && !cancelled.asBoolean) {
                         val job = jobs.take()
                         if (job === end) break
-                        rows[job.index] = detector.detect(start + job.index * .5, job.crop, job.previous)
+                        rows[job.index] = detector.detect(gridStart + job.index * .5, job.crop, job.previous, appearance)
                     }
                 }
             }

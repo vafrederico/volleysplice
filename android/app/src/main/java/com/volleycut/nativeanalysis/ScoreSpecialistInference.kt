@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 
-/** Runs one shared gap-aware decode for both score-tracking specialists. */
+/** Shares player detection between scoring tasks. Decode only the missing specialist inputs. */
 internal object ScoreSpecialistInference {
     internal data class Profile(
         val servingRequestedFrames: Int,
@@ -15,6 +15,7 @@ internal object ScoreSpecialistInference {
         val sideSwitchEvaluationMilliseconds: Double,
         val totalMilliseconds: Double,
         val playerSamples: Int = 0,
+        val switchPlayerSamples: Int = 0,
     ) {
         fun measurementProfile(): Map<String, Double> = linkedMapOf(
             "score/planning" to planningMilliseconds,
@@ -28,7 +29,8 @@ internal object ScoreSpecialistInference {
         fun measurementCounters(): Map<String, Long> = linkedMapOf(
             "serving_requested_frames" to servingRequestedFrames.toLong(),
             "side_switch_requested_frames" to sideSwitchRequestedFrames.toLong(),
-            "side_switch_player_samples" to playerSamples.toLong(),
+            "score_player_samples" to playerSamples.toLong(),
+            "side_switch_player_samples" to switchPlayerSamples.toLong(),
             "shared_requested_frames" to sharedDecode.requestedFrames().toLong(),
             "score_decoder_segments" to sharedDecode.segments().toLong(),
             "score_decoder_output_frames" to sharedDecode.decoderOutputFrames(),
@@ -68,13 +70,18 @@ internal object ScoreSpecialistInference {
         val switchInput = if (includeSideSwitch) {
             SideSwitchAnalysisInput(ranges, productionComponents, stateOutputs, rangeIds)
         } else null
-        val usePlayers = switchInput != null && ranges.size >= 4 && PlayerSwitchInference.supports(media, roi)
+        val jointEligible = servingPlan.candidates.isNotEmpty() && JointServingInference.supports(media, roi)
+        val playerSwitch = switchInput != null && ranges.size >= 4 && PlayerSwitchInference.supports(media, roi)
+        val usePlayers = jointEligible || playerSwitch
+        var detected: PlayerVideo? = null
         var playerOutput: SideSwitchOutput? = null
         var playerEvaluationMs = 0.0
         var playerSamples = 0
         fun evaluatePlayers(video: PlayerVideo) {
             val people = video.people ?: return
             playerSamples = video.sampleCount
+            detected = video
+            if (!playerSwitch) return
             val start = System.nanoTime()
             playerOutput = PlayerSwitchInference.evaluate(people, checkNotNull(switchInput), cancelled)
             playerEvaluationMs = elapsedMilliseconds(start)
@@ -86,26 +93,32 @@ internal object ScoreSpecialistInference {
             if (includeSideSwitch) "Loading serving-side and team-switch models"
             else "Loading serving-side model; automatic team switches are off",
         )
-        fun decode(players: PlayerVideo?, switchTimes: DoubleArray): SpecialistFrameDecoder.Samples {
+        fun decode(
+            players: PlayerVideo?,
+            serveTimes: DoubleArray,
+            switchTimes: DoubleArray,
+            listener: AnalysisTypes.ProgressListener = progress,
+        ): SpecialistFrameDecoder.Samples {
             val decoder = SpecialistFrameDecoder(context, SpecialistFrameDecoder.MAX_SEQUENTIAL_GAP_SECONDS, players)
             return if (RallyModels.isNeural(modelId)) decoder.decodePrecedingServing(
-                uri, media, roi, servingPlan.requestedTimes, switchTimes, progress, cancelled, sortedVideoPresentationUs,
-            ) else decoder.decode(uri, media, roi, servingPlan.requestedTimes, switchTimes, progress, cancelled)
+                uri, media, roi, serveTimes, switchTimes, listener, cancelled, sortedVideoPresentationUs,
+            ) else decoder.decode(uri, media, roi, serveTimes, switchTimes, listener, cancelled)
         }
 
         // Deferred score preparation or a legacy cache hit lacks the original decoded images.
         // Reuse the specialist decode and request the same timestamps as the fresh pass.
         val deferred = if (usePlayers && sharedPlayers == null) {
             try {
-                PlayerVideo(context, media.rotation(), analysisWindow, cancelled).use { players ->
-                    val frames = decode(players, doubleArrayOf())
+                PlayerVideo(context, media.rotation(), analysisWindow, cancelled, appearance = playerSwitch).use { players ->
+                    val times = if (jointEligible) doubleArrayOf() else servingPlan.requestedTimes
+                    val frames = decode(players, times, doubleArrayOf())
                     players.finish()
                     evaluatePlayers(players)
                     frames
                 }
             } catch (failure: Exception) {
                 if (cancelled()) throw failure
-                Log.w(TAG, "Player sampling unavailable, retrying with team-switch features", failure)
+                Log.w(TAG, "Player sampling unavailable, retrying with legacy features", failure)
                 null
             }
         } else null
@@ -115,23 +128,51 @@ internal object ScoreSpecialistInference {
         val switchPlan = legacyInput?.let { SideSwitchInference.framePlan(context, it, duration) }
         val planningMilliseconds = (elapsedMilliseconds(started) - playerEvaluationMs -
             (deferred?.stats()?.wallMilliseconds() ?: 0.0)).coerceAtLeast(0.0)
-        val sampled = if (deferred != null && playerOutput != null) deferred
-            else decode(null, switchPlan?.requestedTimes ?: doubleArrayOf())
+        val jointStarted = System.nanoTime()
+        val joint = detected?.takeIf { jointEligible && !it.people.isNullOrEmpty() }?.let { video ->
+            try {
+                JointServingInference.evaluate(
+                    context, uri, analysisWindow, sortedVideoPresentationUs,
+                    video, servingPlan, serveOutputs, progress, cancelled,
+                )
+            } catch (failure: Exception) {
+                if (cancelled()) throw failure
+                Log.w(TAG, "Joint serving unavailable, retrying with legacy features", failure)
+                null
+            } catch (failure: LinkageError) {
+                Log.w(TAG, "Joint serving runtime unavailable", failure)
+                null
+            }
+        }
+        val jointMs = elapsedMilliseconds(jointStarted)
+        // If only the switch specialist needs a fallback, its frame reads happen after serving.
+        val switchProgress = if (joint != null && switchPlan != null) {
+            AnalysisTypes.ProgressListener { phase, fraction, detail ->
+                when (phase) {
+                    "specialist-frames" -> progress.onProgress("side-switch-features", fraction * .5, detail)
+                    "side-switch-features" -> progress.onProgress(phase, .5 + fraction * .5, detail)
+                    else -> progress.onProgress(phase, fraction, detail)
+                }
+            }
+        } else progress
+        val sampled = if (deferred != null && legacyInput == null && (!jointEligible || joint != null)) {
+            deferred
+        } else {
+            val times = if (joint == null) servingPlan.requestedTimes else doubleArrayOf()
+            decode(null, times, switchPlan?.requestedTimes ?: doubleArrayOf(), switchProgress)
+        }
         val servingStarted = System.nanoTime()
-        val neuralProgress = if (RallyModels.isNeural(modelId)) NeuralServingProgress(progress) else null
-        val specialist = ServingSideInference.evaluate(
-            context,
-            duration,
-            servingPlan.candidates,
-            serveOutputs,
-            sampled.servingGray(),
-            neuralProgress?.specialist ?: progress,
-            cancelled,
-        )
-        val serving = if (RallyModels.isNeural(modelId)) NeuralServingRuntime.run(
-            context, uri, media, roi, modelId, specialist, pipeline, neuralProgress!!.neural, cancelled,
-        ) else specialist
-        val servingEvaluationMilliseconds = elapsedMilliseconds(servingStarted)
+        val serving = joint?.first ?: run {
+            val neuralProgress = if (RallyModels.isNeural(modelId)) NeuralServingProgress(progress) else null
+            val specialist = ServingSideInference.evaluate(
+                context, duration, servingPlan.candidates, serveOutputs, sampled.servingGray(),
+                neuralProgress?.specialist ?: progress, cancelled,
+            )
+            if (neuralProgress != null) NeuralServingRuntime.run(
+                context, uri, media, roi, modelId, specialist, pipeline, neuralProgress.neural, cancelled,
+            ) else specialist
+        }
+        val servingEvaluationMilliseconds = jointMs + elapsedMilliseconds(servingStarted)
         val sideSwitchStarted = System.nanoTime()
         val switches = playerOutput?.also {
             progress.onProgress("side-switch", 1.0, "Player comparison complete · ${it.candidates.size} switches")
@@ -141,7 +182,7 @@ internal object ScoreSpecialistInference {
                 legacyInput,
                 switchPlan,
                 sampled.sideSwitchBgr(),
-                progress,
+                switchProgress,
                 cancelled,
             )
         } else {
@@ -153,10 +194,11 @@ internal object ScoreSpecialistInference {
             serving,
             switches,
             Profile(
-                servingRequestedFrames = servingPlan.requestedTimes.size,
+                servingRequestedFrames = joint?.second ?: servingPlan.requestedTimes.size,
                 sideSwitchRequestedFrames = switchPlan?.requestedTimes?.size
-                    ?: if (deferred != null) playerSamples else 0,
+                    ?: if (playerSwitch && deferred != null) playerSamples else 0,
                 playerSamples = playerSamples,
+                switchPlayerSamples = if (playerSwitch) playerSamples else 0,
                 sharedDecode = sampled.stats(),
                 planningMilliseconds = planningMilliseconds,
                 servingEvaluationMilliseconds = servingEvaluationMilliseconds,

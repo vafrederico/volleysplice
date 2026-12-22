@@ -207,7 +207,7 @@ internal object ModelFeedbackImporter {
                 ServingSideCache.identity(projectWithoutCacheIdentity)
             },
         )
-        require(servingSide == null || servingSide.isReusableFor(ranges, project.modelId) || servingSide.isReusableFor(ranges)) {
+        require(servingSide == null || servingSide.isReusableFor(ranges, project.modelId)) {
             "Serving-side candidates do not match the imported production ranges"
         }
         val seed = checkNotNull(project.editorSeed())
@@ -537,10 +537,14 @@ internal object ModelFeedbackImporter {
         val rows = features.getInt("rows")
         val columns = features.getInt("columns")
         val candidates = json.getJSONArray("candidates")
+        val values = features.getJSONObject("values")
+        if (json.getString("modelId") == JOINT_SERVING_MODEL_ID) {
+            require(values.getString("dataType") == "float64") { "Joint serving features must use float64" }
+        }
         return ServingSideOutput(
             json.getString("modelId"), json.getString("modelFingerprint"),
             json.getString("featureVersion"), json.getString("anchorContract"),
-            rows, columns, decodeNumeric(features.getJSONObject("values")),
+            rows, columns, decodeNumeric(values, intArrayOf(rows, columns)),
             List(candidates.length()) { index -> candidates.getJSONObject(index).let { item ->
                 val interval = item.getJSONObject("interval")
                 val evidence = item.getJSONObject("serveEvidence")
@@ -563,22 +567,7 @@ internal object ModelFeedbackImporter {
                 )
             } },
         ).also { output ->
-            require(listOf(FeatureSchema.MODEL_ID, RallyModels.F1, RallyModels.RECALL).any {
-                val identity = NeuralServingContract.identity(it)
-                output.modelId == identity.first && output.modelFingerprint == identity.second
-            } &&
-                output.featureVersion == SERVING_SIDE_FEATURE_VERSION &&
-                output.anchorContract == SERVING_SIDE_ANCHOR_CONTRACT &&
-                output.columns == SERVING_SIDE_FEATURE_COLUMNS &&
-                output.rows == output.candidates.size &&
-                output.rawFeatures.size == output.rows * output.columns &&
-                output.candidates.all {
-                    it.side != ServingSide.REVIEW && it.nearProbability in 0.0..1.0 &&
-                        it.anchor == it.intervalStart && it.intervalEnd > it.intervalStart &&
-                        it.allLabelsV2Evidence.modelId == FeatureSchema.ALL_LABELS_V2_MODEL_ID &&
-                        it.previousProductionEvidence.modelId == FeatureSchema.PREVIOUS_PRODUCTION_MODEL_ID
-                }
-            ) { "Feedback serving-side output is incompatible" }
+            require(output.hasValidContract()) { "Feedback serving-side output is incompatible" }
         }
     }
 

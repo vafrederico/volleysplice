@@ -277,9 +277,94 @@ Android went through several versioned pipeline repairs to align its extracted i
 - **Batched audio timing fix:** Early Distilled Large native runs (storing 32,609,280 bytes of image tokens, 67,104,960 bytes of fused 3,952-column inputs, and 67,920 bytes of 4-head probabilities on the benchmark video) lost recall due to a batched-decoder bug that mistook the first packet's timestamp gap for its permanent sample count—dropping ~78.66 s of PCM and freezing audio around 16m22.5s ([root cause](docs/research/android-audio-timeline-root-cause.md)). The shared decoder now validates AAC-LC config with synchronous fallback and PCM accounting, invalidates affected caches without touching reviewed projects, and fixes integer startup noise quantiles on both Android and web ([repair report](docs/research/android-web-audio-fix.md)).
 - **Area resize & native JNI optimization:** Replacing point sampling with RGB-before-area downsampling and nearest-PTS selection (`opencv-v3-area-nearest-frame`, [visual repair](docs/research/android-visual-feature-repair.md)) restored the expected 1/0 wholly missed rally counts for highest-F1/highest-recall. Moving that exact operation to C++ JNI cut 2-minute emulator resize/color time from 63.05 s to 4.17 s with bit-identical outputs ([optimization](docs/research/android-native-area-optimization.md), [full emulator run](docs/research/android-native-area-full-video.md), [benchmark](docs/research/distilled-mobile-large-native-benchmark.md), ledger `private-reference-0223`).
 
+## Android player and ball serving features
+
+[`serving-side-joint-v1`](models/serving-side/README.md) uses the
+`serving-side-player-ball-2hz-10hz-v1` input contract. Android selects it
+for full-frame unrotated 16:9 video with any rally model. The anchor is
+the start of each merged production interval before export padding. An
+independent gate checks for a serve after side scoring. Keep all candidate
+starts when building the following inputs, even if the gate may reject
+some of them later.
+
+### Player formation
+
+Use the [2 Hz team-switch player detector](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerDetector.kt)
+even when switch analysis is off. Its six channels contain the lower 96
+rows of a 224×126 BGR image and absolute change since the preceding
+half-second. Decode the 5×24×56 grid to anonymous boxes, filter by size
+and location, then apply non-maximum suppression at IoU 0.4 and keep up to
+20 boxes. The [formation extractor](analysis/serving_side_formation.py)
+computes 36 values per tick. Twelve describe the whole formation and 12
+each describe soft near and far groups based on foot position and box
+height. Features include confidence, lateral spread, depth and occupancy.
+
+Snap the anchor to the closest half-second tick, taking the earlier tick
+on a tie. Average the 36 values in four half-open windows measured in
+**half-second ticks** relative to that origin. Before uses `[-6,-2)`,
+launch `[-2,1)`, receive `[1,4)` and after `[4,7)`. Both the tick and
+its predecessor must be inside the allowed interval. Empty windows give
+zeros. Append launch minus before, receive minus launch, after minus
+receive and receive minus before, in order. The [Android extractor](android/app/src/main/java/com/volleycut/nativeanalysis/JointFormation.kt)
+rounds these means and contrasts separately to float32. The resulting
+288 values are shared by both heads.
+
+### Ball observations and trajectories
+
+Round the anchor in tenths of a second to the nearest integer, ties to
+even. A detector prediction at tick `t` consumes BGR uint8 frames at
+`t−1, t, t+1` in a `1×3×288×512×3` tensor. The [ball graph](models/serving-side/joint-v1/ball.onnx)
+returns 12 peaks with x and y on a 960×540 grid and a confidence score.
+Use only complete triplets within the same allowed interval. Deduplicate
+overlapping requests across starts and heads.
+
+The [Android sampler](android/app/src/main/java/com/volleycut/nativeanalysis/ServingBallVideo.kt)
+selects the closest presentation time, with at most 60 ms deviation.
+It resizes decoded YUV planes before converting to BGR. The research
+extractor resized decoded color frames. Pixel values and scores can
+therefore differ when running directly from video.
+
+| Head | Inclusive prediction ticks at 10 Hz | Phase origin |
+| --- | --- | --- |
+| Primary | −5 through +15 | anchor |
+| Shifted | 0 through +20 | anchor + 5 ticks |
+| Union, away from boundaries | 26 predictions | 28 input images from −6 through +21 |
+
+Run the [trajectory solver](analysis/serving_side_ball_peaks.py)
+([Android port](android/app/src/main/java/com/volleycut/nativeanalysis/JointTrajectory.kt)) separately
+on each window. Its second-order Viterbi path considers the first four
+peaks at confidence ≥0.09 and an explicit missing state. Missing evidence
+stays missing. The 91 values per path comprise 12 summary values, nine for
+each of six phases (before, toss, launch, flight, arrival and after), and
+25 additional measures of projected arcs. Shifting a phase changes the
+expected event timing within the evidence.
+
+### Ranking and normalization
+
+For each column use the recording's full candidate population and compute
+`(oneBasedMidrank − 0.5) / N − 0.5`, averaging ranks across ties. One
+candidate gives rank zero. Rank each ball window independently. Restricting
+the second window to primary deferrals changes its inputs and decisions.
+
+| Matrix | Ordered columns | Width |
+| --- | --- | ---: |
+| Android project and feedback, per candidate | Player raw, primary ball raw, shifted ball raw | 288 + 91 + 91 = 470 |
+| Classifier input, per head | Player raw, player ranks, that head's ball raw, that head's ball ranks | 288 + 288 + 91 + 91 = 758 |
+
+The [trainer](analysis/serving_side_tracking.py) learns a mean and population
+standard deviation per column on eligible training rows only. Replace scales
+below `1e-7` by 1 and clip standardized inputs to `[-4, 4]`. Training
+divides the player block by `sqrt(2 × 576)` and the ball block by
+`sqrt(2 × 182)`. Exported coefficients already include these divisors.
+At [inference](android/app/src/main/java/com/volleycut/nativeanalysis/JointServingModel.kt),
+apply the weights directly to the clipped standardized row.
+No per-video refitting or confidence tuning occurs. See the
+[decision cascade](MODEL_ARCHITECTURE.md#android-player-and-ball-serving-side-model)
+and [fit and evaluation scope](MODELS.md#joint-player-and-ball-serving-side-model).
+
 ## Production-browser serving-side pipeline
 
-On web, the serving-side pipeline follows the chosen rally model (note: these centered neural serving heads are browser-only in this section's baseline; see `MODELS.md` and native READMEs for native port status):
+Web, iOS and the Android fallback follow the chosen rally model. The following section describes the web implementation.
 
 | Rally selection | Serving-side model | Input contract |
 | --- | --- | --- |
@@ -296,7 +381,7 @@ This branch is candidate-conditioned (separate from F104/520) and runs in two in
 
 ### Shared specialist features and Android requirements
 
-F104/520 cannot be fed to the serving-side model—the browser computes a separate 237-column `SERVSIDE237-FLIGHT` matrix over all included candidates. Native legacy extraction, inference, gating, and caching run in the benchmark (physical-device pixel/PTS parity and release qualification are tracked separately).
+The browser computes a separate 237-column `SERVSIDE237-FLIGHT` matrix over all included candidates. Rally features F104/520 cannot substitute for these inputs.
 
 | Capability | Browser implementation | Android requirement |
 | --- | --- | --- |
@@ -420,8 +505,9 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Ball presence / trajectory | Full-frame or tiled detector outputs and trajectory features | Rejected/skipped after detector failed precision/recall and environment gates ([report](docs/research/minimum-ball-presence-pilot-2026-08-11.md)). |
 | Side-switch v1 appearance context | 7 appearance/detection-change values, before/after summaries, gap duration, missingness flags (36 inputs) | Rejected for auto use; retained review-ranking baseline ([report](docs/research/side-switch-specialist-v1-2026-08-20.md)). |
 | Serving-side v1 existing bank | 19 rally-anchor motion/palette/HOG scalars + 19 missingness flags (38 inputs) | Research baseline; failed on protected indoor recording ([report](docs/research/serving-side-specialist-v1-2026-08-20.md)). |
-| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Web Legacy classifier & shared raw extractor; native port pending parity/release qualification. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
-| Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Shipped on web; Android benchmarked, parity/release pending ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
+| Joint player and ball serving model | 288 formation features, 91 trajectory features per window, and their ranks | Android default on compatible video ([contract](#android-player-and-ball-serving-features)). |
+| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Web and iOS Legacy classifier and Android Legacy fallback. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
+| Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Independent of the serving-side classifier ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
 | Serving-side temporal embedding head | Recall encoder's 13 frames over ±3 s (4×960 tokens + validity + 2 time scalars) | Retained research comparing temporal vs. anchor-only balanced accuracy ([report](docs/research/serving-side-temporal-head-2026-10-13.md)). |
 | Serving-side hybrid & selective heads | Temporal tokens + 237 ranks + refitted prior; independent far/near evidence for review | Retained research predecessors to centered head ([hybrid](docs/research/serving-side-hybrid-head-2026-10-13.md), [precision](docs/research/serving-side-precision-head-2026-10-14.md)). |
 | Centered temporal serving + phase quality | Valid-frame-centered `13×3843` window + 237 ranks + 12 raw phase-quality values | Shipped on web for Max coverage and Balanced (experiment 09, 3-seed 98%-target agreement). Other views remain research. Ledgers `private-reference-0240`, `private-reference-0242`, `private-reference-0244`, `private-reference-0245` ([ten experiments](docs/research/serving-side-precision-iterations-results-2026-10-14.md), [Balanced](docs/research/serving-side-balanced-precision-results-2026-10-14.md), [manifest](models/serving-side/web-manifest.json)). |
@@ -492,6 +578,7 @@ A clean-room F104 implementation must pass all of these checks:
 
 Additional serving-side acceptance rules:
 
+- **`serving-side-player-ball-2hz-10hz-v1`.** Check the manifest and detector hashes, clock rounding, window and boundary masks, per-recording ranks for both heads, confidence routing, independent serve gate and compatibility with earlier 237-column projects.
 - **`SERVSIDE237-FLIGHT`:** Exact column order, raw dimensions, tied ranks, near probability, side threshold, review band, serve-head evidence, and hybrid gate output (Android requirements in [`docs/serving-side-score-tracking-android-spec.md`](docs/serving-side-score-tracking-android-spec.md)).
 - **`centered-13x3843-plus-249-v1`:** Exact encoder/head hashes, FP16 token rounding, nearest-grid ties, valid-frame and edge masking, window-local centering, quality-column order, per-seed thresholds, 3-seed agreement, preserved independent serve reviews, and model-specific cache rejection. [Export validation](models/serving-side/export-validation.json) replays 968 saved rows per encoder with max logit error `2.87e-6` (native ONNX CPU) and `3.82e-6` (pinned Web WASM under Node) and identical acceptance decisions (tensor parity only—not fresh browser video decoding or end-to-end accuracy; native implementation/qualification is tracked separately).
 

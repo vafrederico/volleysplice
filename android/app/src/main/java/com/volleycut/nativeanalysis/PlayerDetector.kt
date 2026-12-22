@@ -25,6 +25,7 @@ internal class PlayerDetector(context: Context) : AutoCloseable {
         const val GRID = N / 16
         const val SCALE = 960.0 / W
         const val THRESHOLD = .38
+        private val NO_APPEARANCE = FloatArray(0)
     }
 
     private val env = OrtEnvironment.getEnvironment()
@@ -62,9 +63,9 @@ internal class PlayerDetector(context: Context) : AutoCloseable {
         }
     }
 
-    fun detect(time: Double, bgr: ByteArray, previous: ByteArray): List<PlayerSwitch.Person> {
+    fun detect(time: Double, bgr: ByteArray, previous: ByteArray, appearance: Boolean = true): List<PlayerSwitch.Person> {
         require(bgr.size == N * 3 && previous.size == N * 3)
-        current.put(0, 0, bgr)
+        if (appearance) current.put(0, 0, bgr)
         PlayerPixels.tinyInput(bgr, previous, buffer)
         session.run(input).use { (it[0] as OnnxTensor).floatBuffer.get(output) }
 
@@ -93,16 +94,24 @@ internal class PlayerDetector(context: Context) : AutoCloseable {
             if (accepted.size == 20) break
         }
         return accepted.map { b ->
-            val piece = current.submat(b.t.toInt(), b.b.toInt(), b.l.toInt(), b.r.toInt())
-            try {
-                Imgproc.resize(piece, patch, Size(40.0, 80.0), 0.0, 0.0, Imgproc.INTER_LINEAR)
-            } finally {
-                piece.release()
-            }
-            Imgproc.resize(patch, tiny, Size(16.0, 32.0), 0.0, 0.0, Imgproc.INTER_AREA)
-            tiny.get(0, 0, desc)
-            PlayerSwitch.Person(time, (b.t + OFFSET) * SCALE, (b.b + OFFSET) * SCALE, b.p, PlayerSwitch.describe(desc))
+            val descriptor = if (appearance) describe(b) else NO_APPEARANCE
+            PlayerSwitch.Person(
+                time, (b.t + OFFSET) * SCALE, (b.b + OFFSET) * SCALE, b.p, descriptor,
+                b.l * SCALE, b.r * SCALE,
+            )
         }
+    }
+
+    private fun describe(b: Box): FloatArray {
+        val piece = current.submat(b.t.toInt(), b.b.toInt(), b.l.toInt(), b.r.toInt())
+        try {
+            Imgproc.resize(piece, patch, Size(40.0, 80.0), 0.0, 0.0, Imgproc.INTER_LINEAR)
+        } finally {
+            piece.release()
+        }
+        Imgproc.resize(patch, tiny, Size(16.0, 32.0), 0.0, 0.0, Imgproc.INTER_AREA)
+        tiny.get(0, 0, desc)
+        return PlayerSwitch.describe(desc)
     }
 
     override fun close() {
