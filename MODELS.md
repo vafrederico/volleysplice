@@ -28,7 +28,7 @@ Scope: covers VolleySplice-trained heads, adapters, and learned suppression/side
 
 ## Feature profile keys
 
-The profile key is shorthand only; the ordered `featureNames` inside an artifact are authoritative. `SERVSIDE-CENTERED249` is registry shorthand for the serving manifest's `centered-13x3843-plus-249-v1` tensor contract (not a replacement for persisted `SERVSIDE237-FLIGHT` raw features). For the promoted side-switch winner, [`data/side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) pins the authoritative 34-name order and source hashes as an implementation spec.
+The profile key is shorthand only; the ordered `featureNames` inside an artifact are authoritative. `SERVSIDE-CENTERED249` is registry shorthand for the serving manifest's `centered-13x3843-plus-249-v1` tensor contract (not a replacement for persisted `SERVSIDE237-FLIGHT` raw features). For the 34-input switch fallback, [`data/side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) pins the authoritative 34-name order and source hashes as an implementation spec.
 
 | Key | Model inputs | Meaning |
 | --- | ---: | --- |
@@ -112,7 +112,7 @@ Per-seed **far / near evidence cutoffs** (seeds `3407`, `1729`, `20260918`):
 
 - These cutoffs apply to each side's evidence mass (not `0.98` on displayed near probability). All three seeds must accept the same side, otherwise `side-score` review is requested. Displayed `nearProbability` is the mean of the three conditional near routes.
 - Independent serve/recovery reviews still apply, a neural side answer cannot clear `not-serve`, manual edits stay separate, and missing/mismatched graphs fail explicitly (no silent fallback to legacy side scores). Cache reuse requires matching serving ID/fingerprint and unchanged anchors; persisted raw features remain `SERVSIDE237-FLIGHT`.
-- [Exporter](scripts/export-neural-serving-side-runtime.py) checks registration, encoder, and checkpoint hashes before writing. [Export validation](models/serving-side/export-validation.json) confirms parity on all 968 cached rows per graph: max logit error `2.87e-6` (native ONNX) / `3.82e-6` (pinned Web WASM under Node) and identical acceptance decisions. Serving heads always run on single-threaded WASM even when the image encoder uses WebGPU. Export parity checks saved tensors, not fresh video decoding or production generalization.
+- [Exporter](scripts/export-neural-serving-side-runtime.py) checks registration, encoder, and checkpoint hashes before writing. [Export validation](models/serving-side/export-validation.json) confirms parity on all 968 cached rows per graph: max logit error `2.87e-6` (native ONNX) / `3.82e-6` (pinned Web WASM under Node) and identical acceptance decisions. The web centered fallback runs on single-threaded WASM even when the image encoder uses WebGPU. Export parity checks saved tensors, not fresh video decoding or production generalization.
 
 ### Serving-side precision evidence and limits
 
@@ -221,7 +221,7 @@ Note: `V5-RALLY-PARITY2` (no learned head; fixed persistence-2 got 21.32% swappe
 
 When enabled, Android, web and iOS first try [player appearance](docs/research/side-switch-player-change-2026-12-21.md) on compatible recordings. The shipped `side-switch-player-appearance-v1/tiny-fp32` uses the same 2 Hz player detections as joint serving. Its logistic classifier scores eight team and individual comparison features per eligible gap with a threshold of 0.35. The project retains all scored rows and the selected midpoints. No positive gaps is a valid result. Without enough observations to score any gap the earlier model remains available.
 
-Web retains the fallback `side-switch-hard-negative-mining-v1/union34-top2-x2` in `prod/public/runtime/side-switch-c2570481c30d.json` (`SIDE-SWITCH-UNION34-V1`, fingerprint `sha256:c2570481c30dec62f56ac3284cd4028763ffd8e72a9ad07e9908fec10df387e3`), freezing all 34 inputs, preprocessing, weights, threshold, candidate generator (`deadState >= 0.98`), adjacent NMS, and post-six logit cost. Default off per project; toggling it affects only side-switch inference, never serving-side. Sharing the sequential specialist decode pass changes only execution speed—no model, feature, output, or cache revision.
+Web retains the fallback `side-switch-hard-negative-mining-v1/union34-top2-x2` in `prod/public/runtime/side-switch-c2570481c30d.json` (`SIDE-SWITCH-UNION34-V1`, fingerprint `sha256:c2570481c30dec62f56ac3284cd4028763ffd8e72a9ad07e9908fec10df387e3`), freezing all 34 inputs, preprocessing, weights, threshold, candidate generator (`deadState >= 0.98`), adjacent NMS, and post-six logit cost. The web switch setting defaults off. Enabling it adds appearance processing while preserving serving decisions. If both earlier models are needed, they share one sequential video pass.
 
 ### Temporal serving-side research lineage
 
@@ -241,7 +241,7 @@ All studies below share `SERVSIDE-NB26` (summarized at study level rather than p
 
 ### Fixed-flight serving-side and shared serve-gate contract
 
-Registers the **Legacy fixed-flight side classifier** (`serving-side-fixed-flight-v3`) and the **shared hybrid serve gate** (`serving-side-hybrid-serve-gate-v2`), treated as one indivisible Legacy unit (never ship fixed-flight v3 with the old serve-head-only gate, and note these metrics describe Legacy, not the centered neural heads). Android's implementation still requires physical-device golden-video and corpus parity gates before release claims.
+Registers the **Legacy fixed-flight fallback classifier** (`serving-side-fixed-flight-v3`) and the **shared hybrid serve gate** (`serving-side-hybrid-serve-gate-v2`), treated as one indivisible Legacy unit (never ship fixed-flight v3 with the old serve-head-only gate, and note these metrics describe Legacy, not the centered neural heads). Android's implementation still requires physical-device golden-video and corpus parity gates before release claims.
 
 - **Side model:** Class-balanced logistic regression (`near = 1`, `far = 0`), inputs `SERVSIDE237-FLIGHT` (82 court-flow + 155 flight ranks), fit on 1,027 clean rows (507 near, 520 far; 28 videos, 9 dev groups; 15 quality-affected rows, all `not-serve`/unclear rows, and the protected video excluded). Median imputation, mean/std scaling, L2 `0.1`, 237 weights + 1 bias, identity calibration, fingerprint `85bc3325fbd43abba6ba3726ac091dc6a3a1eafc68d63d979cb2a7450eb49e06`.
   - Side threshold: `>= 0.4783744762021848` -> `near`, else `far`.

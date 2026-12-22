@@ -24,7 +24,9 @@ video URI
   -> all-labels-v2 + previous-production rally/serve/dead-state stacks
   -> overlap-union-disagreement-v1 ensemble
   -> frozen overlap-safe suppression + Conservative/Balanced/Aggressive suggestions
-  -> fixed-flight SERVSIDE237 extraction + serving-side hybrid gate
+  -> two-window player and ball serving on compatible video
+     (Legacy fallback uses fixed-flight SERVSIDE237)
+  -> independent serve gate and optional team-switch analysis
   -> unpadded candidates with agreement provenance + stage timings
 ```
 
@@ -71,8 +73,8 @@ feedback. Joint outputs store 470 raw values per start. Unsupported inputs or
 unavailable joint inference use the earlier 237-column serving pipeline.
 An intentional review stays a review.
 
-- **Fallback models** for **Balanced** and **Maximum coverage** use their encoder-paired centered serving heads (13-frame windows and 249 specialist/quality features, requiring all three seeds to accept the same side). **Legacy model** keeps fixed-flight v3. Fresh runs reuse matching image embeddings. Deferred scoring generates sparse half-second samples. Cache reuse checks the producing model ID and fingerprint.
-- **Frame selection & open-GOP HEVC:** Neural serving motion features pick the latest presentation timestamp at or before each requested time (matching web). Planned images must decode at that exact timestamp or fail closed. For open-GOP HEVC clips where Android's previous-sync seek lands after the first planned image, the sampler backs up until the sync sample is at or before that image and decodes forward without substituting a later frame.
+- **Fallback models** for **Balanced** and **Maximum coverage** use their encoder-paired centered serving heads (13-frame windows and 249 specialist/quality features, requiring all three seeds to accept the same side). **Legacy model** falls back to fixed-flight v3. Fresh runs reuse matching image embeddings. Deferred scoring generates sparse half-second samples. Cache reuse checks the producing model ID and fingerprint.
+- **Frame selection & open-GOP HEVC:** The 237-column fallback's motion features pick the latest presentation timestamp at or before each requested time (matching web). Planned images must decode at that exact timestamp or fail closed. For open-GOP HEVC clips where Android's previous-sync seek lands after the first planned image, the sampler backs up until the sync sample is at or before that image and decodes forward without substituting a later frame.
 - **Deferred & recoverable:** **Prepare score tracking** defaults on at project creation; turning it off skips serving-side sampling until you turn score tracking on later (which queues only the missing specialist pass in the foreground worker, reusing rallies and serve-head outputs). Specialist failures never discard valid rally results.
 - **Editor & export:** Seeds editable serve markers (manual serves, not-serve, replays, side switches), reduces them to score for both preview and optional Media3 MP4 overlay, and exports/imports browser-compatible schema v3 feedback. Normative contract: [`../docs/serving-side-score-tracking-android-spec.md`](../docs/serving-side-score-tracking-android-spec.md). Pixel instrumentation verifies real H.264 exports across 0°/90°/180°/270° rotations (full cross-runtime corpus gate stays required before signed parity release claims).
 

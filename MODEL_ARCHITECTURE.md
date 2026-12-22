@@ -43,18 +43,18 @@ AV104 -> 4 Hz ranked AV values        -> 112-column frozen scalar normalization
   - The apps never retune thresholds against the user's video. Export padding and short-gap joining happen later in the editor, separate from core rally boundaries.
 - **Atomic switching.** Changing models swaps the image encoder, TCN weights, scalar normalizer and decoder together, along with the paired serving-side bundle where applicable. Because Recall and F1 encoders have different weights, their image embeddings cannot be reused across choices. The joint serving model has its own detectors but still depends on the selected rally starts. See [the bundle manifests](models/distilled-large/README.md) and [the production feature contract](FEATURE_PIPELINE.md#production-profile).
 - **iOS execution:** iOS runs the portable regional-pooling graph with FP32 tokens on CPU via ONNX Runtime 1.24.2, keeping the same frozen weights and decoders. GPU, Core ML, and Neural Engine providers still need physical-device validation (simulator benchmarks don't measure real mobile speed).
-- **Interaction with legacy heads & suppression:** On neural runs, the legacy serve and dead-state heads still supply independent serve-gate and side-switch evidence. On web, the neural serving heads replace only the side estimate and its uncertainty rule while keeping those gates. Legacy suppression is not auto-applied to neural rallies because it was trained around legacy ensemble outputs and could delete recovered rallies. If a neural model fails to load or run, the app reports the error instead of silently falling back to the legacy ensemble under a neural label.
+- **Legacy heads and suppression.** The earlier serve heads supply independent gate evidence on neural runs. The 34-input switch fallback also uses legacy state traces. The player switch model uses rally boundaries and appearance. Legacy suppression stays off for neural rallies because it was trained on legacy ensemble outputs. A failed neural rally model reports an error. Serving and switch fallbacks operate separately.
 
 ## Legacy ensemble reference
 
-The legacy ensemble is a lightweight on-device audiovisual classifier. It does not detect the ball, players, net, score, or named volleyball actions—it learns statistical patterns of live rallies, serve contacts, end-of-play transitions, false positives, and (in the browser) physical camera-space serving side and team side switches.
+The Legacy rally ensemble uses low-resolution audiovisual features to detect rallies, serve contacts and dead time. Separate specialists use the resulting intervals to estimate serving side and optional changes of ends.
 
 It uses seven linear logistic classifiers for rally detection and suppression:
 
 - Two independent three-head rally bundles (6 heads total), combined as a recall-safety ensemble.
 - One false-positive suppression head, used as an optional review-first veto.
 
-On the legacy web path, the fixed-flight serving-side classifier makes eight learned classifiers normally, or nine when the optional (default-off) `union34-top2-x2` side-switch classifier is enabled. The hybrid serve gate and side-switch post-decoder are deterministic rules, not learned heads. (These counts apply only to the legacy path, not the neural paths.)
+The seven classifiers above exclude score tracking. All rally choices use the [joint serving model](#player-and-ball-serving-side-model) on compatible video. Legacy falls back to fixed-flight v3. Optional team switching uses player appearance first and falls back to the 34-input model if the player model cannot score any gap.
 
 Web and Android share the same F104/520 rally and suppression artifacts, decoders, ensemble rules, and suppression policy. The [original Android serving specification](docs/serving-side-score-tracking-android-spec.md) describes the fixed-flight baseline and independent hybrid gate.
 
@@ -71,7 +71,7 @@ Every 250 ms (4 Hz), VolleySplice computes low-resolution video and audio signal
 - Contact-like audio transients, repeated live-play onset cadence, and post-play cadence collapse
 - Frequency-band energy relative to the recording's background noise
 
-The fixed-flight serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far` even when the server is partly offscreen. The centered serving variant adds image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values. Android's [joint model](#player-and-ball-serving-side-model) uses explicit player and ball detections.
+The fixed-flight serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far` even when the server is partly offscreen. The centered serving variant adds image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values. The [joint model](#player-and-ball-serving-side-model) uses explicit player and ball detections.
 
 All of these are statistical cues rather than semantic rules: a sharp sound isn't always a serve, and court motion isn't always live play. Confusing dead time (walking, chasing balls, switching sides, lining up to serve) is explicitly represented in training and evaluation.
 
@@ -103,7 +103,7 @@ Reference code: [`prod/src/lib/on-device/feature-schema.ts`](prod/src/lib/on-dev
 
 ### Candidate-conditioned serving-side branch
 
-Fixed-flight and centered heads share this branch.
+The fixed-flight and centered fallback heads share the following branch. The [joint serving path](#player-and-ball-serving-side-model) has its own inputs.
 
 ```text
 Saved rally/serve anchor and ROI
@@ -210,7 +210,7 @@ Code: [`suppression-model.ts`](prod/src/lib/on-device/suppression-model.ts), [`s
 
 ## Side-switch specialist evolution and production beta
 
-Side-switch detection is separate from rally detection. Indoor matches are fixed to no-switch and excluded from specialist selection and metrics. Below is how the research evolved to the current beta model:
+Side-switch detection is separate from rally detection. The earlier research treated indoor matches as no-switch and excluded them from model selection. In the apps, the switch setting controls whether to run the [player appearance model](#player-appearance-and-switch-fallback). The research history below describes the 34-input fallback.
 
 - **v2 (`side-switch-specialist-v2`):** Class-balanced logistic head on 34 inputs (17 adaptive near/far and derived appearance features + 17 missingness flags) with unsupervised global-then-local court-depth calibration. Its optional Viterbi parity decoder tuned all temporal weights to zero on validation (making it an exact no-op). Beats v1 in ranking, but 20.45% precision is too low for automation; research/review only. ([report](docs/research/side-switch-specialist-v2-2026-08-20.md))
 - **v3:** Detector-free 12-input linear head over 192×108 frames with a re-anchored seven-point cadence decoder (margins ±1 to ±4, monotonic 1:1 assignment for overlapping ±4 windows, capped at 6 per set). Failed source-held-out evaluation at 7.59% exact-gap F1 (±4 identical); research only. ([report](docs/research/side-switch-specialist-v3-2026-08-20.md))
@@ -309,7 +309,7 @@ The [web coordinator](prod/src/lib/on-device/score-specialists.ts) makes this de
 
 ## Web temporal serving-side heads
 
-On web, **Maximum coverage** and **Balanced** each pair with their own frozen DINO-distilled MobileNetV3-Large encoder and centered serving bundle (same architecture, distinct encoder and serving weights). [The web serving manifest](models/serving-side/web-manifest.json) pins the rally model ID, encoder ONNX and weight hashes, serving graph hash, three seed checkpoints, and per-side cutoffs. Loading verifies the catalog, encoder pairing, and graph bytes.
+For the web serving fallback, **Maximum coverage** and **Balanced** each pair with their own frozen DINO-distilled MobileNetV3-Large encoder and centered serving bundle (same architecture, distinct encoder and serving weights). [The web serving manifest](models/serving-side/web-manifest.json) pins the rally model ID, encoder ONNX and weight hashes, serving graph hash, three seed checkpoints, and per-side cutoffs. Loading verifies the catalog, encoder pairing, and graph bytes.
 
 ```text
 Selected encoder: 13 samples at anchor + [-3, -2.5, ..., +3] seconds
@@ -399,33 +399,25 @@ Code & lineage: [`MODELS.md`](MODELS.md), [`serving-side-model.ts`](prod/src/lib
 ## End-to-end web inference, scoring, and export flow
 
 ```text
-Decode audiovisual features; selected neural path also encodes 2 Hz images
-                               |
-        |-- neural: matched encoder + TCN + frozen decoder
-        `-- Legacy: two logistic bundles + union + optional suppression
-                               |
-                   selected core rally intervals
-       (legacy serve/state heads provide gate and switch evidence)
-                               |
-       build required serving timestamps and, when enabled,
-                 optional side-switch timestamps
-                               |
-          one full sequential specialist video pass
-                    over the timestamp union
-                 /                             \
-  192x108 grayscale serving frames       256x144 BGR switch frames
-                 |                             |
- extract/rank SERVSIDE237-FLIGHT      extract SIDE-SWITCH-UNION34-V1
-                 |                             |
-  |-- Legacy: fixed-flight v3           union34 score + post-decoder
-  `-- neural: +12 quality values                |
-      + matching encoder windows                |
-      -> centered three-seed agreement          |
-                 |                              |
-       independent hybrid/recovery gate         |
-                 |                              |
-       editable serve markers             editable switch markers
-                 \                             /
+Decode audiovisual features and optional neural images
+    |-- neural: encoder + TCN + frozen decoder
+    `-- Legacy: two logistic bundles + union + optional suppression
+                         |
+              core rally intervals
+                         |
+        2 Hz player observations on compatible footage
+        (reuse fresh neural frames or sample the source)
+               /                            \
+        serving side                   optional team switches
+        10 Hz ball triplets            player appearance
+        near each rally start          across eligible gaps
+               |                             |
+        primary + shifted heads        eight-input gap score
+               |                             |
+        independent serve gate         selected gap midpoints
+               |                             |
+        editable serve markers         editable switch markers
+                \                           /
        derive point winners from each following server
                                |
             human review and manual corrections
@@ -435,13 +427,15 @@ Decode audiovisual features; selected neural path also encodes 2 Hz images
              preview or export MP4, optionally with score
 ```
 
+When a specialist cannot produce evidence, only that stage uses its earlier model. Serving falls back to the selected encoder's centered ensemble or to fixed-flight for Legacy. Switches fall back to the 34-input classifier. When both stages need fallback, they share a sequential decode over the requested timestamps. An intentional review or a scored game with zero selected switches is complete.
+
 ### Default draft settings and specialist lifecycle
 
 - **Defaults:** `2 s` padding before and after each retained rally, overlapping/touching padded ranges merged, positive gaps `< 3 s` joined, suppression disabled. Manual edits, ignored intervals, and suppression overrides are applied before preview and export.
 - **Caching & failure handling:**
   - Specialist candidates run after rally/suppression analysis before opening the editor (every included rally start is a serving anchor; side-switch candidates run only if enabled). Ignored ranges and disabled/suppressed rallies filter markers downstream without reprocessing video.
-  - Neural serving persists the 237 raw specialist features and final verdicts, not the temporal windows or 249-column matrix. Active rally embeddings pass straight into the serving stage; reruns re-encode needed frames with the paired encoder.
-  - Cache reuse verifies serving model ID/fingerprint, feature and anchor contracts, and exact included candidate IDs, starts, ends, and agreement—so fixed-flight or other-encoder caches are never reused. Refreshing markers preserves manual serves, corrected sides, restored timestamps, and replay flags.
+  - Serving results store 470 raw values per joint candidate or 237 for either fallback. The centered fallback uses matching encoder embeddings in memory or re-encodes the required frames. Switch results store eight values per scored player gap or 34 per fallback candidate.
+  - Cache reuse checks model identity, feature and anchor contracts, and candidate IDs, bounds and agreement. Existing fixed-flight results keep their original provenance. Centered results require the matching encoder. Refreshing markers preserves manual serves, corrected sides, restored timestamps and replay flags.
   - A missing or mismatched neural serving bundle fails the specialist stage explicitly (never silently falling back to fixed-flight). On any specialist failure, the browser reports the error, opens the editor with completed rally results, refuses to save an invalid cache, and lets you rerun just the specialist pass once the source is connected.
 - **Score reduction rule:** The first visible serve sets the initial server without awarding a point. Each subsequent serve awards the previous rally to the next server unless marked `review`, `replay`, or ignored. Team 1 starts `near` and Team 2 starts `far`; side-switch markers flip that mapping for serves at or after the switch. The final rally needs a manual following serve to award its point. (This is a deterministic product convention, not a learned score model.)
 
