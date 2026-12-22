@@ -11,18 +11,12 @@ type ReadyRegistration = {
   worker: ServiceWorker;
 };
 
-export type StreamDownloadReadiness = {
-  ready: boolean;
-  reason: string | null;
-};
-
 export type StreamDownload = {
   writable: WritableStream<Uint8Array>;
   cancel(reason?: unknown): Promise<void>;
 };
 
 let readyRegistration: ReadyRegistration | null = null;
-let registrationPromise: Promise<StreamDownloadReadiness> | null = null;
 
 export function supportsServiceWorkerStreamDownload(): boolean {
   return (
@@ -37,9 +31,8 @@ export function supportsServiceWorkerStreamDownload(): boolean {
 function waitForActivation(
   registration: ServiceWorkerRegistration,
 ): Promise<ServiceWorker> {
-  const candidate = registration.installing ?? registration.waiting;
+  const candidate = registration.installing ?? registration.waiting ?? registration.active;
   if (!candidate) {
-    if (registration.active) return Promise.resolve(registration.active);
     return Promise.reject(
       new Error("The export service worker did not install."),
     );
@@ -70,42 +63,22 @@ function waitForActivation(
   });
 }
 
-export function prepareServiceWorkerStreamDownload(
-  scriptUrl = "/volleycut-export-sw.js",
-): Promise<StreamDownloadReadiness> {
-  if (registrationPromise) return registrationPromise;
-  registrationPromise = (async () => {
-    if (!supportsServiceWorkerStreamDownload()) {
-      return {
-        ready: false,
-        reason: window.isSecureContext
-          ? "This browser does not expose the required Service Worker APIs."
-          : "Direct streaming requires HTTPS.",
-      };
-    }
-
-    try {
-      const absoluteScriptUrl = new URL(scriptUrl, window.location.href);
-      const registration = await navigator.serviceWorker.register(
-        absoluteScriptUrl,
-        {
-          scope: new URL("./", absoluteScriptUrl).pathname,
-        },
-      );
-      await registration.update().catch(() => undefined);
-      const worker = await waitForActivation(registration);
-      readyRegistration = { registration, worker };
-      return { ready: true, reason: null };
-    } catch (cause) {
-      readyRegistration = null;
-      registrationPromise = null;
-      return {
-        ready: false,
-        reason: cause instanceof Error ? cause.message : String(cause),
-      };
-    }
-  })();
-  return registrationPromise;
+async function prepareServiceWorkerStreamDownload(): Promise<ReadyRegistration | null> {
+  if (!supportsServiceWorkerStreamDownload()) return null;
+  if (readyRegistration?.worker.state === "activated") return readyRegistration;
+  try {
+    const scriptUrl = new URL(
+      `${import.meta.env.BASE_URL}volleycut-export-sw.js`,
+      window.location.href,
+    );
+    const registration = await navigator.serviceWorker.register(scriptUrl);
+    const worker = await waitForActivation(registration);
+    readyRegistration = { registration, worker };
+    return readyRegistration;
+  } catch {
+    // Registration may be blocked. Allow another attempt on the next export.
+    return null;
+  }
 }
 
 function randomToken(): string {
@@ -127,15 +100,11 @@ function exactTransferBuffer(chunk: Uint8Array): ArrayBuffer {
   return chunk.slice().buffer;
 }
 
-export function startServiceWorkerStreamDownload(
+export async function startServiceWorkerStreamDownload(
   fileName: string,
-): StreamDownload {
-  const ready = readyRegistration;
-  if (!ready?.worker || ready.worker.state !== "activated") {
-    throw new Error(
-      "Experimental direct download is not ready. Use compatible export and retry.",
-    );
-  }
+): Promise<StreamDownload | null> {
+  const ready = await prepareServiceWorkerStreamDownload();
+  if (ready?.worker.state !== "activated") return null;
 
   const token = randomToken();
   const channel = new MessageChannel();

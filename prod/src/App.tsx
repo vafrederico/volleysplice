@@ -38,6 +38,7 @@ import {
 } from "@/lib/on-device/pipeline";
 import { augmentStoredAnalysisWithSuppression, runProductionInferenceFromFeatures } from "@/lib/on-device/production-inference";
 import {
+  downloadPreparedVideo,
   requestVideoExportTarget,
   type VideoExportTarget,
 } from "@/lib/on-device/export-delivery";
@@ -533,7 +534,7 @@ function WebApp() {
           // but confirm its immutable File against storage before encoding.
           await validateQueuedProject({ id: request.projectId,
             instanceId: request.projectInstanceId, sourceFile: request.sourceFile });
-          await exportRawQualityReel(
+          const prepared = await exportRawQualityReel(
             request.sourceFile,
             request.intervals,
             (progress) => {
@@ -571,6 +572,7 @@ function WebApp() {
               target: request.target ?? undefined,
             },
           );
+          if (prepared) downloadPreparedVideo(prepared);
           updateExportJob({
             ...startedJob,
             status: "saved",
@@ -578,7 +580,9 @@ function WebApp() {
             speed:
               exportJobsRef.current.get(request.projectId)?.speed ?? null,
             etaSeconds: 0,
-            detail: "Your final MP4 was saved.",
+            detail: request.target
+              ? "Your final MP4 was saved."
+              : "MP4 sent to your browser. Check Downloads for the file.",
           });
         } catch (cause) {
           if (cause instanceof ProjectSourceConflictError) sourceFailure(request.projectId, cause, request.projectInstanceId);

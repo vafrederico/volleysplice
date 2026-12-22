@@ -113,13 +113,17 @@ async function chooseExportDestination(
     };
   }
   if (mode === "stream-download") {
-    const download = startServiceWorkerStreamDownload(fileName);
-    return {
-      kind: "stream",
-      createWritable: async () => download.writable,
-      finish: async () => null,
-      discard: () => download.cancel("The video export stopped before completion."),
-    };
+    const download = await startServiceWorkerStreamDownload(fileName);
+    if (download) {
+      return {
+        kind: "stream",
+        createWritable: async () => download.writable,
+        finish: async () => null,
+        discard: () => download.cancel("The video export stopped before completion."),
+      };
+    }
+    // No download was started. Fall through to private storage without
+    // requesting a picker after the initiating click's activation has expired.
   }
 
   const savePicker = mode === "compatible" ? picker() : null;

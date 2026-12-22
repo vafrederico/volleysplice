@@ -42,3 +42,16 @@ export function requestVideoExportTarget(
 export function supportsOpfsExport(): boolean {
   return typeof navigator.storage?.getDirectory === "function";
 }
+
+export function downloadPreparedVideo({ file, fileName }: PreparedVideoExport): void {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  try {
+    link.click();
+  } finally {
+    // Give the browser time to acquire the file before releasing the URL.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}

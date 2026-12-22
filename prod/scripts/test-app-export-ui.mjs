@@ -28,7 +28,7 @@ const server = await createServer({
     if (id.endsWith("/src/lib/on-device/export.ts")) return `
       export async function exportRawQualityReel(...args) {
         const p = globalThis.__appExportProbe; p.exports.push(args);
-        await p.nextExport?.();
+        return p.nextExport?.();
       }`;
   } }],
 });
@@ -106,6 +106,50 @@ try {
   const [first, second, third] = ["synthetic-export-first", "synthetic-export-second", "synthetic-export-third"].map(fixture);
   for (const project of [first, second, third]) Object.assign(project, await store.putProject(project, { expectedSource: null }));
   probe.info = first.info;
+  // Bypass the queue's encoder stub for destination checks. Empty intervals
+  // stop the real export after opening (and discarding) its destination.
+  const { exportRawQualityReel } = await server.ssrLoadModule("/src/lib/on-device/export.ts?real");
+  const checkDestination = (target) => assert.rejects(
+    exportRawQualityReel(new File([], "test.mp4"), [], undefined, 2, undefined,
+      target ? "compatible" : "stream-download", { target }),
+    /Select at least one non-empty interval/,
+  );
+  const registrations = [];
+  let privateFiles = 0;
+  const worker = new EventTarget();
+  worker.state = "activating";
+  const messages = [];
+  worker.postMessage = (message, [port]) => { messages.push(message); port.close(); };
+  Object.defineProperty(navigator, "storage", { configurable: true, value: {
+    async getDirectory() {
+      return {
+        async getFileHandle() { privateFiles++; return { createWritable() {} }; },
+        async removeEntry() {},
+      };
+    },
+  } });
+  navigator.serviceWorker = { async register(url) {
+    registrations.push(url.href);
+    if (registrations.length === 1) throw new Error("Registration blocked");
+    return { active: worker };
+  } };
+  await checkDestination({ createWritable() {} });
+  assert.equal(registrations.length, 0, "Native exports bypass service worker registration");
+  await checkDestination();
+  assert.equal(privateFiles, 1, "Blocked worker registration falls back to private storage");
+  const retry = checkDestination();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(registrations[1], "https://example.test/editor/volleycut-export-sw.js");
+  assert.equal(messages.length, 0, "Wait for activation before starting the download");
+  worker.state = "activated";
+  worker.dispatchEvent(new Event("statechange"));
+  await retry;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "prepare");
+  assert.equal(messages[0].fileName, "test-volleysplice.mp4");
+  assert.equal(privateFiles, 1);
+  delete navigator.serviceWorker;
+  delete navigator.storage;
   window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, first.id);
   window.localStorage.setItem("volleycut:rally-desk-tour:v1", "dismissed");
   await act(async () => root.render(React.createElement(App)));
@@ -121,11 +165,18 @@ try {
   await select(second.id); await attach(second); await click("Export"); await click("Save MP4");
   assert.equal(probe.exports.length, 1, "The second project stays queued during encoding");
   assert.match(document.body.textContent, /Waiting for the current video export/);
-  probe.nextExport = null;
+  const downloads = [];
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+  window.HTMLAnchorElement.prototype.click = function () { downloads.push([this.download, this.href]); };
+  probe.nextExport = () => ({ file: new File(["mp4"], "prepared.mp4"), fileName: "prepared.mp4" });
   await act(async () => encoding.resolve());
   await waitFor(() => probe.exports.length === 2);
   await waitFor(async () => (await store.listProjects()).filter(p => p.lastExportedAt).length === 2);
   assert.equal(probe.exports[1][0].name, second.source.name, "Queued exports retain their source project");
+  assert.deepEqual(downloads, [["prepared.mp4", "blob:synthetic"]], "Deliver the private file exactly once");
+  const downloadMessage = "MP4 sent to your browser. Check Downloads for the file.";
+  assert.ok(document.body.textContent.includes(downloadMessage));
+  window.HTMLAnchorElement.prototype.click = originalClick;
 
   probe.nextExport = () => { throw new Error("Synthetic encoding failure"); };
   await waitFor(() => [...document.querySelectorAll("button")].some(b => b.textContent === "Save MP4" && !b.disabled));
@@ -133,7 +184,7 @@ try {
   await waitFor(() => document.body.textContent.includes("Could not create the video: Synthetic encoding failure"));
   probe.nextExport = null;
   await click("Save MP4"); await waitFor(() => probe.exports.length === 4);
-  await waitFor(() => document.body.textContent.includes("Your final MP4 was saved."));
+  await waitFor(() => document.body.textContent.includes(downloadMessage));
 
   probe.nextExport = () => { throw new DOMException("Synthetic cancel", "AbortError"); };
   await click("Save MP4"); await waitFor(() => document.body.textContent.includes("Video export was canceled."));
@@ -158,7 +209,7 @@ try {
   await waitFor(() => probe.exports.length === 8);
   assert.equal(probe.exports.at(-1)[0].name, first.source.name, "Deleting a queued project skips its encoder and drains the next export");
   assert.equal(probe.exports.some(args => args[0].name === third.source.name), false);
-  await waitFor(() => document.body.textContent.includes("Your final MP4 was saved."));
+  await waitFor(() => document.body.textContent.includes(downloadMessage));
 
   for (const race of ["fingerprint", "instance"]) {
     await act(async () => root.render(null));
@@ -205,7 +256,7 @@ try {
       assert.ok(document.querySelector('.td-reconnect input[type="file"]'), "Conflicting source must be unlinked");
       assert.deepEqual(await store.getProject(project.id), expected, "Rejected export must preserve frozen analysis and reviews");
       await attach(expected, original); await click("Export"); await click("Save MP4");
-      await waitFor(() => probe.exports.length === before + 1 && document.body.textContent.includes("Your final MP4 was saved."));
+      await waitFor(() => probe.exports.length === before + 1 && document.body.textContent.includes(downloadMessage));
       assert.equal(probe.exports.at(-1)[0], original, "The authoritative source remains exportable after reconnect");
       assert.deepEqual(probe.exports.at(-1)[1], [{ start: 0, end: 2, cutIds: ["R001"] }], "Source validation must preserve the frozen cut intervals");
     } finally { probe.nextExport = null; held.resolve(); }
@@ -378,7 +429,7 @@ try {
     }
   }
   assert.deepEqual(staleDeleteFailures, [], "Late delete conflict, storage and success callbacks must belong to their captured instance");
-  console.log("App export: project queue, failure/retry, cancellation, native target, deletion and source/instance races and delayed status/delete callbacks passed.");
+  console.log("App export: worker activation, private download fallback, project queue, failure/retry, cancellation, native target, deletion and source/instance races and delayed status/delete callbacks passed.");
 } finally {
   await act(async () => root.unmount());
   await server.close(); dom.window.close();
