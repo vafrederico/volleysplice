@@ -13,6 +13,7 @@ vendored components known to be distributed by the current project.
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
 | Mediabunny | 1.53.1 | MPL-2.0 | <https://github.com/Vanilagy/mediabunny> |
+| Mediabunny AAC encoder (`@mediabunny/aac-encoder`) | 1.53.1 | MPL-2.0, with FFmpeg under LGPL-2.1-or-later | <https://www.npmjs.com/package/@mediabunny/aac-encoder/v/1.53.1> |
 | OpenCV.js (`@techstark/opencv-js`) | 4.12.0-release.1 | Apache-2.0 | <https://github.com/TechStark/opencv-js> |
 | React | 19.2.8 | MIT | <https://github.com/facebook/react> |
 | ReactDOM | 19.2.8 | MIT | <https://github.com/facebook/react> |
@@ -25,6 +26,11 @@ dependencies to its public `/licenses/` directory. The pinned package lockfiles
 identify the exact corresponding source versions. In particular, recipients of
 the minified Mediabunny code can obtain its corresponding source at the pinned
 upstream version above.
+
+The optional AAC encoder includes a WebAssembly build of FFmpeg's
+`libavcodec` and `libavutil`. The pinned package includes the bridge source
+and build instructions. The production build includes these under
+`/licenses/aac-encoder/` alongside the shared MPL and FFmpeg license texts.
 
 ## FFmpeg libswresample WebAssembly
 

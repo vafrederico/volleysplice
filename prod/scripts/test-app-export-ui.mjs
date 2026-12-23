@@ -106,24 +106,38 @@ try {
   const [first, second, third] = ["synthetic-export-first", "synthetic-export-second", "synthetic-export-third"].map(fixture);
   for (const project of [first, second, third]) Object.assign(project, await store.putProject(project, { expectedSource: null }));
   probe.info = first.info;
-  // Bypass the queue's encoder stub for destination checks. Empty intervals
-  // stop the real export after opening (and discarding) its destination.
+  // Exercise the real preflight and destination setup. Stop before reading frames.
   const { exportRawQualityReel } = await server.ssrLoadModule("/src/lib/on-device/export.ts?real");
-  const checkDestination = (target) => assert.rejects(
-    exportRawQualityReel(new File([], "test.mp4"), [], undefined, 2, undefined,
-      target ? "compatible" : "stream-download", { target }),
-    /Select at least one non-empty interval/,
+  globalThis.VideoEncoder = { async isConfigSupported(config) {
+    return { supported: config.width === 320 && config.hardwareAcceleration === "no-preference" };
+  } };
+  globalThis.AudioEncoder = { async isConfigSupported(config) {
+    return { supported: config.sampleRate === 48000 };
+  } };
+  const runExport = (mode = "stream-download", target) => exportRawQualityReel(
+    new File([], "test.mp4"), [{ start: 0, end: 1 }],
+    () => { throw new Error("Reached encoding"); }, 2, undefined, mode, { target },
   );
+  const checkDestination = () => assert.rejects(runExport(), /Reached encoding/);
   const registrations = [];
   let privateFiles = 0;
   const worker = new EventTarget();
   worker.state = "activating";
   const messages = [];
-  worker.postMessage = (message, [port]) => { messages.push(message); port.close(); };
+  worker.postMessage = (message, [port]) => {
+    messages.push(message);
+    const pull = () => port.postMessage({ protocol: message.protocol, type: "pull", attempt: 1 });
+    port.onmessage = ({ data }) => {
+      if (data.type === "chunk") pull();
+      if (data.type === "close") port.postMessage({ protocol: message.protocol, type: "closed" });
+      if (data.type === "close" || data.type === "error") port.close();
+    };
+    pull();
+  };
   Object.defineProperty(navigator, "storage", { configurable: true, value: {
     async getDirectory() {
       return {
-        async getFileHandle() { privateFiles++; return { createWritable() {} }; },
+        async getFileHandle() { privateFiles++; return { createWritable: async () => new WritableStream() }; },
         async removeEntry() {},
       };
     },
@@ -133,7 +147,22 @@ try {
     if (registrations.length === 1) throw new Error("Registration blocked");
     return { active: worker };
   } };
-  await checkDestination({ createWritable() {} });
+  probe.info = { ...first.info, width: 1920, height: 1080 };
+  await assert.rejects(runExport(), /H\.264 .*1920×1080/);
+  probe.info = { ...first.info, sampleRate: 12345 };
+  await assert.rejects(runExport(), /AAC audio at 12345 Hz/);
+  assert.equal(registrations.length, 0, "Encoder failures must precede download registration");
+  assert.equal(privateFiles, 0, "Encoder failures must leave private files untouched");
+  probe.info = first.info;
+  const nativeTarget = { createWritable: async () => new WritableStream() };
+  let pickerCalls = 0;
+  window.showSaveFilePicker = async () => { pickerCalls++; return nativeTarget; };
+  const native = runExport("compatible");
+  assert.equal(pickerCalls, 1, "Request the picker synchronously during the click");
+  await assert.rejects(native, /Reached encoding/);
+  await assert.rejects(runExport("compatible", nativeTarget), /Reached encoding/);
+  assert.equal(pickerCalls, 1, "Reuse an existing native target");
+  delete window.showSaveFilePicker;
   assert.equal(registrations.length, 0, "Native exports bypass service worker registration");
   await checkDestination();
   assert.equal(privateFiles, 1, "Blocked worker registration falls back to private storage");
@@ -148,6 +177,12 @@ try {
   assert.equal(messages[0].type, "prepare");
   assert.equal(messages[0].fileName, "test-volleysplice.mp4");
   assert.equal(privateFiles, 1);
+  probe.info = { ...first.info, width: 1920, height: 1080 };
+  await assert.rejects(runExport(), /H\.264 .*1920×1080/);
+  assert.equal(messages.length, 1, "A cached worker must not start a download after a failed check");
+  probe.info = first.info;
+  delete globalThis.VideoEncoder;
+  delete globalThis.AudioEncoder;
   delete navigator.serviceWorker;
   delete navigator.storage;
   window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, first.id);

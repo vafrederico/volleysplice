@@ -4,17 +4,15 @@ import {
   AudioSampleSource,
   Mp4OutputFormat,
   Output,
-  Quality,
   StreamTarget,
   VideoSample,
   VideoSampleSink,
   VideoSampleSource,
-  canEncodeAudio,
-  canEncodeVideo,
   type StreamTargetChunk,
 } from "mediabunny";
 
 import { openLocalMedia } from "./media";
+import { selectExportEncoders } from "./export-encoders";
 import {
   clipSampleToInterval,
   normalizeExportIntervals,
@@ -23,6 +21,8 @@ import {
 } from "./export-math";
 import { holdScreenWakeLock, type WakeLockState } from "./wake-lock";
 import {
+  exportFilename,
+  requestVideoExportTarget,
   supportsOpfsExport,
   type PreparedVideoExport,
   type VideoExportTarget,
@@ -47,11 +47,6 @@ export type ExportProgress = {
   elapsedSeconds: number;
   detail: string;
 };
-
-type SavePicker = (options: {
-  suggestedName: string;
-  types: Array<{ description: string; accept: Record<string, string[]> }>;
-}) => Promise<VideoExportTarget>;
 
 type ExportDestination = {
   kind: "direct" | "opfs" | "stream";
@@ -85,24 +80,10 @@ function createExportCanvas(width: number, height: number): {
   return { canvas, context };
 }
 
-function safeBaseName(filename: string): string {
-  return (
-    filename
-      .replace(/\.[^.]+$/, "")
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "volleysplice"
-  );
-}
-
-function picker(): SavePicker | null {
-  const candidate = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
-  return candidate?.bind(window) ?? null;
-}
-
 async function chooseExportDestination(
   fileName: string,
   mode: VideoExportMode,
-  target?: VideoExportTarget,
+  target: VideoExportTarget | null,
 ): Promise<ExportDestination> {
   if (target) {
     return {
@@ -124,21 +105,6 @@ async function chooseExportDestination(
     }
     // No download was started. Fall through to private storage without
     // requesting a picker after the initiating click's activation has expired.
-  }
-
-  const savePicker = mode === "compatible" ? picker() : null;
-  if (savePicker) {
-    // Keep this call before any await so Chromium retains the initiating click's activation.
-    const fileHandle = await savePicker({
-      suggestedName: fileName,
-      types: [{ description: "MP4 video", accept: { "video/mp4": [".mp4"] } }],
-    });
-    return {
-      kind: "direct",
-      createWritable: () => fileHandle.createWritable(),
-      finish: async () => null,
-      discard: async () => undefined,
-    };
   }
 
   if (!supportsOpfsExport()) {
@@ -180,72 +146,32 @@ export async function exportRawQualityReel(
   mode: VideoExportMode = "compatible",
   options: VideoExportOptions = {},
 ): Promise<PreparedVideoExport | null> {
-  const outputName = `${safeBaseName(file.name)}-volleysplice.mp4`;
-  const destination = await chooseExportDestination(
-    outputName,
-    mode,
-    options.target,
-  );
-  let media: Awaited<ReturnType<typeof openLocalMedia>>;
+  // Invoke the native picker during the click. Stream and storage setup can wait.
+  const target = options.target ?? (mode === "compatible" ? await requestVideoExportTarget(file.name) : null);
+  const media = await openLocalMedia(file);
+  let destination: ExportDestination;
+  let encoders: Awaited<ReturnType<typeof selectExportEncoders>>;
+  let intervals: ExportInterval[];
+  let preparedScoreOverlay: PreparedScoreOverlay | null;
   try {
-    media = await openLocalMedia(file);
+    if (
+      expectedTimelineDuration !== undefined &&
+      !timelinesHaveMatchingDuration(media.info.duration, expectedTimelineDuration)
+    ) {
+      throw new Error(
+        `The source is ${media.info.duration.toFixed(2)} s long, but the analyzed timeline is ${expectedTimelineDuration.toFixed(2)} s.`,
+      );
+    }
+    intervals = normalizeExportIntervals(requestedIntervals, media.info.duration);
+    if (!intervals.length) throw new Error("Select at least one non-empty interval before exporting.");
+    preparedScoreOverlay = options.scoreOverlay ? prepareScoreOverlay(options.scoreOverlay) : null;
+    encoders = await selectExportEncoders(media.info);
+    destination = await chooseExportDestination(exportFilename(file.name), mode, target);
   } catch (error) {
-    await destination.discard();
+    media.input.dispose();
     throw error;
   }
-  if (
-    expectedTimelineDuration !== undefined &&
-    !timelinesHaveMatchingDuration(media.info.duration, expectedTimelineDuration)
-  ) {
-    media.input.dispose();
-    await destination.discard();
-    throw new Error(
-      `The source is ${media.info.duration.toFixed(2)} s long, but the analyzed timeline is ${expectedTimelineDuration.toFixed(2)} s.`,
-    );
-  }
-  const intervals = normalizeExportIntervals(requestedIntervals, media.info.duration);
-  if (!intervals.length) {
-    media.input.dispose();
-    await destination.discard();
-    throw new Error("Select at least one non-empty interval before exporting.");
-  }
-
   const totalSeconds = intervals.reduce((total, interval) => total + interval.end - interval.start, 0);
-  const preparedScoreOverlay: PreparedScoreOverlay | null = options.scoreOverlay
-    ? prepareScoreOverlay(options.scoreOverlay)
-    : null;
-  const videoQuality = new Quality("very-high");
-  const audioQuality = new Quality("high");
-  let videoSupported: boolean;
-  let audioSupported: boolean;
-  try {
-    [videoSupported, audioSupported] = await Promise.all([
-      canEncodeVideo("avc", {
-        width: media.info.width,
-        height: media.info.height,
-        quality: videoQuality,
-        hardwareAcceleration: "prefer-hardware",
-      }),
-      media.audioTrack
-        ? canEncodeAudio("aac", {
-            numberOfChannels: media.info.channels ?? 2,
-            sampleRate: media.info.sampleRate ?? 48_000,
-            quality: audioQuality,
-          })
-        : Promise.resolve(true),
-    ]);
-  } catch (error) {
-    media.input.dispose();
-    await destination.discard();
-    throw error;
-  }
-  if (!videoSupported || !audioSupported) {
-    media.input.dispose();
-    await destination.discard();
-    throw new Error(
-      `This browser cannot encode the source at ${media.info.width}×${media.info.height} as AVC/AAC.`,
-    );
-  }
 
   let writable: WritableStream<unknown>;
   try {
@@ -269,17 +195,15 @@ export async function exportRawQualityReel(
   });
   const videoSource = new VideoSampleSource({
     codec: "avc",
-    quality: videoQuality,
+    ...encoders.video,
     keyFrameInterval: 2,
-    latencyMode: "quality",
-    hardwareAcceleration: "prefer-hardware",
   });
   // Overlay frames are rendered in display orientation, so rotation is baked in.
   output.addVideoTrack(videoSource, {
     rotation: preparedScoreOverlay ? 0 : media.info.rotation,
   });
   const audioSource = media.audioTrack
-    ? new AudioSampleSource({ codec: "aac", quality: audioQuality })
+    ? new AudioSampleSource({ codec: "aac", quality: encoders.audioQuality })
     : null;
   if (audioSource) output.addAudioTrack(audioSource);
 
@@ -316,9 +240,8 @@ export async function exportRawQualityReel(
     progressTimer = window.setInterval(emitProgress, 500);
 
     const videoPump = async () => {
-      const sink = new VideoSampleSink(media.videoTrack, {
-        hardwareAcceleration: "prefer-hardware",
-      });
+      // Use the same decoder defaults that passed the input track's canDecode check.
+      const sink = new VideoSampleSink(media.videoTrack);
       const overlaySurface = preparedScoreOverlay
         ? createExportCanvas(media.info.width, media.info.height)
         : null;

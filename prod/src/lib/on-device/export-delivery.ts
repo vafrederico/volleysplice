@@ -12,7 +12,7 @@ type SavePicker = (options: {
   types: Array<{ description: string; accept: Record<string, string[]> }>;
 }) => Promise<VideoExportTarget>;
 
-function exportFilename(sourceFilename: string): string {
+export function exportFilename(sourceFilename: string): string {
   const baseName =
     sourceFilename
       .replace(/\.[^.]+$/, "")

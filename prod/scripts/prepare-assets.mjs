@@ -56,7 +56,12 @@ for (const filename of licenseCandidates) {
 }
 
 await mkdir(licenseDirectory, { recursive: true });
+const aacPackage = resolve(appRoot, "node_modules/@mediabunny/aac-encoder");
+const aacNotices = resolve(licenseDirectory, "aac-encoder");
+await mkdir(aacNotices, { recursive: true });
 await Promise.all([
+  cp(resolve(aacPackage, "src"), resolve(aacNotices, "src"), { recursive: true }),
+  copyFile(resolve(aacPackage, "README.md"), resolve(aacNotices, "README.md")),
   copyFile(
     resolve(appRoot, "../LICENSE"),
     resolve(licenseDirectory, "VolleySplice-MIT.txt"),

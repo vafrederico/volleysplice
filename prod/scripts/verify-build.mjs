@@ -87,6 +87,8 @@ for (const asset of [
   "licenses/VolleySplice-MIT.txt",
   "licenses/THIRD_PARTY_NOTICES.md",
   "licenses/mediabunny-MPL-2.0.txt",
+  "licenses/aac-encoder/README.md",
+  "licenses/aac-encoder/src/bridge.c",
   "licenses/react-MIT.txt",
   "licenses/react-dom-MIT.txt",
   "licenses/fft.js-MIT.txt",
