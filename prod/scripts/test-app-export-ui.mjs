@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { receiveMessageOnPort } from "node:worker_threads";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
@@ -124,8 +125,11 @@ try {
   const worker = new EventTarget();
   worker.state = "activating";
   const messages = [];
-  worker.postMessage = (message, [port]) => {
+  let workerPort;
+  worker.postMessage = (message, [port] = []) => {
     messages.push(message);
+    if (message.type !== "prepare") return;
+    workerPort = port;
     const pull = () => port.postMessage({ protocol: message.protocol, type: "pull", attempt: 1 });
     port.onmessage = ({ data }) => {
       if (data.type === "chunk") pull();
@@ -180,6 +184,36 @@ try {
   probe.info = { ...first.info, width: 1920, height: 1080 };
   await assert.rejects(runExport(), /H\.264 .*1920×1080/);
   assert.equal(messages.length, 1, "A cached worker must not start a download after a failed check");
+  // Port traffic alone doesn't reset Firefox's service worker idle timer.
+  const { startServiceWorkerStreamDownload } = await server.ssrLoadModule("/src/lib/on-device/stream-download.ts");
+  const { setInterval, clearInterval } = window;
+  let heartbeatTick;
+  window.setInterval = (tick, delay) => {
+    assert.ok(delay > 0 && delay < 30_000);
+    assert.equal(heartbeatTick, undefined);
+    heartbeatTick = tick;
+    return 1;
+  };
+  window.clearInterval = id => {
+    assert.equal(id, 1);
+    heartbeatTick = undefined;
+  };
+  try {
+    for (const finish of ["close", "cancel"]) {
+      const download = await startServiceWorkerStreamDownload("heartbeat.mp4");
+      const prepare = messages.at(-1);
+      assert.equal(prepare.type, "prepare");
+      const heartbeat = { protocol: prepare.protocol, type: "heartbeat" };
+      heartbeatTick();
+      assert.deepEqual(messages.at(-1), heartbeat, "Send directly to the service worker");
+      assert.deepEqual(receiveMessageOnPort(workerPort)?.message, heartbeat, "Keep the WebKit port heartbeat");
+      if (finish === "close") await download.writable.close();
+      else await download.cancel();
+      assert.equal(heartbeatTick, undefined, `Stop heartbeats on ${finish}`);
+    }
+  } finally {
+    Object.assign(window, { setInterval, clearInterval });
+  }
   probe.info = first.info;
   delete globalThis.VideoEncoder;
   delete globalThis.AudioEncoder;

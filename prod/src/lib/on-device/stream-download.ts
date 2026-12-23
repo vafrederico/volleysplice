@@ -305,9 +305,12 @@ export async function startServiceWorkerStreamDownload(
     { protocol: PROTOCOL, type: "prepare", token, fileName },
     [channel.port2],
   );
-  // WebKit may otherwise terminate a long-running generated response between MP4 fragments.
+  // Keep the port active for WebKit. Firefox needs a message event on the
+  // service worker itself, even while MP4 fragments are flowing over the port.
   keepAliveTimer = window.setInterval(() => {
-    channel.port1.postMessage({ protocol: PROTOCOL, type: "heartbeat" });
+    const heartbeat = { protocol: PROTOCOL, type: "heartbeat" };
+    channel.port1.postMessage(heartbeat);
+    if (ready.worker.state === "activated") ready.worker.postMessage(heartbeat);
   }, KEEPALIVE_INTERVAL_MS);
 
   return {
