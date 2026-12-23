@@ -3,7 +3,9 @@
 /.next
 /next-env.d.ts
 /out
+/build/
 *.apk
+*.aab
 /.venv
 __pycache__/
 *.py[cod]
