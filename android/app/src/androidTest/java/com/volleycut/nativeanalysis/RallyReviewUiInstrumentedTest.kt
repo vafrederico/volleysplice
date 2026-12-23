@@ -179,8 +179,7 @@ class RallyReviewUiInstrumentedTest {
         val draft = requireNotNull(f.loadDraft())
         val rallies = rallyGroupsForDraft(draft)
         val selected = rallies.first { cutId in it.cutIds }
-        val effectiveIds = EditorMath.finalIntervals(draft).flatMapTo(mutableSetOf()) { it.cutIds }
-        return RallyTimelineScale(rallyTimelineContext(rallies, selected, effectiveIds, 0, 20_000).window)
+        return RallyTimelineScale(rallyTimelineContext(rallies, selected, 0, 20_000).window)
     }
     private fun capture(f: Fixture, name: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -1102,26 +1101,44 @@ class RallyReviewUiInstrumentedTest {
     }
 
     @Test
-    fun focusedTimelineShowsTheNearestRetainedRalliesAfterRemoval() =
+    fun nextReviewDoesNotSkipTheNextPaddedRallyAfterRemoval() = withProject(many = true, paddingMs = 2_000,
+        configureDraft = { draft ->
+            draft.copy(cuts = draft.cuts.take(3).map { it.copy(confidence = .4f) },
+                scoreTracking = draft.scoreTracking.copy(serveMarkers = draft.scoreTracking.serveMarkers.take(3)))
+        }) { f ->
+        compose.onNodeWithText("Rally 1").assertExists()
+        compose.onNodeWithText("Remove").performScrollTo().performClick()
+        awaitDraft(f) { !it.cuts.first().included }
+        compose.onNodeWithTag("rally-next-review").performScrollTo().performClick()
+        compose.onNodeWithText("Rally 2").assertExists()
+        compose.onNodeWithTag("previous-rally").performScrollTo().performClick()
+        compose.onNodeWithText("Rally 1").assertExists()
+        compose.onNodeWithText("Remove").assertIsSelected()
+    }
+
+    @Test
+    fun focusedTimelineAndNavigationIncludeRemovedRallies() =
         withProject(many = true, removedRallyIds = setOf("R002", "R004", "R006")) { f ->
             compose.onNodeWithText("Browse rallies").performClick()
             compose.onNodeWithTag("rally-card-list").performScrollToNode(hasTestTag("rally-card-R003"))
             selectBrowserRally("R003")
             compose.onNodeWithTag("edit-selected-rally").performClick()
             compose.onNodeWithTag("rally-bounds-timeline").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Previous rally 1; next rally 5"))
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Previous rally 2; next rally 4"))
             capture(f, "courtside-context.png")
             compose.onNodeWithText("Remove").performScrollTo().performClick()
             awaitDraft(f) { !it.cuts.first { c -> c.id == "R003" }.included }
             compose.onNodeWithTag("next-rally").performScrollTo().performClick()
-            compose.onNodeWithText("Rally 5").assertExists()
+            compose.onNodeWithText("Rally 4").assertExists()
+            compose.onNodeWithText("Remove").assertIsSelected()
             compose.onNodeWithTag("rally-bounds-timeline").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Previous rally 1; next rally 7"))
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Previous rally 3; next rally 5"))
             compose.onNodeWithTag("previous-rally").performScrollTo().performClick()
-            compose.onNodeWithText("Rally 1").assertExists()
-            compose.onNodeWithTag("previous-rally").assertIsNotEnabled()
+            compose.onNodeWithText("Rally 3").assertExists()
+            compose.onNodeWithText("Remove").assertIsSelected()
             compose.onNodeWithTag("next-rally").performScrollTo().performClick()
-            compose.onNodeWithText("Rally 5").assertExists()
+            compose.onNodeWithText("Rally 4").assertExists()
+            compose.onNodeWithText("Remove").assertIsSelected()
         }
 
     @Test

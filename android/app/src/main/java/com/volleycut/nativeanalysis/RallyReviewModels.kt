@@ -60,7 +60,28 @@ internal fun rallyReviewQueue(
                 serveIds = setOf(marker.id),
             ))
         }
-    return items.values.sortedWith(compareBy<RallyReviewItem> { it.startMs }.thenBy { it.key })
+    return items.values.sortedWith(reviewOrder(rallies))
+}
+
+// A stop may start before its rally (padding, cleanup, or an early serve).
+// Match the list's order, using source time for reviews outside rallies.
+private fun reviewOrder(rallies: List<EditableRallyGroup>): Comparator<RallyReviewItem> {
+    val byId = rallies.withIndex().associateBy { it.value.id }
+    return compareBy<RallyReviewItem>(
+        { byId[it.rallyId]?.value?.keepStartMs ?: it.startMs },
+        { byId[it.rallyId]?.index ?: Int.MAX_VALUE },
+        { it.key },
+    )
+}
+
+internal fun nextRallyReview(
+    rallies: List<EditableRallyGroup>, queue: List<RallyReviewItem>,
+    selected: EditableRallyGroup?, focus: RallyReviewItem?,
+): RallyReviewItem? {
+    val current = selected?.let { RallyReviewItem("rally-" + it.id, it.id, it.keepStartMs, it.keepEndMs) }
+        ?: focus ?: return queue.firstOrNull()
+    val order = reviewOrder(rallies)
+    return queue.firstOrNull { order.compare(it, current) > 0 } ?: queue.firstOrNull()
 }
 
 internal fun rallyAtTime(rallies: List<EditableRallyGroup>, timestampMs: Long): EditableRallyGroup? =
@@ -112,21 +133,17 @@ internal data class RallyTimelineContext(
     val window: DetailWindow,
 )
 
-/** Keep the selected rally editable while showing its nearest retained neighbours. */
+/** Navigation and timeline context follow the numbered list, including removed rallies. */
 internal fun rallyTimelineContext(
-    rallies: List<EditableRallyGroup>, selected: EditableRallyGroup, effectiveIds: Set<String>,
+    rallies: List<EditableRallyGroup>, selected: EditableRallyGroup,
     sourceStartMs: Long, sourceEndMs: Long,
     includeTimeMs: Long? = null,
 ): RallyTimelineContext {
-    val ordered = (rallies.filter { it.id != selected.id } + selected)
-        .sortedWith(compareBy<EditableRallyGroup> { it.coreStartMs }.thenBy { it.coreEndMs }.thenBy { it.id })
-    val index = ordered.indexOfFirst { it.id == selected.id }
-    fun retained(rally: EditableRallyGroup) =
-        rally.keepEndMs > sourceStartMs && rally.keepStartMs < sourceEndMs &&
-            rally.cuts.any { it.included && it.id in effectiveIds }
-    val previous = ordered.take(index).lastOrNull(::retained)
-    val next = ordered.drop(index + 1).firstOrNull(::retained)
-    // Preserve real temporal context, including the gaps to retained neighbours.
+    val index = rallies.indexOfFirst { it.id == selected.id }
+    fun inGame(rally: EditableRallyGroup) = rally.keepEndMs > sourceStartMs && rally.keepStartMs < sourceEndMs
+    val previous = (index - 1 downTo 0).firstOrNull { inGame(rallies[it]) }?.let(rallies::get)
+    val next = (index + 1 until rallies.size).firstOrNull { inGame(rallies[it]) }?.let(rallies::get)
+    // Preserve real temporal context, including the gaps to adjacent neighbours.
     // Extremely short cores can use the explicit boundary nudge controls.
     val start = maxOf(sourceStartMs, minOf(selected.coreStartMs - 8_000, selected.keepStartMs, includeTimeMs ?: Long.MAX_VALUE,
         previous?.let { it.keepStartMs - 2_000 } ?: Long.MAX_VALUE))

@@ -105,11 +105,11 @@ internal enum class GuidedTourStep(
     ),
     RALLIES_TIMELINE(
         GuidedTourStage.EDITOR, "rally-tour-controls", "Seek and trim a rally",
-        "Tap or drag inside the timeline to seek the video. Drag the end handles or use the start/end one-second buttons to trim. Trimming keeps your viewed frame until a boundary passes it. Muted bars show the previous and next kept rallies.", "Next",
+        "Tap or drag inside the timeline to seek the video. Drag the end handles or use the start/end one-second buttons to trim. Trimming keeps your viewed frame until a boundary passes it. Muted bars show the previous and next rallies.", "Next",
     ),
     RALLIES_NAVIGATION(
         GuidedTourStage.EDITOR, "rally-tour-navigation", "Move between rallies",
-        "Previous rally and Next rally move between kept rallies and preserve playback. Next review moves to the next unresolved rally after you tag this one. Play pauses at the rally end; the speed selector is beside its duration.", "Next",
+        "Previous rally and Next rally include removed rallies and preserve playback. Next review moves to the next unresolved rally after you tag this one. Play pauses at the rally end. The speed selector is beside its duration.", "Next",
     ),
     RALLIES_ALL(
         GuidedTourStage.EDITOR, "rally-tour-all", "View all rallies",

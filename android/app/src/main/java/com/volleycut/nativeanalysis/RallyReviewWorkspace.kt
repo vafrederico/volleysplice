@@ -194,7 +194,7 @@ internal fun RallyReviewWorkspace(
     val selected = rallies.firstOrNull { selectedId in it.cutIds }
     val focus = state.focus
     val rally = if (!state.browsing && !state.editingRally && focus?.rallyId == null) null else selected
-    val pending = queue.firstOrNull { it.key == focus?.key }
+    val pending = queue.firstOrNull { it.key == focus?.key || it.rallyId in rally?.cutIds.orEmpty() }
     val index = rallies.indexOfFirst { it.id == rally?.id }
     val sideSwitches = if (tracking.enabled) scoreOverlay.tracking.sideSwitchMarkers else emptyList()
     val firstServes = remember(rallies, tracking) { firstServeByRally(rallies, tracking) }
@@ -217,7 +217,9 @@ internal fun RallyReviewWorkspace(
             state.focus = queue.firstOrNull { it.rallyId in selected?.cutIds.orEmpty() }
             state.editingRally = state.focus == null && selected != null
         }
-        if (pending != null && pending.key == state.focus?.key && !state.browsing && !state.addingMissing) {
+        if (pending != null && !state.browsing && !state.addingMissing &&
+            (pending.key == state.focus?.key || pending.rallyId in selected?.cutIds.orEmpty())) {
+            state.focus = pending
             state.editingRally = false
         }
         state.lastSelection = selectedId
@@ -231,8 +233,7 @@ internal fun RallyReviewWorkspace(
     }
     fun browse() { state.browsing = true; state.editingRally = false }
     fun reviewNext() {
-        val after = rally?.coreStartMs ?: focus?.startMs ?: -1
-        val next = queue.firstOrNull { it.startMs > after } ?: queue.firstOrNull()
+        val next = nextRallyReview(rallies, queue, rally, focus)
         state.focus = next
         state.editingRally = false
         state.browsing = false
@@ -387,7 +388,7 @@ internal fun RallyReviewWorkspace(
                                     }
                                 }
                                 val neighbours = rally?.let {
-                                    rallyTimelineContext(rallies, it, effectiveIds, seed.gameStartMs, seed.gameEndMs)
+                                    rallyTimelineContext(rallies, it, seed.gameStartMs, seed.gameEndMs)
                                 }
                                 Row(Modifier.fillMaxWidth().guidedTourTarget("rally-tour-navigation", guidedTourTargets), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { neighbours?.previous?.let(::editRally) },
@@ -691,7 +692,7 @@ private fun RallyBoundsTimeline(
     title: @Composable RowScope.() -> Unit,
 ) {
     val identity = rally.id
-    val context = rallyTimelineContext(rallies, rally, effectiveIds, sourceStart, sourceEnd, includeTimeMs = switchTime)
+    val context = rallyTimelineContext(rallies, rally, sourceStart, sourceEnd, includeTimeMs = switchTime)
     var scale by remember(identity) { mutableStateOf(RallyTimelineScale(context.window)) }
     val windowStart = scale.startMs
     val windowEnd = scale.endMs
@@ -803,11 +804,13 @@ private fun RallyBoundsTimeline(
             fun x(t: Long) = inset + scale.fraction(t) * width
             val a = x(startMs); val b = x(endMs)
             neighbours.forEach { neighbour ->
-                neighbour.cuts.filter { it.included && it.id in effectiveIds &&
-                    it.keepEndMs > windowStart && it.keepStartMs < windowEnd }.forEach { cut ->
-                    drawRoundRect(TimelineKeptPaddingColor.copy(alpha = .6f), Offset(x(cut.keepStartMs), 22.dp.toPx()),
+                neighbour.cuts.filter { it.keepEndMs > windowStart && it.keepStartMs < windowEnd }.forEach { cut ->
+                    val kept = cut.included && cut.id in effectiveIds
+                    val padding = if (kept) TimelineKeptPaddingColor else Muted
+                    val core = if (kept) Green else Muted
+                    drawRoundRect(padding.copy(alpha = if (kept) .6f else .25f), Offset(x(cut.keepStartMs), 22.dp.toPx()),
                         Size((x(cut.keepEndMs) - x(cut.keepStartMs)).coerceAtLeast(1f), 36.dp.toPx()), CornerRadius(4.dp.toPx()))
-                    drawRoundRect(Green.copy(alpha = .45f), Offset(x(cut.coreStartMs), 30.dp.toPx()),
+                    drawRoundRect(core.copy(alpha = .45f), Offset(x(cut.coreStartMs), 30.dp.toPx()),
                         Size((x(cut.coreEndMs) - x(cut.coreStartMs)).coerceAtLeast(1f), 20.dp.toPx()), CornerRadius(3.dp.toPx()))
                 }
                 neighbourLabels[neighbour.id]?.let { label ->

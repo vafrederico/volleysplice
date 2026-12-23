@@ -9,6 +9,48 @@ class RallyReviewModelsTest {
     ))
 
     @Test
+    fun nextReviewAfterRemovalFindsOverlappingClipAndServeOnlyReviews() {
+        for ((duration, gap) in listOf(1_750L to 3_750L, 1_000L to 750L)) {
+            val a = rally("a", 10_000, 10_000 + duration)
+            val b = rally("b", a.coreEndMs + gap, 20_000)
+            val c = rally("c", 26_000, 30_000)
+            val draft = EditorDraft(sourceRevision = "synthetic", updatedAtMs = 0,
+                cuts = listOf(a.cuts.single().copy(included = false)) + b.cuts + c.cuts,
+                reviewedCutIds = setOf(a.id),
+                scoreTracking = ScoreTracking(enabled = true, serveMarkers = listOf(
+                    ServeMarker("serve", b.coreStartMs, ServingSide.REVIEW, ServeMarkerOrigin.MODEL, rallyId = b.id),
+                )))
+            val state = EditorDerivedState(draft, null, 0, 40_000)
+            val removed = state.editableRallies.first()
+            val next = requireNotNull(nextRallyReview(state.editableRallies, state.rallyQueue, removed, null))
+            assertEquals(b.id, next.rallyId)
+            assertTrue(next.startMs < removed.keepEndMs)
+            assertTrue(next.clipReview)
+            assertEquals(setOf("serve"), next.serveIds)
+            assertEquals(removed, rallyTimelineContext(state.editableRallies, b, 0, 40_000).previous)
+
+            val kept = EditorDerivedState(draft.copy(reviewedCutIds = setOf(a.id, b.id)), null, 0, 40_000)
+            val serveOnly = requireNotNull(nextRallyReview(kept.editableRallies, kept.rallyQueue, removed, null))
+            assertEquals(b.id, serveOnly.rallyId)
+            assertFalse(serveOnly.clipReview)
+            assertEquals(setOf("serve"), serveOnly.serveIds)
+        }
+    }
+
+    @Test
+    fun nextReviewPreservesListOrderAtSharedStartsAndWrapsAcrossOrphanReviews() {
+        val rallies = listOf(rally("z", 5_000, 6_000), rally("a", 5_000, 7_000), rally("last", 18_000, 20_000))
+        val queue = rallyReviewQueue(rallies, setOf("z", "a", "last"),
+            listOf(RallyReviewCleanup("gap", 10_000, 11_000)), emptyList(), emptyList())
+        assertEquals(listOf("rally-z", "rally-a", "cleanup-gap", "rally-last"), queue.map { it.key })
+        for ((index, stop) in queue.withIndex()) {
+            val selected = rallies.firstOrNull { it.id == stop.rallyId }
+            assertEquals(queue[(index + 1) % queue.size], nextRallyReview(rallies, queue - stop, selected, stop))
+        }
+        assertNull(nextRallyReview(rallies, emptyList(), rallies.last(), queue.last()))
+    }
+
+    @Test
     fun combinesClipCleanupAndServeDecisionsForTheSameRally() {
         val rally = rally("R1", 5_000, 10_000)
         val queue = rallyReviewQueue(listOf(rally), setOf("R1"),
@@ -131,40 +173,38 @@ class RallyReviewModelsTest {
     }
 
     @Test
-    fun focusedContextSkipsRemovedAndSuppressedRalliesOnBothSides() {
+    fun focusedContextIncludesAdjacentRalliesRegardlessOfExportState() {
         val previous = rally("R1", 5_000, 8_000)
         val removed = rally("R2", 15_000, 18_000).let { r -> r.copy(cuts = r.cuts.map { it.copy(included = false) }) }
         val selected = rally("R3", 25_000, 30_000)
         val suppressed = rally("R4", 35_000, 40_000)
         val next = rally("R5", 50_000, 56_000)
-        val context = rallyTimelineContext(listOf(next, removed, selected, previous, suppressed), selected,
-            setOf("R1", "R2", "R3", "R5"), 0, 90_000)
-        assertEquals("R1", context.previous?.id)
-        assertEquals("R5", context.next?.id)
-        assertEquals(DetailWindow(0, 60_000), context.window)
+        val context = rallyTimelineContext(listOf(previous, removed, selected, suppressed, next), selected, 0, 90_000)
+        assertEquals(removed, context.previous)
+        assertEquals(suppressed, context.next)
+        assertEquals(DetailWindow(11_000, 44_000), context.window)
     }
 
     @Test
     fun focusedContextClipsToTheGameAndIgnoresRalliesOutsideIt() {
         val selected = rally("R2", 25_000, 30_000)
         val context = rallyTimelineContext(listOf(rally("R1", 5_000, 8_000), selected, rally("R3", 50_000, 56_000)),
-            selected, setOf("R1", "R2", "R3"), 11_000, 55_000)
+            selected, 11_000, 55_000)
         assertNull(context.previous)
         assertEquals("R3", context.next?.id)
         assertEquals(DetailWindow(11_000, 55_000), context.window)
     }
 
     @Test
-    fun longBreaksKeepTheirActualDurationAndRemovedNeighboursAreSkipped() {
+    fun longBreaksKeepTheirActualDurationBesideRemovedRallies() {
         val previous = rally("R1", 5_000, 8_000)
         val removed = rally("R2", 1_790_000, 1_795_000).let { r ->
             r.copy(cuts = r.cuts.map { it.copy(included = false) })
         }
         val selected = rally("R3", 1_800_000, 1_805_000)
         val next = rally("R4", 3_600_000, 3_605_000)
-        val context = rallyTimelineContext(listOf(previous, removed, selected, next), selected,
-            setOf("R1", "R2", "R3", "R4"), 0, 3_700_000)
-        assertEquals(previous, context.previous)
+        val context = rallyTimelineContext(listOf(previous, removed, selected, next), selected, 0, 3_700_000)
+        assertEquals(removed, context.previous)
         assertEquals(next, context.next)
         assertEquals(DetailWindow(0, 3_609_000), context.window)
         val scale = RallyTimelineScale(context.window)
@@ -177,7 +217,7 @@ class RallyReviewModelsTest {
     fun shortRalliesKeepTheirSurroundingSourceContext() {
         val selected = rally("R2", 25_000, 25_500)
         val context = rallyTimelineContext(listOf(rally("R1", 1_000, 4_000), selected,
-            rally("R3", 60_000, 65_000)), selected, setOf("R1", "R2", "R3"), 0, 70_000)
+            rally("R3", 60_000, 65_000)), selected, 0, 70_000)
         assertEquals(DetailWindow(0, 69_000), context.window)
     }
 
@@ -187,7 +227,7 @@ class RallyReviewModelsTest {
             val selected = rally("R1", 25_000, 25_000 + duration).let { r ->
                 r.copy(cuts = r.cuts.map { it.copy(keepStartMs = 25_000 - padding, keepEndMs = 25_000 + duration + padding) })
             }
-            val context = rallyTimelineContext(listOf(selected), selected, setOf("R1"), 0, 60_000)
+            val context = rallyTimelineContext(listOf(selected), selected, 0, 60_000)
             assertTrue(context.window.startMs <= selected.keepStartMs)
             assertTrue(context.window.endMs >= selected.keepEndMs)
             assertTrue(context.window.startMs <= selected.coreStartMs - 8_000)
@@ -200,7 +240,7 @@ class RallyReviewModelsTest {
         listOf(100L, 500L, 5_000L).forEach { duration ->
             val selected = rally("R2", 25_000, 25_000 + duration)
             val rallies = listOf(rally("R1", 1_000, 4_000), selected, rally("R3", 60_000, 65_000))
-            val scale = RallyTimelineScale(rallyTimelineContext(rallies, selected, setOf("R1", "R2", "R3"), 0, 70_000).window)
+            val scale = RallyTimelineScale(rallyTimelineContext(rallies, selected, 0, 70_000).window)
             (0..100).forEach { step ->
                 val fraction = step / 100f
                 val expectedTime = scale.startMs + step * (scale.endMs - scale.startMs) / 100
@@ -225,8 +265,7 @@ class RallyReviewModelsTest {
             r.copy(cuts = r.cuts.map { it.copy(keepStartMs = 43_000, keepEndMs = 56_000) })
         }
         val next = rally("R3", 62_000, 67_000)
-        val context = rallyTimelineContext(listOf(previous, selected, next), selected,
-            setOf("R1", "R2", "R3"), 0, 120_000)
+        val context = rallyTimelineContext(listOf(previous, selected, next), selected, 0, 120_000)
         assertEquals(DetailWindow(16_000, 89_000), context.window)
         val scale = RallyTimelineScale(context.window)
         assertEquals(.5f, scale.fraction((selected.coreStartMs + selected.coreEndMs) / 2), .000001f)
@@ -242,7 +281,7 @@ class RallyReviewModelsTest {
         val selected = rally("R2", 50_000, 55_000)
         val next = rally("R3", 80_000, 85_000)
         listOf(listOf(previous, selected), listOf(selected, next)).forEach { rallies ->
-            val window = rallyTimelineContext(rallies, selected, rallies.map { it.id }.toSet(), 0, 120_000).window
+            val window = rallyTimelineContext(rallies, selected, 0, 120_000).window
             assertEquals(.5f, RallyTimelineScale(window).fraction(52_500), .000001f)
         }
     }
@@ -281,9 +320,9 @@ class RallyReviewModelsTest {
     }
 
     @Test
-    fun aRemovedSelectionRemainsEditableWithoutRetainedNeighbours() {
+    fun aRemovedSelectionRemainsEditableWithoutNeighbours() {
         val selected = rally("R1", 25_000, 30_000).let { r -> r.copy(cuts = r.cuts.map { it.copy(included = false) }) }
-        val context = rallyTimelineContext(listOf(selected), selected, emptySet(), 20_000, 35_000)
+        val context = rallyTimelineContext(listOf(selected), selected, 20_000, 35_000)
         assertNull(context.previous)
         assertNull(context.next)
         assertEquals(DetailWindow(20_000, 35_000), context.window)
