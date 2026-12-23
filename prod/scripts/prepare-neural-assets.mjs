@@ -12,7 +12,27 @@ export const ortAssets = new Map([
   ["ort-wasm-simd-threaded.wasm", "71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4"],
 ]);
 function sha(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+async function jointAssets(appRoot, targetRoot, prepare = false) {
+  const source = resolve(appRoot, "../models/serving-side/joint-v1");
+  const target = resolve(targetRoot, "joint-v1");
+  const text = (await readFile(resolve(source, "manifest.json"), "utf8")).replaceAll("\r\n", "\n");
+  if (sha(text) !== "262ec12c495dbb41e811f0fc7f668e9c74447bacbf4f754387d25728fe4dd141") {
+    throw new Error("The joint serving package does not match the pinned release.");
+  }
+  const manifest = JSON.parse(text);
+  if (prepare) await mkdir(target, { recursive: true });
+  for (const asset of [...Object.values(manifest.files), manifest.playerDetector]) {
+    const from = asset === manifest.playerDetector ? resolve(appRoot, "../android/app/src/main/assets") : source;
+    const file = resolve(target, asset.name);
+    if (prepare) await copyFile(resolve(from, asset.name), file);
+    const bytes = await readFile(file);
+    if (bytes.byteLength !== asset.sizeBytes || sha(bytes) !== asset.sha256) {
+      throw new Error(`Invalid joint detector or classifier: ${asset.name}`);
+    }
+  }
+}
 export async function verifyNeuralAssets(appRoot, targetRoot) {
+  await jointAssets(appRoot, targetRoot);
   await verifyServingAssets(appRoot, targetRoot);
   const pinnedBytes = await readFile(resolve(appRoot, "../models/distilled-large/web-manifest.json"));
   const manifest = JSON.parse(pinnedBytes);
@@ -35,6 +55,7 @@ export async function prepareNeuralAssets(appRoot, publicDirectory = resolve(app
   const supplied = await readFile(resolve(source, "manifest.json"));
   if (sha(supplied) !== sha(pinned)) throw new Error("The supplied model bundle manifest does not match the pinned release.");
   const target = resolve(publicDirectory, "runtime");
+  await jointAssets(appRoot, target, true);
   const manifest = JSON.parse(pinned);
   // Validate every source before copying, including encoder/head pairing and scalers.
   for (const variant of Object.values(manifest.variants)) for (const asset of Object.values(variant.files)) {

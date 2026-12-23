@@ -609,7 +609,7 @@ export function extractFlightRawFeatures(
   return Float64Array.from(output);
 }
 
-function candidateIntervals(input: ServingSideAnalysisInput): OnDeviceInterval[] {
+export function candidateIntervals(input: ServingSideAnalysisInput): OnDeviceInterval[] {
   const source = input.intervals ?? input.rallies ?? [];
   const ids = new Set<string>();
   const candidates = source

@@ -550,7 +550,7 @@ def _reference_record(
         "split": split,
         "sourceGroup": source_group,
         "environment": environment,
-        "game": {"playersPerTeam": None, "targetPoints": None, "format": "grass"},
+        "game": {"playersPerTeam": None, "targetPoints": None, "format": environment},
         "consent": {"analyze": True, "train": split in {"train", "validation"}},
         "capture": {},
         "roi": source.get("featureRoi"),

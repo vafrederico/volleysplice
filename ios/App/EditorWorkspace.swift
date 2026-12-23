@@ -171,7 +171,12 @@ struct EditorWorkspace: View {
         let switches = project.feedback?["initialInference"]?["sideSwitch"]
         let wantsSwitches = project.feedback?["source"]?["generateSideSwitchMarkers"]?.bool ?? true
         let expected = NeuralServingManifest.identity(for: ProjectArchive.rallyModel(project.feedback))
-        return output?["modelId"]?.string != expected.id || output?["modelFingerprint"]?.string != expected.fingerprint ||
+        let joint = output?["modelId"]?.string == JointServingModel.modelID &&
+            output?["modelFingerprint"]?.string == JointServingModel.modelFingerprint
+        let fallback = [expected, NeuralServingManifest.identity(for: .legacy)].contains {
+            output?["modelId"]?.string == $0.id && output?["modelFingerprint"]?.string == $0.fingerprint
+        }
+        return (!joint && !fallback) ||
             (wantsSwitches && (switches == nil || switches == .null)) || project.feedback?["scorePreparationError"]?.string != nil
     }
     private var visibleScore: ScoreTracking { presentation.visibleScore }

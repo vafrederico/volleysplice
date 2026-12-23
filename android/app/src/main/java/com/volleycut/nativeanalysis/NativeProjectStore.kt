@@ -509,7 +509,8 @@ internal object NativeProjectStore {
 
     internal fun matchesAnalysis(existing: NativeProject, candidate: NativeProject): Boolean =
         existing.modelId == candidate.modelId &&
-            // Missing output still follows deferred score preparation; archived output is evidence only.
+            // Preserve completed projects, including valid fallback results. Select the
+            // preferred detector when actually computing new or missing switch evidence.
             (!candidate.sideSwitchEnabled || existing.sideSwitch == null ||
                 SideSwitchJson.isCurrentOutput(existing.sideSwitch)) &&
             existing.analysisRoiKnown && candidate.analysisRoiKnown &&

@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from analysis.exported_project_dataset import normalize_feedback_annotations
+from analysis.exported_project_dataset import (
+    build_exported_project_dataset,
+    normalize_feedback_annotations,
+    sampled_fingerprint,
+)
 
 
 def payload(
@@ -65,6 +73,36 @@ def marker(
 
 
 class ExportedProjectDatasetTests(unittest.TestCase):
+    def test_inference_manifest_preserves_the_project_surface(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "sample.mp4"
+            video.write_bytes(b"test media")
+            data = payload(
+                [corrected("R001", 10.0, 15.0)],
+                [marker("serve-R001", 10.0, "R001")],
+                cut_ids=["R001"],
+            )
+            data.update(schema="volleycut-model-feedback", schemaVersion=3)
+            data["source"]["file"] = {
+                "name": video.name,
+                "sizeBytes": video.stat().st_size,
+                "sampledFingerprint": sampled_fingerprint(video),
+            }
+            (root / "sample.json").write_text(json.dumps(data), encoding="utf-8")
+            for surface in ("grass", "beach"):
+                with self.subTest(surface=surface), patch("analysis.exported_project_dataset.probe_video") as probe:
+                    probe.return_value.duration = 100.0
+                    dataset = build_exported_project_dataset(
+                        root, root / surface, feedback_glob="sample.json",
+                        source_group="test-group", environment=surface,
+                    )
+                    manifest = root / surface / dataset["inferenceManifestPath"]
+                    record, = json.loads(manifest.read_text(encoding="utf-8"))["recordings"]
+                    self.assertEqual(record["environment"], surface)
+                    self.assertEqual(record["game"]["format"], surface)
+                    self.assertFalse(record["consent"]["train"])
+
     def test_moved_serve_uses_corrected_timestamp_instead_of_original_model_anchor(self) -> None:
         for moved_start in (12.0, 8.0):
             with self.subTest(moved_start=moved_start):

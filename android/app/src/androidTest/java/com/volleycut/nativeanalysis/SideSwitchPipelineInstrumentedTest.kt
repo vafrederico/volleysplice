@@ -67,17 +67,23 @@ class SideSwitchPipelineInstrumentedTest {
                 override fun onPerformance(stats: AnalysisTypes.PerformanceStats) = Unit
             },
             { false },
+            modelId = project.modelId,
+            analysisWindow = project.analysisWindow,
         )
         val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
         val sideSwitch = checkNotNull(output.sideSwitch)
         assertEquals(project.ranges.size, output.servingSide.rows)
         assertTrue(output.servingSide.rawFeatures.all(Double::isFinite))
-        assertTrue(sideSwitch.rows >= project.ranges.size - 1)
+        if (sideSwitch.modelId == PLAYER_SWITCH_MODEL_ID) {
+            assertTrue(sideSwitch.rows in 1..(project.ranges.size - 3))
+        } else {
+            assertTrue(sideSwitch.rows >= project.ranges.size - 1)
+        }
         assertTrue(SideSwitchJson.validOutput(sideSwitch))
         project.servingSide?.let {
             assertArrayEquals(it.rawFeatures, output.servingSide.rawFeatures, 0.0)
         }
-        project.sideSwitch?.let {
+        project.sideSwitch?.takeIf { it.modelFingerprint == sideSwitch.modelFingerprint }?.let {
             assertArrayEquals(it.features, sideSwitch.features, 0.0)
         }
 

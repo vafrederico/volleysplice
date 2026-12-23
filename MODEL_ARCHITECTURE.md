@@ -11,14 +11,14 @@ Editor UI, project storage, playback, decoding, and MP4 export live in the clien
 
 New projects on web, Android, and iOS default to **Maximum coverage · BETA** (Distilled MobileNetV3-Large + TCN, highest recall). **Balanced · BETA** (highest F1) and **Legacy model** (the older audiovisual ensemble) are also available. Each run executes only the selected rally model.
 
-Following the encoder-paired serving-side merge into `main` (`569986be`, implementation `d852076a`), the clients pair rally and serving-side models as follows (note: merging code into `main` is separate from deploying the site or shipping mobile builds):
+The following table describes model selection in this source tree. Deployment and mobile release qualification are tracked separately.
 
 | Client and rally option | Serving-side model |
 | --- | --- |
-| Web, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
-| Web, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
-| Web, Legacy | `serving-side-fixed-flight-v3` |
-| Android and iOS (neural or Legacy) | Fixed-flight v3 in this baseline architecture (see [`MODELS.md`](MODELS.md) and client READMEs for native paired serving integration) |
+| All three platforms, any rally option on compatible video | [`serving-side-joint-v1`](#player-and-ball-serving-side-model) |
+| All three fallbacks, Maximum coverage | `serving-side-centered-recall-v1`, paired with `distilled-large-recall-v1` |
+| All three fallbacks, Balanced | `serving-side-centered-f1-v1`, paired with `distilled-large-f1-v1` |
+| All three fallbacks, Legacy | `serving-side-fixed-flight-v3` |
 
 ```text
 Video -> 2 Hz 224-pixel image encoder -> four 960-value regional pools
@@ -41,22 +41,22 @@ AV104 -> 4 Hz ranked AV values        -> 112-column frozen scalar normalization
   - **Maximum coverage (highest recall):** 0.5 s smoothing, entry threshold `0.2`, minimum duration `1 s`, boundary refinement enabled.
   - **Balanced (highest F1):** 1 s smoothing, entry threshold `0.9`, minimum duration `0.25 s`, boundary refinement disabled.
   - The apps never retune thresholds against the user's video. Export padding and short-gap joining happen later in the editor, separate from core rally boundaries.
-- **Atomic switching:** Changing models swaps the image encoder, TCN weights, scalar normalizer, and decoder together (and on web, the paired serving-side bundle). Because Recall and F1 encoders have different weights, their image embeddings cannot be reused across choices. Neither DINO nor the training projection head ships in the apps. See [the bundle manifests](models/distilled-large/README.md) and [the production feature contract](FEATURE_PIPELINE.md#production-profile).
+- **Atomic switching.** Changing models swaps the image encoder, TCN weights, scalar normalizer and decoder together, along with the paired serving-side bundle where applicable. Because Recall and F1 encoders have different weights, their image embeddings cannot be reused across choices. The joint serving model has its own detectors but still depends on the selected rally starts. See [the bundle manifests](models/distilled-large/README.md) and [the production feature contract](FEATURE_PIPELINE.md#production-profile).
 - **iOS execution:** iOS runs the portable regional-pooling graph with FP32 tokens on CPU via ONNX Runtime 1.24.2, keeping the same frozen weights and decoders. GPU, Core ML, and Neural Engine providers still need physical-device validation (simulator benchmarks don't measure real mobile speed).
-- **Interaction with legacy heads & suppression:** On neural runs, the legacy serve and dead-state heads still supply independent serve-gate and side-switch evidence. On web, the neural serving heads replace only the side estimate and its uncertainty rule while keeping those gates. Legacy suppression is not auto-applied to neural rallies because it was trained around legacy ensemble outputs and could delete recovered rallies. If a neural model fails to load or run, the app reports the error instead of silently falling back to the legacy ensemble under a neural label.
+- **Legacy heads and suppression.** The earlier serve heads supply independent gate evidence on neural runs. The 34-input switch fallback also uses legacy state traces. The player switch model uses rally boundaries and appearance. Legacy suppression stays off for neural rallies because it was trained on legacy ensemble outputs. A failed neural rally model reports an error. Serving and switch fallbacks operate separately.
 
 ## Legacy ensemble reference
 
-The legacy ensemble is a lightweight on-device audiovisual classifier. It does not detect the ball, players, net, score, or named volleyball actions—it learns statistical patterns of live rallies, serve contacts, end-of-play transitions, false positives, and (in the browser) physical camera-space serving side and team side switches.
+The Legacy rally ensemble uses low-resolution audiovisual features to detect rallies, serve contacts and dead time. Separate specialists use the resulting intervals to estimate serving side and optional changes of ends.
 
 It uses seven linear logistic classifiers for rally detection and suppression:
 
 - Two independent three-head rally bundles (6 heads total), combined as a recall-safety ensemble.
 - One false-positive suppression head, used as an optional review-first veto.
 
-On the legacy web path, the fixed-flight serving-side classifier makes eight learned classifiers normally, or nine when the optional (default-off) `union34-top2-x2` side-switch classifier is enabled. The hybrid serve gate and side-switch post-decoder are deterministic rules, not learned heads. (These counts apply only to the legacy path, not the neural paths.)
+The seven classifiers above exclude score tracking. All rally choices use the [joint serving model](#player-and-ball-serving-side-model) on compatible video. Legacy falls back to fixed-flight v3. Optional team switching uses player appearance first and falls back to the 34-input model if the player model cannot score any gap.
 
-Web and Android share the same F104/520 rally and suppression artifacts, decoders, ensemble rules, and suppression policy. Fixed-flight v3 and its hybrid gate remain the web Legacy and baseline native serving implementation (see [`docs/serving-side-score-tracking-android-spec.md`](docs/serving-side-score-tracking-android-spec.md)).
+Web and Android share the same F104/520 rally and suppression artifacts, decoders, ensemble rules, and suppression policy. The [original Android serving specification](docs/serving-side-score-tracking-android-spec.md) describes the fixed-flight baseline and independent hybrid gate.
 
 ## What the models look for
 
@@ -71,7 +71,7 @@ Every 250 ms (4 Hz), VolleySplice computes low-resolution video and audio signal
 - Contact-like audio transients, repeated live-play onset cadence, and post-play cadence collapse
 - Frequency-band energy relative to the recording's background noise
 
-The serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far`—even when the server is partly offscreen. It is a motion proxy, not a ball detector. The web neural serving variant adds centered image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values, using temporal convolutions to read changes across the window.
+The fixed-flight serving-side branch measures court-end residual flow and concentrated post-contact motion across launch, early-flight, and late-flight phases to infer `near` vs. `far` even when the server is partly offscreen. The centered serving variant adds image embeddings from `-3 s` to `+3 s` around the anchor plus 12 raw phase-quality values. The [joint model](#player-and-ball-serving-side-model) uses explicit player and ball detections.
 
 All of these are statistical cues rather than semantic rules: a sharp sound isn't always a serve, and court motion isn't always live play. Confusing dead time (walking, chasing balls, switching sides, lining up to serve) is explicitly represented in training and evaluation.
 
@@ -102,6 +102,8 @@ Most columns are converted to percentile ranks within the game window so the mod
 Reference code: [`prod/src/lib/on-device/feature-schema.ts`](prod/src/lib/on-device/feature-schema.ts) and [`prod/src/lib/on-device/feature-math.ts`](prod/src/lib/on-device/feature-math.ts).
 
 ### Candidate-conditioned serving-side branch
+
+The fixed-flight and centered fallback heads share the following branch. The [joint serving path](#player-and-ball-serving-side-model) has its own inputs.
 
 ```text
 Saved rally/serve anchor and ROI
@@ -134,7 +136,7 @@ Production range boundaries + retained internal dead-state peaks
         union34 logistic score -> adjacent NMS -> post-six cost
 ```
 
-Serving-side and side-switch timestamps are unioned and decoded in a single sequential video pass, converting each requested timestamp into that model's exact pixel format before running extraction and inference independently. Sharing the decode pass saves time without changing features, caches, or outputs. Neural serving also consumes the rally encoder's 2 Hz image tokens—reusing in-memory buffers during a fresh run, or running a separate sequential encode pass when rerun later.
+On web, serving-side and side-switch timestamps are unioned and decoded in a single sequential video pass, converting each requested timestamp into that model's exact pixel format before running extraction and inference independently. Sharing the decode pass saves time without changing features, caches, or outputs. Centered serving also consumes the rally encoder's 2 Hz image tokens, reusing in-memory buffers during a fresh run or running a separate sequential encode pass when rerun later.
 
 ## Legacy three-head rally bundles
 
@@ -208,7 +210,7 @@ Code: [`suppression-model.ts`](prod/src/lib/on-device/suppression-model.ts), [`s
 
 ## Side-switch specialist evolution and production beta
 
-Side-switch detection is separate from rally detection. Indoor matches are fixed to no-switch and excluded from specialist selection and metrics. Below is how the research evolved to the current beta model:
+Side-switch detection is separate from rally detection. The earlier research treated indoor matches as no-switch and excluded them from model selection. In the apps, the switch setting controls whether to run the [player appearance model](#player-appearance-and-switch-fallback). The research history below describes the 34-input fallback.
 
 - **v2 (`side-switch-specialist-v2`):** Class-balanced logistic head on 34 inputs (17 adaptive near/far and derived appearance features + 17 missingness flags) with unsupervised global-then-local court-depth calibration. Its optional Viterbi parity decoder tuned all temporal weights to zero on validation (making it an exact no-op). Beats v1 in ranking, but 20.45% precision is too low for automation; research/review only. ([report](docs/research/side-switch-specialist-v2-2026-08-20.md))
 - **v3:** Detector-free 12-input linear head over 192×108 frames with a re-anchored seven-point cadence decoder (margins ±1 to ±4, monotonic 1:1 assignment for overlapping ±4 windows, capped at 6 per set). Failed source-held-out evaluation at 7.59% exact-gap F1 (±4 identical); research only. ([report](docs/research/side-switch-specialist-v3-2026-08-20.md))
@@ -224,10 +226,14 @@ Side-switch detection is separate from rally detection. Indoor matches are fixed
   - Square-root class balancing cut 2 FP at unchanged TP (50.94% -> 51.92% F1); robust-logit/percentile transforms failed, and a symmetric no-switch head proved numerically identical to `1 - P(switch)`. ([report](docs/research/side-switch-imbalance-calibration-2026-08-23.md))
   - An internal-peak logit penalty nudged nested F1 from 53.47% to 54.90%, but 6/11 folds picked zero penalty and it killed the only correct internal TP—rejected. ([report](docs/research/side-switch-internal-peak-penalty-2026-08-23.md))
   - Lowering the internal dead-state threshold (`0.98 -> 0.80`) and spacing (`14 s -> 10 s`) grew internal candidates from 80 to 228 (100% coverage) but crashed nested ±4 s F1 to 42.74% (1/13 internal TPs)—rejected. ([report](docs/research/side-switch-expanded-internal-candidates-2026-08-23.md))
-- **Hard-negative mining (current winner & web beta):** Kept the exact 704-candidate graph. Training fits an initial square-root-weighted head, upweights each recording's top scoring labeled negatives, and refits. Nested selection reached 54.00% ±4 s F1, and fixed `union34/top-2/2×` reached **56.86%**—promoted as the research winner and shipped as the web score-tracking beta with zero extra inference cost. ([report](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md))
+- **Hard-negative mining (web fallback):** Kept the exact 704-candidate graph. Training fits an initial square-root-weighted head, upweights each recording's top scoring labeled negatives, and refits. Nested selection reached 54.00% ±4 s F1, and fixed `union34/top-2/2×` reached **56.86%**—promoted as the research winner and shipped as the web score-tracking beta with zero extra inference cost. ([report](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md))
 - **Later rejected follow-ups:** Within-recording pairwise ranking (+7 FP, nested F1 regressed; [report](docs/research/side-switch-pairwise-ranking-2026-08-23.md)), 13-feature recording-reliability ridge threshold offsets (all 11 outer folds chose zero, fixed offsets traded 1 TP for >= 6 FP; [report](docs/research/side-switch-recording-reliability-2026-08-23.md)), focal and effective-number losses (no outer F1 gain; [report](docs/research/side-switch-rare-event-losses-2026-08-23.md)), soft `+0/+1/+2` latent-count cadence priors (both exact and uncertain hazards regressed; [report](docs/research/side-switch-soft-score-prior-2026-08-23.md)), and a separate internal-peak specialist head over 228 expanded peaks (no held-out internal TP added; dropping the internal branch entirely removed 4 FP and 1 TP and stays an unpromoted precision option; [report](docs/research/side-switch-internal-specialist-2026-08-23.md)).
 
-### Selected side-switch production beta contract
+### Player appearance and switch fallback
+
+The [Android](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerSwitchInference.kt), [web](prod/src/lib/on-device/player-switch-model.ts) and [iOS](ios/Sources/VolleyCore/PlayerSwitch.swift) implementations share the 2 Hz player detector with serving. Switching adds an appearance descriptor to each player observation and compares groups of rallies across each eligible gap. A frozen eight-input logistic head selects adjacent boundaries at probability ≥0.35. It uses no supplied team identities or switch labels at inference. [Input construction and eligibility](FEATURE_PIPELINE.md#production-browser-side-switch-pipeline) and [validation limits](docs/research/serving-side-android-timing-2026-12-21.md) describe why the control remains optional.
+
+### Side-switch fallback contract
 
 ```text
 existing production range union + 4 Hz rally/dead-state traces
@@ -247,11 +253,63 @@ existing production range union + 4 Hz rally/dead-state traces
 
 - **Windows & features:** Boundaries compare the full ranges before and after the gap; internal peaks compare `[t-4, t-1]` vs. `[t+1, t+4]` inside the containing range. Visuals use recording net calibration, court normalization, translation alignment, motion-weighted HSV palettes, and motion-component player proposals (22 features), plus 10 production rally/dead-state gap summaries and 2 metadata values (candidate kind and generator score).
 - **Decoder:** Sorts by score, keeps candidate indices at least 2 apart, applies no penalty to the first 6 outputs, and subtracts `0.5` logits for each additional output. No cadence, re-anchoring, time-distance NMS, or hard cap. Excludes serve-anchor features, suppression, recording reliability, expanded union, internal specialist, and boundary-only ablations.
-- **Browser integration:** Pinned in [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json). Runs after rally inference when the default-off project toggle is enabled, sharing the single sequential specialist video decode pass with serving-side inference. Device profiling and independent exhaustive validation are still needed before dropping the beta tag.
+- **Browser fallback:** Pinned in [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json). Runs when enabled and player-based scoring is unavailable. The two earlier models share one sequential pass if both are needed. Device profiling and independent exhaustive validation are still needed before dropping the beta tag.
+
+## Player and ball serving-side model
+
+For new scoring runs on full-frame, unrotated 16:9 video at least 224×126,
+Android, web and iOS use [`serving-side-joint-v1`](models/serving-side/README.md) with
+Maximum coverage, Balanced and Legacy. The joint model depends on candidate timings.
+It has no input for a player's identity, team-switch decision, court
+assignment, score or rally encoder embedding.
+
+```text
+merged rally starts
+    ├─ player boxes at 2 Hz ── formation and motion ─────────┐
+    └─ ball peaks at 10 Hz ── two independent trajectories ─┤
+                 per-window features + whole-video ranks ──┘
+                    ├─ primary joint head → accept or defer
+                    └─ shifted joint head → resolve deferrals or review
+                                         ↓
+                      independent serve gate + recovery checks
+```
+
+The [feature pipeline](FEATURE_PIPELINE.md#player-and-ball-serving-features)
+builds 758 inputs per head. Each head applies a frozen affine transform
+to clipped standardized values, then a sigmoid. Predict near for
+`pNear >= 0.5`, far otherwise. Accept if `max(pNear, 1 − pNear)` reaches
+that head's [registered cutoff](models/serving-side/joint-v1/manifest.json).
+The primary head reads a two-second ball window starting half a second
+before the anchor. The second head moves the window and its phases half
+a second later. Keep every accepted primary call. Consult the shifted
+head only on primary deferrals. A double deferral retains the primary
+probability and marks the side for `side-score` review. Serve evidence
+and recovery reasons still apply independently.
+
+The detectors supply both heads. A single set of ball peaks supports
+both trajectory fits, and player boxes can also support team-switch
+analysis. Form both sets of ranks over all candidates before deciding
+which calls need the second head. This makes the model an offline scorer.
+The second stage saves reviews, while ball detection is still required at
+every candidate. See [training and limits](MODELS.md#joint-player-and-ball-serving-side-model)
+and [Android measurements](docs/research/serving-side-android-timing-2026-12-21.md).
+
+### Compatibility and fallback
+
+The [Android scoring coordinator](android/app/src/main/java/com/volleycut/nativeanalysis/ScoreSpecialistInference.kt)
+uses the previous serving path when video geometry is unsupported, there
+are no candidate starts, player evidence is unavailable for the recording
+or joint inference fails. Maximum coverage and Balanced then use their own
+encoder-matched centered heads. Legacy uses fixed-flight v3. The stored
+model ID and feature version identify the path that actually ran. A joint
+review stays a review. Individual deferrals never request a third opinion
+from an older classifier. Cancellation stops processing.
+
+The [web coordinator](prod/src/lib/on-device/score-specialists.ts) makes this decision separately for serving and switches. It checkpoints valid outputs and only samples earlier-model frames for missing stages. The [web build](prod/scripts/prepare-neural-assets.mjs) verifies the same graphs and weights against the joint manifest. The [iOS coordinator](ios/App/ScoreAnalysis.swift) selects the same heads and independently retries missing stages. The [iOS detector](ios/App/JointVideo.swift) computes six input planes in native code and runs the original convolutions and peak decoder in ONNX Runtime. The [Swift model](ios/Sources/VolleyCore/JointServingModel.swift) computes both recording-wide rank matrices and passes the chosen probabilities to the existing serve gate. See [platform timings](docs/research/serving-side-platform-timing-2026-12-22.md).
 
 ## Web temporal serving-side heads
 
-On web, **Maximum coverage** and **Balanced** each pair with their own frozen DINO-distilled MobileNetV3-Large encoder and centered serving bundle (same architecture, distinct encoder and serving weights). [The web serving manifest](models/serving-side/web-manifest.json) pins the rally model ID, encoder ONNX and weight hashes, serving graph hash, three seed checkpoints, and per-side cutoffs. Loading verifies the catalog, encoder pairing, and graph bytes.
+For the web serving fallback, **Maximum coverage** and **Balanced** each pair with their own frozen DINO-distilled MobileNetV3-Large encoder and centered serving bundle (same architecture, distinct encoder and serving weights). [The web serving manifest](models/serving-side/web-manifest.json) pins the rally model ID, encoder ONNX and weight hashes, serving graph hash, three seed checkpoints, and per-side cutoffs. Loading verifies the catalog, encoder pairing, and graph bytes.
 
 ```text
 Selected encoder: 13 samples at anchor + [-3, -2.5, ..., +3] seconds
@@ -305,7 +363,7 @@ Code: [`export-neural-serving-side-runtime.py`](scripts/export-neural-serving-si
 
 ## Fixed-flight serving-side reference and hybrid serve gate
 
-`serving-side-fixed-flight-v3` (which superseded the 38-input v1 baseline) is the web Legacy and baseline native side classifier. At a source-aligned anchor, it maps the 237 tied recording ranks to a near-side score:
+`serving-side-fixed-flight-v3` superseded the 38-input v1 baseline. It remains the Legacy fallback on all three platforms. At a source-aligned anchor, the classifier maps 237 tied recording ranks to a near-side score.
 
 ```text
 filled[i] = feature[i], or the fitted median when missing
@@ -341,33 +399,25 @@ Code & lineage: [`MODELS.md`](MODELS.md), [`serving-side-model.ts`](prod/src/lib
 ## End-to-end web inference, scoring, and export flow
 
 ```text
-Decode audiovisual features; selected neural path also encodes 2 Hz images
-                               |
-        |-- neural: matched encoder + TCN + frozen decoder
-        `-- Legacy: two logistic bundles + union + optional suppression
-                               |
-                   selected core rally intervals
-       (legacy serve/state heads provide gate and switch evidence)
-                               |
-       build required serving timestamps and, when enabled,
-                 optional side-switch timestamps
-                               |
-          one full sequential specialist video pass
-                    over the timestamp union
-                 /                             \
-  192x108 grayscale serving frames       256x144 BGR switch frames
-                 |                             |
- extract/rank SERVSIDE237-FLIGHT      extract SIDE-SWITCH-UNION34-V1
-                 |                             |
-  |-- Legacy: fixed-flight v3           union34 score + post-decoder
-  `-- neural: +12 quality values                |
-      + matching encoder windows                |
-      -> centered three-seed agreement          |
-                 |                              |
-       independent hybrid/recovery gate         |
-                 |                              |
-       editable serve markers             editable switch markers
-                 \                             /
+Decode audiovisual features and optional neural images
+    |-- neural: encoder + TCN + frozen decoder
+    `-- Legacy: two logistic bundles + union + optional suppression
+                         |
+              core rally intervals
+                         |
+        2 Hz player observations on compatible footage
+        (reuse fresh neural frames or sample the source)
+               /                            \
+        serving side                   optional team switches
+        10 Hz ball triplets            player appearance
+        near each rally start          across eligible gaps
+               |                             |
+        primary + shifted heads        eight-input gap score
+               |                             |
+        independent serve gate         selected gap midpoints
+               |                             |
+        editable serve markers         editable switch markers
+                \                           /
        derive point winners from each following server
                                |
             human review and manual corrections
@@ -377,13 +427,15 @@ Decode audiovisual features; selected neural path also encodes 2 Hz images
              preview or export MP4, optionally with score
 ```
 
+When a specialist cannot produce evidence, only that stage uses its earlier model. Serving falls back to the selected encoder's centered ensemble or to fixed-flight for Legacy. Switches fall back to the 34-input classifier. When both stages need fallback, they share a sequential decode over the requested timestamps. An intentional review or a scored game with zero selected switches is complete.
+
 ### Default draft settings and specialist lifecycle
 
 - **Defaults:** `2 s` padding before and after each retained rally, overlapping/touching padded ranges merged, positive gaps `< 3 s` joined, suppression disabled. Manual edits, ignored intervals, and suppression overrides are applied before preview and export.
 - **Caching & failure handling:**
   - Specialist candidates run after rally/suppression analysis before opening the editor (every included rally start is a serving anchor; side-switch candidates run only if enabled). Ignored ranges and disabled/suppressed rallies filter markers downstream without reprocessing video.
-  - Neural serving persists the 237 raw specialist features and final verdicts, not the temporal windows or 249-column matrix. Active rally embeddings pass straight into the serving stage; reruns re-encode needed frames with the paired encoder.
-  - Cache reuse verifies serving model ID/fingerprint, feature and anchor contracts, and exact included candidate IDs, starts, ends, and agreement—so fixed-flight or other-encoder caches are never reused. Refreshing markers preserves manual serves, corrected sides, restored timestamps, and replay flags.
+  - Serving results store 470 raw values per joint candidate or 237 for either fallback. The centered fallback uses matching encoder embeddings in memory or re-encodes the required frames. Switch results store eight values per scored player gap or 34 per fallback candidate.
+  - Cache reuse checks model identity, feature and anchor contracts, and candidate IDs, bounds and agreement. Existing fixed-flight results keep their original provenance. Centered results require the matching encoder. Refreshing markers preserves manual serves, corrected sides, restored timestamps and replay flags.
   - A missing or mismatched neural serving bundle fails the specialist stage explicitly (never silently falling back to fixed-flight). On any specialist failure, the browser reports the error, opens the editor with completed rally results, refuses to save an invalid cache, and lets you rerun just the specialist pass once the source is connected.
 - **Score reduction rule:** The first visible serve sets the initial server without awarding a point. Each subsequent serve awards the previous rally to the next server unless marked `review`, `replay`, or ignored. Team 1 starts `near` and Team 2 starts `far`; side-switch markers flip that mapping for serves at or after the switch. The final rally needs a manual following serve to award its point. (This is a deterministic product convention, not a learned score model.)
 
@@ -397,9 +449,8 @@ Code pointers:
 ```text
 selected neural rally model, or legacy recall-safety ensemble
               +
-encoder-matched centered serving consensus on web neural selections
-              +
-fixed-flight v3 on web Legacy and native clients
+joint player and ball model on compatible video
+or encoder-matched centered consensus / fixed-flight v3 elsewhere
               +
 independent serve confirmation and recovery review gates
               +
@@ -408,4 +459,4 @@ optional gated suppression for legacy ensemble proposals
 human review and padding protect the final export
 ```
 
-VolleySplice models audiovisual patterns, not volleyball rules—it doesn't track ball trajectories, legal contacts, possession, or match outcomes. Treat every prediction as an editable starting point. Rally models are compared on source-separated data with recall guardrails, ignored-interval subtraction, and [`F1_padP_coreR`](docs/model-ranking-metric.md). Serving-side models compare accepted precision and review load at predeclared targets, and still need untouched-source and full production-candidate validation (including false serves and recovery gates).
+The joint serving model tracks short ball trajectories around candidate starts. Legal contacts, possession and match outcomes remain outside this classifier's scope. Treat every prediction as an editable starting point. Rally models are compared on source-separated data with recall guardrails, ignored-interval subtraction and [`F1_padP_coreR`](docs/model-ranking-metric.md). Serving-side models compare accepted precision and review load and still need untouched-source and full production-candidate validation, including false serves and recovery gates.

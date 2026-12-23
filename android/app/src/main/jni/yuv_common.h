@@ -50,6 +50,17 @@ inline bool resolvePlane(JNIEnv* env, jobject buffer, int row, int pixel, int po
     return true;
 }
 
+inline bool resolveBoundedPlane(JNIEnv* env, jobject buffer, int row, int pixel, int limit,
+                                int lastX, int lastY, DirectPlane& out, int pos = 0) {
+    if (!resolvePlane(env, buffer, row, pixel, pos, limit, out)) return false;
+    const int64_t last = int64_t(lastY) * row + int64_t(lastX) * pixel;
+    if (last >= out.remaining) {
+        invalid(env, "YUV plane does not contain the complete crop within its limit");
+        return false;
+    }
+    return true;
+}
+
 inline void yuvToRgb(int yVal, int uVal, int vVal, const jint* tables,
                      int& r, int& g, int& b) {
     const int l = tables[yVal];

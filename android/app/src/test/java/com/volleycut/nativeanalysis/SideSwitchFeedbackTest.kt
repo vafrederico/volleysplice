@@ -106,6 +106,61 @@ class SideSwitchFeedbackTest {
     }
 
     @Test
+    fun playerEvidenceRoundTripsSelectedBoundariesAndUnselectedRows() {
+        val imported = ModelFeedbackImporter.parse(playerBundle().toString())
+        val output = requireNotNull(imported.project.sideSwitch)
+        assertEquals(3, output.rows)
+        assertEquals(8, output.columns)
+        assertArrayEquals(DoubleArray(24) { it / 32.0 }, output.features, 0.0)
+        assertEquals(SideSwitchCandidateKind.ADJACENT_RALLY_BOUNDARY, output.candidates.single().kind)
+        assertTrue(SideSwitchJson.isCurrentOutput(output))
+        val stored = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported.project)))
+        assertEquals(output, stored.sideSwitch)
+        val seed = requireNotNull(stored.editorSeed())
+        assertEquals(output, EditorProjectStore.decode(EditorProjectStore.encode(seed))?.sideSwitch)
+        val exported = export(stored, imported.draft)
+        assertEquals(output, ModelFeedbackImporter.parse(exported.toString()).project.sideSwitch)
+    }
+
+    @Test
+    fun currentAnalysisRequiresTheIdentityThatBelongsToTheFeatureContract() {
+        val player = SideSwitchJson.decodeFeedback(side(playerBundle()), 60.0)
+        val legacy = SideSwitchModelRunner.emptyOutput()
+        assertTrue(SideSwitchJson.isCurrentOutput(legacy))
+        for (archived in listOf(
+            player.copy(modelFingerprint = "archived"),
+            player.copy(modelId = "archived"),
+            player.copy(modelId = legacy.modelId, modelFingerprint = legacy.modelFingerprint),
+            legacy.copy(modelId = player.modelId, modelFingerprint = player.modelFingerprint),
+        )) {
+            assertEquals(archived, SideSwitchJson.decodeOutput(SideSwitchJson.encodeOutput(archived)))
+            assertFalse(SideSwitchJson.isCurrentOutput(archived))
+        }
+    }
+
+    @Test
+    fun playerEvidenceRejectsMixedContractsAndInternalPeaks() {
+        val player = SideSwitchJson.decodeFeedback(side(playerBundle()), 60.0)
+        val empty = player.copy(rows = 0, features = doubleArrayOf(), candidates = emptyList())
+        assertEquals(empty, SideSwitchJson.decodeOutput(SideSwitchJson.encodeOutput(empty)))
+        for (malformed in listOf(
+            player.copy(featureVersion = SIDE_SWITCH_FEATURE_VERSION),
+            player.copy(candidateContract = SIDE_SWITCH_CANDIDATE_CONTRACT),
+            empty.copy(columns = SIDE_SWITCH_FEATURE_COLUMNS),
+            SideSwitchModelRunner.emptyOutput().copy(columns = PlayerSwitch.COLUMNS),
+            player.copy(candidates = listOf(player.candidates.single().copy(
+                kind = SideSwitchCandidateKind.INTERNAL_DEAD_STATE_PEAK,
+            ))),
+        )) {
+            assertFalse(SideSwitchJson.validOutput(malformed))
+            assertNull(SideSwitchJson.decodeOutput(SideSwitchJson.encodeOutput(malformed)))
+        }
+        val wrongKind = playerBundle()
+        candidate(wrongKind).put("kind", SideSwitchCandidateKind.INTERNAL_DEAD_STATE_PEAK.wireName)
+        assertThrows(IllegalArgumentException::class.java) { SideSwitchJson.decodeFeedback(side(wrongKind), 60.0) }
+    }
+
+    @Test
     fun malformedSideSwitchAndPreferenceFailInProductionParser() {
         val mutations = listOf<(JSONObject) -> Unit>(
             { it.getJSONObject("source").put("generateSideSwitchMarkers", "false") },
@@ -157,6 +212,15 @@ class SideSwitchFeedbackTest {
     }
 
     private fun fixture() = JSONObject(requireNotNull(javaClass.getResource("/side-switch-web-project.json")).readText())
+    private fun playerBundle() = fixture().also { bundle ->
+        side(bundle).put("modelId", PLAYER_SWITCH_MODEL_ID)
+            .put("modelFingerprint", PLAYER_SWITCH_MODEL_FINGERPRINT)
+            .put("featureVersion", PLAYER_SWITCH_FEATURE_VERSION)
+            .put("candidateContract", PLAYER_SWITCH_CANDIDATE_CONTRACT)
+            .put("candidates", JSONArray().put(candidate(bundle)))
+            .getJSONObject("features").put("columns", 8)
+            .put("values", ModelFeedbackExporter.encode(DoubleArray(24) { it / 32.0 }, intArrayOf(3, 8)))
+    }
     private fun side(bundle: JSONObject) = bundle.getJSONObject("initialInference").getJSONObject("sideSwitch")
     private fun values(bundle: JSONObject) = side(bundle).getJSONObject("features").getJSONObject("values")
     private fun candidate(bundle: JSONObject) = side(bundle).getJSONArray("candidates").getJSONObject(0)

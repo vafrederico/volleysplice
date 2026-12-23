@@ -1,6 +1,15 @@
 import type { NeuralRallyScores, OnDeviceSideSwitchOutput } from "./on-device/types";
 import { parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
 import {
+  isJointServingContract,
+  JOINT_SERVING_FEATURE_COLUMNS,
+  JOINT_SERVING_FEATURE_VERSION,
+  JOINT_SERVING_MODEL_ID,
+} from "./on-device/serving-side-cache.ts";
+import {
+  PLAYER_SWITCH_CANDIDATE_CONTRACT,
+  PLAYER_SWITCH_FEATURE_COLUMNS,
+  PLAYER_SWITCH_FEATURE_VERSION,
   SIDE_SWITCH_CANDIDATE_CONTRACT,
   SIDE_SWITCH_FEATURE_NAMES,
   SIDE_SWITCH_FEATURE_VERSION,
@@ -556,6 +565,10 @@ function parseServingSideOutput(
   const rows = integer(features.rows, `${field}.features.rows`);
   const columns = integer(features.columns, `${field}.features.columns`);
   if (columns <= 0) fail(`${field}.features.columns`, "must be positive");
+  if ((output.modelId === JOINT_SERVING_MODEL_ID || output.featureVersion === JOINT_SERVING_FEATURE_VERSION ||
+      columns === JOINT_SERVING_FEATURE_COLUMNS) && !isJointServingContract({ ...output, features: { columns } })) {
+    fail(field, "has inconsistent joint serving identity or features");
+  }
   const values = decodeNumericArray(
     features.values,
     `${field}.features.values`,
@@ -712,6 +725,27 @@ function parseServingSideOutput(
   };
 }
 
+// Imported evidence can come from an archived model. Validate the schema
+// independently of whether the current web runtime can reuse its predictions.
+const SIDE_SWITCH_FEEDBACK_FORMATS = [
+  {
+    contract: {
+      featureVersion: SIDE_SWITCH_FEATURE_VERSION,
+      candidateContract: SIDE_SWITCH_CANDIDATE_CONTRACT,
+    },
+    columns: SIDE_SWITCH_FEATURE_NAMES.length,
+    kinds: ["adjacent-rally-boundary", "internal-dead-state-peak"],
+  },
+  {
+    contract: {
+      featureVersion: PLAYER_SWITCH_FEATURE_VERSION,
+      candidateContract: PLAYER_SWITCH_CANDIDATE_CONTRACT,
+    },
+    columns: PLAYER_SWITCH_FEATURE_COLUMNS,
+    kinds: ["adjacent-rally-boundary"],
+  },
+] as const;
+
 function parseSideSwitchOutput(
   value: unknown,
   field: string,
@@ -720,13 +754,16 @@ function parseSideSwitchOutput(
   // Older feedback bundles did not carry this specialist's raw evidence.
   if (value === undefined || value === null) return null;
   const output = object(value, field);
-  if (output.featureVersion !== SIDE_SWITCH_FEATURE_VERSION) {
+  const format = SIDE_SWITCH_FEEDBACK_FORMATS.find(
+    ({ contract }) => output.featureVersion === contract.featureVersion,
+  );
+  if (!format) {
     fail(
       `${field}.featureVersion`,
       "uses an unsupported side-switch feature contract",
     );
   }
-  if (output.candidateContract !== SIDE_SWITCH_CANDIDATE_CONTRACT) {
+  if (output.candidateContract !== format.contract.candidateContract) {
     fail(
       `${field}.candidateContract`,
       "uses an unsupported side-switch candidate contract",
@@ -735,8 +772,8 @@ function parseSideSwitchOutput(
   const features = object(output.features, `${field}.features`);
   const rows = integer(features.rows, `${field}.features.rows`);
   const columns = integer(features.columns, `${field}.features.columns`);
-  if (columns !== SIDE_SWITCH_FEATURE_NAMES.length) {
-    fail(`${field}.features.columns`, `must be ${SIDE_SWITCH_FEATURE_NAMES.length}`);
+  if (columns !== format.columns) {
+    fail(`${field}.features.columns`, `must be ${format.columns}`);
   }
   const values = decodeNumericArray(
     features.values,
@@ -769,11 +806,7 @@ function parseSideSwitchOutput(
         candidate.probability,
         `${candidateField}.probability`,
       ),
-      kind: choice(
-        candidate.kind,
-        ["adjacent-rally-boundary", "internal-dead-state-peak"] as const,
-        `${candidateField}.kind`,
-      ),
+      kind: choice(candidate.kind, format.kinds, `${candidateField}.kind`),
       sourceRangeIds: stringArray(
         candidate.sourceRangeIds,
         `${candidateField}.sourceRangeIds`,
@@ -786,8 +819,7 @@ function parseSideSwitchOutput(
       output.modelFingerprint,
       `${field}.modelFingerprint`,
     ),
-    featureVersion: SIDE_SWITCH_FEATURE_VERSION,
-    candidateContract: SIDE_SWITCH_CANDIDATE_CONTRACT,
+    ...format.contract,
     features: { rows, columns, values },
     candidates,
   };

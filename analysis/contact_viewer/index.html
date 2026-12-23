@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VolleyCut · Rally replay</title>
+<style>@font-face{font-family:Inter;src:url("{{FONT}}");font-weight:100 900;font-display:swap}
+{{STYLE}}</style>
+</head>
+<body>
+<header>
+  <h1 class="brand"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M1 5h7l7 15-3.5 7zM13 5h7l-3.5 8zM25 5h7L21 27h-7z"/></svg>VolleyCut<span class="scope">Rally replay</span></h1>
+  <select id="source" aria-label="Video"></select>
+  <button id="help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" data-icon="keys"></button>
+</header>
+<main>
+  <section id="stage" aria-label="Video playback">
+    <div id="screen">
+      <video id="movie" playsinline preload="auto" muted aria-label="Match video"></video>
+      <svg id="setPaths" viewBox="0 0 960 540" data-action="set" role="group" aria-label="Set traces"></svg>
+      <div id="boxes"></div>
+      <svg id="flight" viewBox="0 0 960 540" aria-hidden="true">
+        <g id="trace"></g>
+        <g id="ring"><circle r="16" stroke="#111" stroke-width="5"/><circle r="16" stroke="#f6ff55" stroke-width="3"/></g>
+      </svg>
+      <div id="error" role="alert" hidden></div>
+    </div>
+    <div id="scrub"><div id="segments"></div><input id="time" aria-label="Video position" type="range" min="0" step="1"></div>
+    <div class="toolbar">
+      <button id="prev" title="Previous action (←)" data-icon="prev"></button>
+      <button id="play" title="Play or pause (Space)" data-icon="play"></button>
+      <button id="next" title="Next action (→)" data-icon="next"></button>
+      <div id="clock"><span id="now"></span> <span id="duration"></span></div>
+      <select id="rate" aria-label="Playback speed" title="Playback speed (S)"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+      <select id="outline" aria-label="Player boxes" title="Player boxes · V switches view · B shows or hides">
+        <option value="rally">Rally boxes</option>
+        <option value="contact">Contact only</option>
+        <option value="off">Boxes off</option>
+      </select>
+      <button id="ball" title="Show or hide ball (O)" aria-pressed="true" data-icon="ball">Ball</button>
+      <button id="sets" title="Show or hide set traces (H)" aria-controls="setPaths setFilters" aria-pressed="false" data-icon="sets" data-action="set">Set traces</button>
+      <button id="audio" title="Mute or unmute (M)" data-icon="mute"></button>
+      <button id="expand" title="Fullscreen (F)" data-icon="full"></button>
+    </div>
+    <div id="setFilters" role="group" aria-label="Set traces" hidden>
+      <span id="setCount" role="status"></span>
+      <select id="setter" aria-label="Filter traces by setter" title="Setter (J)"></select>
+      <select id="attacker" aria-label="Filter traces by attacker" title="Attacker (K)"></select>
+    </div>
+  </section>
+  <section id="focus" aria-label="Rally detail">
+    <div class="line">
+      <button id="back" title="Previous rally ([)" data-icon="left"></button>
+      <select id="rally" aria-label="Jump to rally"></select>
+      <button id="forward" title="Next rally (])" data-icon="right"></button>
+      <span id="range"></span>
+      <div id="modes" role="group" aria-label="Timeline view">
+        <button id="closeup" title="Focused rally (T)" aria-pressed="true">Rally</button>
+        <button id="overview" title="Game timeline (T)" aria-pressed="false">Game</button>
+      </div>
+      <button id="repeat" title="Loop this rally (L)" aria-pressed="false" data-icon="loop">Loop</button>
+    </div>
+    <div id="zoom">
+      <div id="times" class="times"></div>
+      <div id="track" class="rail" aria-label="Focused rally timeline"></div>
+    </div>
+    <div id="gameRails" aria-label="Game timeline" hidden></div>
+    <div class="key"><span>Rally core</span><span>Padding</span><em>Click or drag to seek</em></div>
+  </section>
+  <section id="density" aria-label="Action heatmap">
+    <div class="line"><h2>Action map</h2><span id="total"></span><span class="scale">0 <i></i><i></i><i></i><i></i><i></i> 4+</span></div>
+    <div id="map"></div>
+    <div id="hint"></div>
+  </section>
+  <aside>
+    <section id="latest">
+      <div class="line"><h2>Last action</h2><button id="replay" title="Replay from one second before contact (R)" data-icon="replay">Replay</button></div>
+      <div id="detail" aria-live="polite"></div>
+    </section>
+    <section id="log">
+      <div class="line"><h2>Action list</h2><span id="count"></span><button id="follow" aria-pressed="true" title="Follow playhead (A)" data-icon="focus">Follow</button></div>
+      <div id="filters"><select id="who" aria-label="Filter by player"></select><select id="what" aria-label="Filter by action"></select></div>
+      <div id="list" tabindex="0" aria-label="Actions by rally"></div>
+    </section>
+  </aside>
+</main>
+<dialog id="guide">
+  <div class="line"><h2>Rally replay</h2><button id="close" title="Close (Escape)" data-icon="close"></button></div>
+  <p>These are model predictions. Pass includes reception and defense. Attack includes dumps. Player letters are local to each video.</p>
+  <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. Action list filters narrow the sidebar only.</p>
+  <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
+  <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
+  <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
+  <p>Set traces show ball paths from the start of the video to the playhead. Select a coral attack dot to jump to two seconds before its set. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost. Choose either player or both to narrow the traces.</p>
+  <p id="model"></p>
+  <p>Rally windows include predictions up to one second beyond the recorded edges. A dotted column marks actions farther outside.</p>
+  <dl>
+    <dt>Space</dt><dd>Play / pause</dd><dt>← →</dt><dd>Previous / next action</dd>
+    <dt>[ ]</dt><dd>Previous / next rally</dd><dt>, .</dt><dd>Step one frame</dd>
+    <dt>R / L</dt><dd>Replay touch / loop rally</dd><dt>B / V</dt><dd>Show boxes / switch box view</dd>
+    <dt>A</dt><dd>Follow action list</dd>
+    <dt>O</dt><dd>Show or hide ball</dd>
+    <dt>H</dt><dd>Show or hide set traces</dd>
+    <dt>J / K</dt><dd>Cycle setter / attacker</dd>
+    <dt>T</dt><dd>Rally / game timeline</dd>
+    <dt>S / M</dt><dd>Playback speed / mute</dd><dt>F / ?</dt><dd>Fullscreen / help</dd>
+  </dl>
+</dialog>
+<script id="data" type="application/json">{{VIDEOS}}</script>
+<script>{{SCRIPT}}</script>
+</body>
+</html>

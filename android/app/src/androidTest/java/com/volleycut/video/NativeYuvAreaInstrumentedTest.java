@@ -55,6 +55,20 @@ public final class NativeYuvAreaInstrumentedTest {
         }
     }
 
+    @Test public void fiveToOneMatchesJavaForPlanarAndInterleavedChroma() {
+        YuvAreaResampler plan = new YuvAreaResampler(0, 0, 960, 540, 0,
+                0, 0, 1, 1, 192, 108);
+        for (int stride : new int[]{1, 2}) {
+            Fixture fixture = new Fixture(960, 540, stride);
+            for (int standard : new int[]{YuvColorConversion.BT601_NTSC, YuvColorConversion.BT709,
+                    YuvColorConversion.BT2020}) {
+                for (int range : new int[]{YuvColorConversion.FULL, YuvColorConversion.LIMITED}) {
+                    compare(plan, fixture, YuvColorConversion.of(standard, range));
+                }
+            }
+        }
+    }
+
     @Test public void directBufferLimitsAreCheckedBeforeNativeReads() {
         Fixture fixture = new Fixture(32, 16, 2);
         YuvAreaResampler plan = new YuvAreaResampler(0, 0, 32, 16, 0, 0, 0, 1, 1, 8, 4);

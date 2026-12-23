@@ -10,6 +10,13 @@ const server = await createServer({
   root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, optimizeDeps: { noDiscovery: true, entries: [] },
   server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
   plugins: [{ name: "synthetic-specialist-evaluation", transform(_code, id) {
+    if (id.endsWith("/on-device/tracking-inference.ts")) return `
+      export async function inferTracking(media, roi, request, bounds, signal) {
+        signal?.throwIfAborted();
+        const h = globalThis.__specialistCoordinatorHarness;
+        h.window = bounds;
+        return h.tracking ?? {};
+      }`;
     if (id.endsWith("/on-device/specialist-frame-sampling.ts")) return `
       export async function sampleSpecialistFramesSequentially(media, roi, plan, progress, signal) {
         signal?.throwIfAborted(); const h = globalThis.__specialistCoordinatorHarness;
@@ -113,6 +120,33 @@ try {
   const samples = harness.samples;
   await assert.rejects(inferScoreSpecialists(media, roi, request, { signal: abort.signal }), { name: "AbortError" });
   assert.equal(harness.samples, samples, "Already cancelled work must not decode frames");
+  const bounds = { start: 4.2, end: 54.3 };
+  const joint = { modelId: "serving-side-joint-v1", candidates: [{ verdict: "review" }] };
+  const appearance = { modelId: "side-switch-player-appearance-v1/tiny-fp32", candidates: [] };
+  harness.tracking = { servingSide: joint, sideSwitch: appearance };
+  saved.length = 0;
+  const tracked = await inferScoreSpecialists(media, roi, request, { analysisWindow: bounds, onOutput: capture });
+  assert.deepEqual(harness.window, bounds);
+  assert.deepEqual(saved, ["servingSide", "sideSwitch"]);
+  assert.equal(tracked.servingSide, joint);
+  assert.equal(tracked.sideSwitch, appearance);
+  assert.equal(harness.samples, samples, "Reviews and empty switch outputs are final");
+  await assert.rejects(inferScoreSpecialists(media, roi, request, { onOutput: () => { throw conflict; } }),
+    cause => cause === conflict, "Persistence conflicts cannot trigger legacy inference");
+  for (const [complete, missing] of [["servingSide", "sideSwitch"], ["sideSwitch", "servingSide"]]) {
+    harness.tracking = { [complete]: tracked[complete] };
+    saved.length = 0; harness.stages = [];
+    const partial = await inferScoreSpecialists(media, roi, request, { onOutput: capture });
+    assert.deepEqual(saved, [complete, missing]);
+    assert.deepEqual(harness.stages, [missing]);
+    assert.equal(partial[complete], tracked[complete]);
+    assert.equal(harness.schedules.at(-1)[complete + "Times"], undefined);
+  }
+  harness.tracking = { servingSide: joint };
+  saved.length = 0;
+  await inferScoreSpecialists(media, roi, { servingSide: request.servingSide }, { onOutput: capture });
+  assert.deepEqual(saved, ["servingSide"]);
+  assert.equal(harness.samples, samples + 2, "Disabled switch detection must stay disabled");
   console.log("Score coordinator: shared decode, empty outputs, independent planning/evaluation failures, healthy schedules/checkpoints, both-plan failure, planning cancellation/retry and AbortSignal passed.");
 } finally {
   await server.close(); delete globalThis.__specialistCoordinatorHarness;

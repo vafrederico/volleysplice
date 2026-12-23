@@ -3,11 +3,69 @@ import test from "node:test";
 import { sideSwitchProjectFixture } from "../fixtures/web-side-switch-project.ts";
 import { importModelFeedbackProject } from "../../prod/src/lib/model-feedback-import.ts";
 import { parseModelFeedback, ModelFeedbackValidationError } from "../../prod/src/lib/model-feedback-validation.ts";
-import { createModelFeedbackBundle } from "../../prod/src/lib/model-feedback.ts";
+import { createModelFeedbackBundle, encodeNumericArray } from "../../prod/src/lib/model-feedback.ts";
 import { createModelReviewDraft } from "../../prod/src/lib/model-review-draft.ts";
+import { isReusableSideSwitchOutput } from "../../prod/src/lib/on-device/side-switch-model.ts";
+import { normalizeStoredProject } from "../../prod/src/lib/project-store.ts";
 import { restoreProjectReviewDraft } from "../../prod/src/lib/review-draft-persistence.ts";
 import { deriveScoreAt } from "../../prod/src/lib/score-tracking.ts";
-import { encodeNumericArray } from "../../prod/src/lib/model-feedback.ts";
+
+function playerFeedback() {
+  const fixture = sideSwitchProjectFixture();
+  fixture.bundle.source.runtimeVariant = "native-android-distilled-large-v1";
+  const output = fixture.bundle.initialInference.sideSwitch!;
+  output.modelId = "side-switch-player-appearance-v1/tiny-fp32";
+  output.modelFingerprint = "sha256:c66565fe6f036c6dbc1047d22bcd30e4820fcb15859e09b4ab595637159cd895";
+  output.featureVersion = "SIDE-SWITCH-PLAYER8-V1";
+  output.candidateContract = "player-appearance-gaps-v1";
+  const values = Float64Array.from({ length: 8 }, (_, i) => (i - 4) / 8);
+  output.features = { rows: 1, columns: 8, values: encodeNumericArray(values, [1, 8]) };
+  output.candidates = output.candidates.slice(0, 1);
+  return { ...fixture, output, values };
+}
+
+test("pinned player evidence survives local storage, import, review reset and re-export", () => {
+  const { analysis, bundle, output, seed, values } = playerFeedback();
+  const { project } = importModelFeedbackProject(JSON.stringify(bundle));
+  const sideSwitch = project.analysis!.sideSwitch!;
+  assert.deepEqual(sideSwitch.features.values, values);
+  assert.equal(isReusableSideSwitchOutput(sideSwitch), true);
+  const reopened = normalizeStoredProject({ ...project, importedFeedback: undefined });
+  assert.deepEqual(reopened.analysis!.sideSwitch, sideSwitch);
+  assert.equal(isReusableSideSwitchOutput({ ...sideSwitch, modelFingerprint: "changed" }), false);
+  assert.equal(isReusableSideSwitchOutput({ ...sideSwitch, candidateContract: "range-boundaries-dead-peaks-v1" }), false);
+  assert.equal(isReusableSideSwitchOutput({
+    ...sideSwitch, candidates: [{ ...sideSwitch.candidates[0], kind: "internal-dead-state-peak" }],
+  }), false);
+  const reset = createModelReviewDraft(seed, project.analysis!);
+  assert.deepEqual(reset.scoreTracking.sideSwitchMarkers.map(m => m.timestamp), [25]);
+  const reexport = createModelFeedbackBundle({ ...analysis, sideSwitch }, reset, []);
+  assert.deepEqual(reexport.initialInference.sideSwitch, output);
+
+  output.modelId = "archived-player-model";
+  output.features = { rows: 0, columns: 8, values: encodeNumericArray(new Float64Array(), [0, 8]) };
+  output.candidates = [];
+  const archived = parseModelFeedback(bundle).initialInference.sideSwitch!;
+  assert.equal(archived.modelId, output.modelId);
+  assert.equal(archived.features.rows, 0);
+  assert.equal(isReusableSideSwitchOutput(archived), false);
+});
+
+test("player and union side-switch contracts cannot be mixed", () => {
+  const { bundle, output } = playerFeedback();
+  const legacy = sideSwitchProjectFixture().bundle.initialInference.sideSwitch!;
+  output.candidateContract = legacy.candidateContract;
+  assert.throws(() => parseModelFeedback(bundle), /sideSwitch\.candidateContract/);
+  output.candidateContract = "player-appearance-gaps-v1";
+  output.featureVersion = legacy.featureVersion;
+  assert.throws(() => parseModelFeedback(bundle), /sideSwitch\.candidateContract/);
+  output.featureVersion = "SIDE-SWITCH-PLAYER8-V1";
+  output.features.columns = legacy.features.columns;
+  assert.throws(() => parseModelFeedback(bundle), /sideSwitch\.features\.columns/);
+  output.features.columns = 8;
+  output.candidates[0].kind = "internal-dead-state-peak";
+  assert.throws(() => parseModelFeedback(bundle), /sideSwitch\.candidates\[0\]\.kind/);
+});
 
 test("side-switch raw evidence and corrected review independently survive import/re-export/reset", () => {
   const { analysis, bundle } = sideSwitchProjectFixture();

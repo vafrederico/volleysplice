@@ -394,9 +394,18 @@ public struct ServingSideInference: Sendable {
     }
     public func evaluate(candidates: [CandidateInterval], rawFeatures: [Double], allLabelsV2: ProductionServeOutput,
                           previousProduction: ProductionServeOutput) throws -> ServingSideOutput {
-        try Self.validateCandidates(candidates)
         let ranked = try Self.tiedPercentileRanks(rawFeatures, rows: candidates.count, columns: Self.columns)
-        if candidates.isEmpty { return ServingSideOutput(candidates: []) }
+        let verdicts = try Self.gated(candidates: candidates, allLabelsV2: allLabelsV2, previousProduction: previousProduction) { row in
+            nearProbability(ranked: ranked, offset: row * Self.columns)
+        }
+        return ServingSideOutput(candidates: verdicts, rawFeatures: rawFeatures)
+    }
+
+    /// Side classifiers share the original two serve traces, recovery reviews and sorted evidence lookup.
+    static func gated(candidates: [CandidateInterval], allLabelsV2: ProductionServeOutput,
+                      previousProduction: ProductionServeOutput, probability: (Int) -> Double) throws -> [ServingSideCandidate] {
+        try validateCandidates(candidates)
+        if candidates.isEmpty { return [] }
         guard allLabelsV2.modelId == "model-1ca43e38eefc", previousProduction.modelId == "model-9c92b8e9333f",
               allLabelsV2.times == previousProduction.times,
               zip(allLabelsV2.times, allLabelsV2.times.dropFirst()).allSatisfy({ $0 < $1 }) else {
@@ -412,11 +421,10 @@ public struct ServingSideInference: Sendable {
                 threshold: Self.serveHeadThreshold, windowSeconds: Self.serveHeadWindowSeconds)
             let previousEvidence = Self.serveHeadEvidenceSorted(previousProduction, anchor: candidate.start,
                 threshold: Self.serveHeadThreshold, windowSeconds: Self.serveHeadWindowSeconds)
-            let probability = nearProbability(ranked: ranked, offset: row * Self.columns)
-            verdicts.append(try Self.decision(candidate: candidate, nearProbability: probability,
+            verdicts.append(try Self.decision(candidate: candidate, nearProbability: probability(row),
                 allLabelsV2Evidence: allEvidence, previousProductionEvidence: previousEvidence))
         }
-        return ServingSideOutput(candidates: verdicts, rawFeatures: rawFeatures)
+        return verdicts
     }
     public func evaluate(candidates: [CandidateInterval], rawFloat64LE: Data, allLabelsV2: ProductionServeOutput,
                           previousProduction: ProductionServeOutput) throws -> ServingSideOutput {
@@ -428,10 +436,19 @@ public struct ServingSideInference: Sendable {
         }
         return try evaluate(candidates: candidates, rawFeatures: values, allLabelsV2: allLabelsV2, previousProduction: previousProduction)
     }
-    public static func isReusable(_ output: ServingSideOutput, ranges: [Interval]) -> Bool {
-        guard output.modelId == modelId, output.modelFingerprint == fingerprint, output.featureVersion == featureVersion,
-              output.anchorContract == anchorContract, output.columns == columns, output.rows == output.candidates.count,
-              output.rawFeatures.count == output.rows * columns, output.rawFeatures.allSatisfy(\.isFinite),
+    public static func isReusable(_ output: ServingSideOutput, ranges: [Interval], rallyModel: RallyModel = .legacy) -> Bool {
+        let validModel: Bool
+        if output.modelId == JointServingModel.modelID {
+            validModel = output.modelFingerprint == JointServingModel.modelFingerprint &&
+                output.featureVersion == JointServingModel.featureVersion && output.columns == JointServingModel.rawColumns
+        } else {
+            let expected = NeuralServingManifest.identity(for: rallyModel)
+            let fixed = output.modelId == modelId && output.modelFingerprint == fingerprint
+            let paired = output.modelId == expected.id && output.modelFingerprint == expected.fingerprint
+            validModel = (fixed || paired) && output.featureVersion == featureVersion && output.columns == columns
+        }
+        guard validModel, output.anchorContract == anchorContract, output.rows == output.candidates.count,
+              output.rawFeatures.count == output.rows * output.columns, output.rawFeatures.allSatisfy(\.isFinite),
               let expected = try? candidates(ranges: ranges), expected.count == output.candidates.count else { return false }
         return zip(expected, output.candidates).allSatisfy { left, right in
             left.id == right.id && left.start == right.anchor && left.start == right.intervalStart && left.end == right.intervalEnd && left.agreement == right.agreement

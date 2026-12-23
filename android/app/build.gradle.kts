@@ -42,8 +42,8 @@ android {
         // Android 14 is the minimum supported platform for the release build.
         minSdk = 34
         targetSdk = providers.gradleProperty("volleycut.targetSdk").orElse("37").get().toInt()
-        versionCode = 54
-        versionName = "0.10.40"
+        versionCode = 55
+        versionName = "0.10.41"
 
         buildConfigField("boolean", "BLACK_VIDEO_PREVIEW", "false")
 
@@ -164,13 +164,17 @@ android.sourceSets.getByName("main").assets.directories += generatedServingAsset
 val prepareServingAssets by tasks.registering {
     val manifest = rootProject.file("../models/serving-side/android-manifest.json")
     val graphs = rootProject.file("../prod/public/runtime/serving-models")
+    val jointSource = rootProject.file("../models/serving-side/joint-v1")
     val rallyManifest = rootProject.file("../models/distilled-large/android-manifest.json")
     inputs.files(manifest, rallyManifest)
     inputs.dir(graphs)
+    inputs.dir(jointSource)
     outputs.dir(generatedServingAssets)
     doLast {
+        fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
         val canonical = manifest.readText(Charsets.UTF_8).replace("\r\n", "\n").toByteArray(Charsets.UTF_8)
-        check(MessageDigest.getInstance("SHA-256").digest(canonical).joinToString("") { "%02x".format(it.toInt() and 255) } ==
+        check(sha256(canonical) ==
             "ffc0aaf5a46344e51702bf4e4a8c4fbfa02cc8c2240c23e8ea94b3929122aada") { "Serving catalog integrity mismatch" }
         val catalog = JsonSlurper().parse(manifest) as Map<*, *>
         val rally = (JsonSlurper().parse(rallyManifest) as Map<*, *>)["variants"] as Map<*, *>
@@ -186,12 +190,31 @@ val prepareServingAssets by tasks.registering {
             val metadata = variant["file"] as Map<*, *>
             check(metadata["name"] == "head.onnx")
             val source = graphs.resolve(directory).resolve("head.onnx")
-            val digest = MessageDigest.getInstance("SHA-256").digest(source.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
+            val digest = sha256(source.readBytes())
             check(source.length() == (metadata["sizeBytes"] as Number).toLong() && digest == metadata["sha256"]) { "Serving head integrity mismatch" }
             val output = target.resolve(directory).resolve("head.onnx")
             output.parentFile.mkdirs(); source.copyTo(output, overwrite = true)
         }
         manifest.copyTo(target.resolve("manifest.json"), overwrite = true)
+
+        // The joint heads share the player graph already pinned by verifySideSwitchAsset.
+        val jointManifest = jointSource.resolve("manifest.json").readText(Charsets.UTF_8).replace("\r\n", "\n")
+        check(sha256(jointManifest.toByteArray(Charsets.UTF_8)) ==
+            "262ec12c495dbb41e811f0fc7f668e9c74447bacbf4f754387d25728fe4dd141") { "Joint serving manifest integrity mismatch" }
+        val joint = JsonSlurper().parseText(jointManifest) as Map<*, *>
+        val jointTarget = target.resolve("joint-v1")
+        jointTarget.mkdirs()
+        for (rawFile in (joint["files"] as Map<*, *>).values) {
+            val metadata = rawFile as Map<*, *>
+            val name = metadata["name"] as String
+            check(name in setOf("primary.bin", "shift-primary-late.bin", "ball.onnx"))
+            val bytes = jointSource.resolve(name).readBytes()
+            check(bytes.size == (metadata["sizeBytes"] as Number).toInt() && sha256(bytes) == metadata["sha256"]) {
+                "Joint serving asset integrity mismatch: $name"
+            }
+            jointTarget.resolve(name).writeBytes(bytes)
+        }
+        jointTarget.resolve("manifest.json").writeText(jointManifest, Charsets.UTF_8)
     }
 }
 
@@ -233,6 +256,8 @@ val verifyServingSideAsset by tasks.registering {
 }
 
 val verifySideSwitchAsset by tasks.registering {
+    val detector = layout.projectDirectory.file("src/main/assets/player-appearance-fp32.onnx")
+    inputs.file(detector)
     val asset = layout.projectDirectory.file(
         "src/main/assets/side-switch-c2570481c30d.json",
     )
@@ -247,6 +272,11 @@ val verifySideSwitchAsset by tasks.registering {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         check(actual == expected) {
             "Frozen team-switch asset hash mismatch: expected $expected, got $actual"
+        }
+        val detectorDigest = MessageDigest.getInstance("SHA-256")
+            .digest(detector.asFile.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
+        check(detectorDigest == "fc8a0a4291c0e4726504cf94a56b81dc5a25ccd006a80b56fb4e8a350e19cbef") {
+            "Player appearance detector integrity mismatch"
         }
     }
 }

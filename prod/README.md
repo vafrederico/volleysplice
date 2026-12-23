@@ -38,10 +38,10 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 ## Score tracking and serving-side models
 
-- **Serving-side & side-switch pass:** Immediately after rally inference, the browser extracts fixed-window features around each included rally start, saves the raw 237-column `SERVSIDE237-FLIGHT` matrix and verdict evidence, and does not rerun when ignored ranges or rally inclusion change. Compatible older projects can generate this cache on demand once the source is reconnected.
-  - Serving-side timestamps and optional team side-switch timestamps share one decode schedule. Both keep their preceding-frame rule, and only the needed frames convert to each model's pixel format.
-  - Serving-side inference always runs; team side-switch inference is a new-project toggle (default off for formats that don't switch sides).
-  - For **Balanced** and **Maximum coverage**, the browser loads the matching centered serving-side head from `runtime/serving-models` (frozen 98%-target policy requiring all three seeds to accept and agree) and reuses the rally encoder's image features (or re-extracts needed windows on restored projects). **Legacy model** keeps the fixed-flight classifier. The independent serve/no-serve gate applies to all three choices, and switching rally models invalidates incompatible serving-side caches.
+- **Serving side** runs by default. New analyses of full-frame, unrotated 16:9 video at least 224×126 use [the two-window player and ball model](../models/serving-side/README.md) with Maximum coverage, Balanced or Legacy. The independent serve gate still applies. Changing ignored ranges filters stored markers without recomputing the model.
+- **Team switches** are optional. When enabled, [the player model](src/lib/on-device/player-switch-model.ts) reuses the 2 Hz detections and compares player appearance around rally gaps. A completed scan with zero selected switches is a valid result.
+- **Feature generation** overlaps detection with the neural encoder's resized frames. Legacy or restored analyses can regenerate player observations from the source. Ball inference samples at 10 Hz near starts using up to three CPU workers. [Build preparation](scripts/prepare-neural-assets.mjs) checks the manifest, both heads and both detectors before packaging.
+- **Compatibility** is independent per stage. If player evidence is unavailable, the previous models remain available for both stages. A missing ball model only affects serving. Maximum coverage and Balanced fall back to their respective centered heads. Legacy falls back to fixed-flight. Switches fall back to the previous 34-input classifier. A low-confidence serving review never reruns an older model. Earlier projects retain valid results under their original fingerprints.
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
 - **Score display & burn-in:** Score tracking is enabled by default per project. Ignored, disabled, and suppressed rallies are filtered out of the score without modifying stored model output. **Preview score on video** toggles the editor preview overlay; **Render score on final video** (default on when score tracking is enabled, including for older drafts) composites the Team 1 / Team 2 scoreboard onto the top-left of every exported MP4 frame through a reusable canvas using the same decode/AVC encode pipeline.
 
@@ -158,15 +158,17 @@ curl -I "$VOLLEYCUT_APP_BASE_URL"
 
 ## Runtime assets
 
-Nothing is fetched from the parent repo or an external CDN:
+The build stages the following resources locally. At runtime the browser loads them from the app's own origin.
 
 - `public/google-play-badge.png` — official [Google Play badge](https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png) linking to [VolleySplice on Google Play](https://play.google.com/store/apps/details?id=com.volleycut.nativeanalysis). APKs are never bundled; nginx redirects legacy `/android/` URLs to Google Play.
 - `public/runtime/rally-models/` — Balanced and Maximum coverage encoders, temporal heads, configs, and manifest (~24.2 MB total; browsers fetch only the selected model, ~12.1 MB).
 - `public/runtime/model-1ca43e38eefc.json` — promoted all-labels v2 legacy heads and decoders.
 - `public/runtime/model-9c92b8e9333f.json` — previous production legacy heads used in the two-model consensus pass.
 - `public/runtime/suppression-39eddf581639.json` — corrected suppression specialist (neighboring manifest pins source artifact, weights, decoder, and asset hashes).
-- `public/runtime/serving-side-85bc3325fbd4.json` — frozen 237-input fixed-flight serving-side model, thresholds, feature order, image geometry, and hybrid serve-gate policy (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`).
-- `public/runtime/side-switch-c2570481c30d.json` — selected 34-input full-union side-switch classifier and decoder (SHA-256 `ab4197545fb916a37ee6ac1d69e74ddfc0123c09039cdfa88c4ef378dd3e27fc`).
+- `public/runtime/joint-v1/` contains the 2 Hz player detector, 10 Hz ball detector and both serving heads. The [build script](scripts/prepare-neural-assets.mjs) checks them against the [shared manifest](../models/serving-side/joint-v1/manifest.json).
+- `public/runtime/serving-models/` contains the centered fallback heads paired to the two neural rally encoders.
+- `public/runtime/serving-side-85bc3325fbd4.json` — frozen 237-input fixed-flight serving-side fallback, thresholds, feature order, image geometry, and hybrid serve-gate policy (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`).
+- `public/runtime/side-switch-c2570481c30d.json` — fallback 34-input full-union side-switch classifier and decoder (SHA-256 `ab4197545fb916a37ee6ac1d69e74ddfc0123c09039cdfa88c4ef378dd3e27fc`).
 - `public/runtime/feature-reductions.wasm` — fused visual feature reductions.
 - `public/runtime/libswresample.*` — filtered local audio resampling.
 - `public/runtime/opencv*.js` — copied from the pinned npm package by `prepare-assets` before dev/prod builds.
@@ -187,6 +189,6 @@ python scripts/export-browser-suppression-model.py \
 
 ## Team-side switch marker model (beta)
 
-The selected 34-input side-switch model ships as a default-off score-tracking beta. After rally inference, the browser reuses both legacy bundles' rally and dead-state traces, pulls seven 256×144 frames per side of each candidate from the shared sequential specialist pass (22 V5 visual features + 10 rally/dead-state features + 2 candidate metadata features), and outputs editable switch markers. Predicted markers keep their confidence, source-range IDs, and deletion tombstones so filtering ignored/suppressed footage never mutates cached inference and deleted predictions don't come back.
+Team switching is off by default. The [player appearance model](src/lib/on-device/player-switch-model.ts) compares up to four usable rallies on either side of each gap. It needs at least two supported rallies per side. A probability of 0.35 or higher places a marker at the gap midpoint. If it scores gaps and selects none, the scan is complete. Predicted markers keep their confidence, source-range IDs, and deletion tombstones so filtering ignored/suppressed footage never mutates cached inference and deleted predictions don't come back.
 
-Serve-anchor features, suppression, cadence, the expanded union, and later specialist heads are not used. Exact browser contract: [`side-switch-current-research-winner-production-port-v1.json`](../data/side-switch-current-research-winner-production-port-v1.json) and [the port contract note](../docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Device runtime/memory profiling and an independent exhaustive review set are still needed before dropping the beta tag.
+If player evidence is unavailable or no gap can be scored, the 34-input fallback combines 22 visual features from seven 256×144 frames per side, ten rally and dead-state features, and two candidate metadata features. See the fallback [`side-switch-current-research-winner-production-port-v1.json`](../data/side-switch-current-research-winner-production-port-v1.json) and [the port contract note](../docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Device runtime/memory profiling and an independent exhaustive review set are still needed before dropping the beta tag.

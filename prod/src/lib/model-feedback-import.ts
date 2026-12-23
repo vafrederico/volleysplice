@@ -12,10 +12,11 @@ import {
   parseModelFeedbackText,
 } from "./model-feedback-validation.ts";
 import {
+  JOINT_SERVING_FEATURE_VERSION,
   SERVING_SIDE_ANCHOR_CONTRACT,
   SERVING_SIDE_FEATURE_COLUMNS,
   SERVING_SIDE_FEATURE_VERSION,
-} from "./on-device/serving-side-model.ts";
+} from "./on-device/serving-side-cache.ts";
 import { SUPPRESSION_POLICY_CONTRACT_VERSION } from "./on-device/suppression-policy.ts";
 import type {
   OnDeviceAnalysis,
@@ -117,18 +118,19 @@ function servingSideOutput(
 ): OnDeviceServingSideOutput | undefined {
   const output = feedback.initialInference.servingSide;
   if (!output) return undefined;
-  if (
+  // Joint identity and dimensions have already been validated during parsing.
+  if (output.featureVersion !== JOINT_SERVING_FEATURE_VERSION && (
     output.featureVersion !== SERVING_SIDE_FEATURE_VERSION ||
     output.anchorContract !== SERVING_SIDE_ANCHOR_CONTRACT ||
     output.features.columns !== SERVING_SIDE_FEATURE_COLUMNS
-  ) {
+  )) {
     throw new ModelFeedbackValidationError(
       "The serving-side feature contract is not supported by this VolleySplice version",
     );
   }
   return retainNeuralServeCandidates({
     ...output,
-    featureVersion: SERVING_SIDE_FEATURE_VERSION,
+    featureVersion: output.featureVersion,
     anchorContract: SERVING_SIDE_ANCHOR_CONTRACT,
     features: {
       ...output.features,

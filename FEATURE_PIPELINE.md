@@ -41,9 +41,9 @@ Each 4 Hz tick combines **104 AV features + 3,840 regional image features (4 × 
 
 - **2 Hz image sampling:** Picks the nearest actual presentation timestamp (ties go earlier), letterboxes to 224×224 preserving aspect ratio, applies ImageNet normalization, and pools into four 960-channel regions. Regional pooling weights come from the video's actual content geometry (including rotation and ROI)—never ship a pool matrix baked from one research video.
 - **Scaling:** The selected model bundle scales the 104 AV and 8 quality columns; the 3,840 image values are unscaled.
-- **Partial game windows:** The first AV tick starts on the source-aligned 4 Hz grid at or after the window start (never shift the grid phase per window). On web, image extraction extends from 3 s before the window start to 3 s after the window end (clipped to video duration), starting on the 2 Hz grid at or before that extended start so the temporal serving head has context near window edges. Rally fusion still uses the causal preceding image at each 4 Hz tick, and decoded rallies/exports stay clipped to the game window. Keep nominal sample times, selected frame presentation times, and quality offsets separate.
+- **Partial game windows:** The first AV tick starts on the source-aligned 4 Hz grid at or after the window start (never shift the grid phase per window). On web, image extraction extends from 3 s before the window start to 3 s after the window end (clipped to video duration), starting on the 2 Hz grid at or before that extended start so the centered serving fallback has context near window edges. Rally fusion still uses the causal preceding image at each 4 Hz tick, and decoded rallies/exports stay clipped to the game window. Keep nominal sample times, selected frame presentation times, and quality offsets separate.
 - **Saved scores:** New runs save the TCN's four raw sigmoid heads (`live`, `serve`, `end`, `keep`) on the 4 Hz timeline. Feedback exports include those scores, model ID, AV features, and user edits—never image embeddings—so imports restore without re-running video inference ([feedback format](prod/docs/model-feedback-bundle.md)).
-- **Model switching & caches:** Switching between Recall and F1 swaps the encoder, TCN, normalizer, and decoder together (and on web, the paired centered serving head). Because Recall and F1 encoders have different weights, cache keys must include model ID, preprocessing contract, source, ROI, and game window. Serving-side and optional side-switch features run on the selected model's rally starts; ensemble suppression applies only to **Legacy model**. See [bundle manifests](models/distilled-large/README.md) and [integration checks](docs/research/distilled-large-production-integration.md).
+- **Model switching & caches:** Switching between Recall and F1 swaps the encoder, TCN, normalizer, and decoder together along with the paired centered serving fallback on all three platforms. Because Recall and F1 encoders have different weights, cache keys must include model ID, preprocessing contract, source, ROI, and game window. Serving-side and optional side-switch features run on the selected model's rally starts; ensemble suppression applies only to **Legacy model**. See [bundle manifests](models/distilled-large/README.md) and [integration checks](docs/research/distilled-large-production-integration.md).
 
 ### Platform preprocessing differences
 
@@ -277,9 +277,104 @@ Android went through several versioned pipeline repairs to align its extracted i
 - **Batched audio timing fix:** Early Distilled Large native runs (storing 32,609,280 bytes of image tokens, 67,104,960 bytes of fused 3,952-column inputs, and 67,920 bytes of 4-head probabilities on the benchmark video) lost recall due to a batched-decoder bug that mistook the first packet's timestamp gap for its permanent sample count—dropping ~78.66 s of PCM and freezing audio around 16m22.5s ([root cause](docs/research/android-audio-timeline-root-cause.md)). The shared decoder now validates AAC-LC config with synchronous fallback and PCM accounting, invalidates affected caches without touching reviewed projects, and fixes integer startup noise quantiles on both Android and web ([repair report](docs/research/android-web-audio-fix.md)).
 - **Area resize & native JNI optimization:** Replacing point sampling with RGB-before-area downsampling and nearest-PTS selection (`opencv-v3-area-nearest-frame`, [visual repair](docs/research/android-visual-feature-repair.md)) restored the expected 1/0 wholly missed rally counts for highest-F1/highest-recall. Moving that exact operation to C++ JNI cut 2-minute emulator resize/color time from 63.05 s to 4.17 s with bit-identical outputs ([optimization](docs/research/android-native-area-optimization.md), [full emulator run](docs/research/android-native-area-full-video.md), [benchmark](docs/research/distilled-mobile-large-native-benchmark.md), ledger `private-reference-0223`).
 
+## Player and ball serving features
+
+[`serving-side-joint-v1`](models/serving-side/README.md) uses the
+`serving-side-player-ball-2hz-10hz-v1` input contract. Android, web and iOS select it
+for full-frame unrotated 16:9 video with any rally model. The anchor is
+the start of each merged production interval before export padding. An
+independent gate checks for a serve after side scoring. Keep all candidate
+starts when building the following inputs, even if the gate may reject
+some of them later.
+
+### Player formation
+
+Use the [2 Hz team-switch player detector](android/app/src/main/java/com/volleycut/nativeanalysis/PlayerDetector.kt)
+even when switch analysis is off. Its six channels contain the lower 96
+rows of a 224×126 BGR image and absolute change since the preceding
+half-second. Decode the 5×24×56 grid to anonymous boxes, filter by size
+and location, then apply non-maximum suppression at IoU 0.4 and keep up to
+20 boxes. The [formation extractor](analysis/serving_side_formation.py)
+computes 36 values per tick. Twelve describe the whole formation and 12
+each describe soft near and far groups based on foot position and box
+height. Features include confidence, lateral spread, depth and occupancy.
+
+Snap the anchor to the closest half-second tick, taking the earlier tick
+on a tie. Average the 36 values in four half-open windows measured in
+**half-second ticks** relative to that origin. Before uses `[-6,-2)`,
+launch `[-2,1)`, receive `[1,4)` and after `[4,7)`. Both the tick and
+its predecessor must be inside the allowed interval. Empty windows give
+zeros. Append launch minus before, receive minus launch, after minus
+receive and receive minus before, in order. The [Android extractor](android/app/src/main/java/com/volleycut/nativeanalysis/JointFormation.kt)
+rounds these means and contrasts separately to float32. The resulting
+288 values are shared by both heads.
+
+### Ball observations and trajectories
+
+Round the anchor in tenths of a second to the nearest integer, ties to
+even. A detector prediction at tick `t` consumes BGR uint8 frames at
+`t−1, t, t+1` in a `1×3×288×512×3` tensor. The [ball graph](models/serving-side/joint-v1/ball.onnx)
+returns 12 peaks with x and y on a 960×540 grid and a confidence score.
+Use only complete triplets within the same allowed interval. Deduplicate
+overlapping requests across starts and heads.
+
+The [Android sampler](android/app/src/main/java/com/volleycut/nativeanalysis/ServingBallVideo.kt)
+selects the closest presentation time, with at most 60 ms deviation.
+It resizes decoded YUV planes before converting to BGR. The research
+extractor resized decoded color frames. Pixel values and scores can
+therefore differ when running directly from video.
+
+| Head | Inclusive prediction ticks at 10 Hz | Phase origin |
+| --- | --- | --- |
+| Primary | −5 through +15 | anchor |
+| Shifted | 0 through +20 | anchor + 5 ticks |
+| Union, away from boundaries | 26 predictions | 28 input images from −6 through +21 |
+
+Run the [trajectory solver](analysis/serving_side_ball_peaks.py)
+([Android port](android/app/src/main/java/com/volleycut/nativeanalysis/JointTrajectory.kt)) separately
+on each window. Its second-order Viterbi path considers the first four
+peaks at confidence ≥0.09 and an explicit missing state. Missing evidence
+stays missing. The 91 values per path comprise 12 summary values, nine for
+each of six phases (before, toss, launch, flight, arrival and after), and
+25 additional measures of projected arcs. Shifting a phase changes the
+expected event timing within the evidence.
+
+### Ranking and normalization
+
+For each column use the recording's full candidate population and compute
+`(oneBasedMidrank − 0.5) / N − 0.5`, averaging ranks across ties. One
+candidate gives rank zero. Rank each ball window independently. Restricting
+the second window to primary deferrals changes its inputs and decisions.
+
+| Matrix | Ordered columns | Width |
+| --- | --- | ---: |
+| Android, web and iOS projects and feedback, per candidate | Player raw, primary ball raw, shifted ball raw | 288 + 91 + 91 = 470 |
+| Classifier input, per head | Player raw, player ranks, that head's ball raw, that head's ball ranks | 288 + 288 + 91 + 91 = 758 |
+
+The [trainer](analysis/serving_side_tracking.py) learns a mean and population
+standard deviation per column on eligible training rows only. Replace scales
+below `1e-7` by 1 and clip standardized inputs to `[-4, 4]`. Training
+divides the player block by `sqrt(2 × 576)` and the ball block by
+`sqrt(2 × 182)`. Exported coefficients already include these divisors.
+At [inference](android/app/src/main/java/com/volleycut/nativeanalysis/JointServingModel.kt),
+apply the weights directly to the clipped standardized row.
+No per-video refitting or confidence tuning occurs. See the
+[decision cascade](MODEL_ARCHITECTURE.md#player-and-ball-serving-side-model)
+and [fit and evaluation scope](MODELS.md#joint-player-and-ball-serving-side-model).
+
+### iOS sampling and caching
+
+The [iOS video pass](ios/App/MediaDecoder.swift) selects player observations on the half-second source grid while reading fresh rally frames. The [native cropper](ios/App/JointVideoBridge.mm) reads the luma and chroma planes directly and converts the requested pixels to BGR. The [detector queue](ios/App/JointVideo.swift) pairs each player sample with its predecessor, even when decoding finishes out of order. The ball pass selects the nearest presentations around both serve windows and coalesces overlapping keyframe ranges. Up to three workers share one single-threaded session. Each owns its input tensor and queues at most four triplets including work in progress. AVFoundation handles unsupported indexing and HDR paths. Decoder fallback discards partial detector state before retrying.
+
+The [native ball input code](ios/App/VideoPreprocessingBridge.mm) normalizes each BGR value as `(value − 114) / 60` in Float32. For each pixel, it writes the three middle-frame channels, the mean absolute difference from each neighboring frame across channels and the minimum of those two means. This produces six 288×512 planes. The [iOS graph](ios/Models/ball-head.onnx) starts at the first convolution and keeps the original weights and peak decoding. [Verification and regeneration](ios/TESTING.md#player-and-ball-scoring) check this split against the original detector.
+
+The [score cache](ios/App/JointScoreRuntime.swift) keeps raw serving rows and switch outputs under the source analysis key. It checks the model fingerprint, game window and ordered candidate intervals. If an earlier rally pass did not produce detections and the cache lacks the required data, the score pass reads the source again. The serving gate is reapplied to cached features. A missing stage can fall back independently.
+
 ## Production-browser serving-side pipeline
 
-On web, the serving-side pipeline follows the chosen rally model (note: these centered neural serving heads are browser-only in this section's baseline; see `MODELS.md` and native READMEs for native port status):
+For compatible inputs the [web coordinator](prod/src/lib/on-device/tracking-inference.ts) uses the joint feature contract above. During fresh neural analysis, a dedicated worker receives the bottom 96 rows of the encoder's 224×126 image at 2 Hz. Restored projects and Legacy analyses can [resample the video](prod/src/lib/on-device/tracking-samples.ts) on the same grid. Player observations are temporary. Ball requests cover the union of both windows and one tick of triplet context at each end. The browser groups nearby timestamps, converts the nearest available frames to 512×288 BGR and distributes triplets across one to three single-threaded ONNX Runtime Web workers. Results are indexed by the central tick before trajectory selection.
+
+The fallback on each platform follows the chosen rally model. The following table describes the web fallback.
 
 | Rally selection | Serving-side model | Input contract |
 | --- | --- | --- |
@@ -287,7 +382,7 @@ On web, the serving-side pipeline follows the chosen rally model (note: these ce
 | Balanced (`distilled-large-f1-v1`) | `serving-side-centered-f1-v1` | Balanced encoder centered window + 237 ranks + 12 quality values |
 | Legacy model | `serving-side-fixed-flight-v3` | `SERVSIDE237-FLIGHT` ranks + frozen logistic classifier |
 
-All three paths extract the same 237 raw specialist features and pass results through the independent `serving-side-hybrid-serve-gate-v2` gate. Fixed-flight runtime: [`serving-side-85bc3325fbd4.json`](prod/public/runtime/serving-side-85bc3325fbd4.json) (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`). Web neural serving manifests: [`models/serving-side/web-manifest.json`](models/serving-side/web-manifest.json) and [`prod/public/runtime/serving-models/manifest.json`](prod/public/runtime/serving-models/manifest.json).
+All three fallback paths extract the same 237 raw specialist features and pass results through the independent `serving-side-hybrid-serve-gate-v2` gate. Fixed-flight runtime: [`serving-side-85bc3325fbd4.json`](prod/public/runtime/serving-side-85bc3325fbd4.json) (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`). Web neural serving manifests: [`models/serving-side/web-manifest.json`](models/serving-side/web-manifest.json) and [`prod/public/runtime/serving-models/manifest.json`](prod/public/runtime/serving-models/manifest.json).
 
 This branch is candidate-conditioned (separate from F104/520) and runs in two independent steps at each saved rally/serve anchor:
 
@@ -296,7 +391,7 @@ This branch is candidate-conditioned (separate from F104/520) and runs in two in
 
 ### Shared specialist features and Android requirements
 
-F104/520 cannot be fed to the serving-side model—the browser computes a separate 237-column `SERVSIDE237-FLIGHT` matrix over all included candidates. Native legacy extraction, inference, gating, and caching run in the benchmark (physical-device pixel/PTS parity and release qualification are tracked separately).
+For the earlier serving models, the browser computes a separate 237-column `SERVSIDE237-FLIGHT` matrix over all included candidates. Rally features F104/520 cannot substitute for these inputs.
 
 | Capability | Browser implementation | Android requirement |
 | --- | --- | --- |
@@ -377,15 +472,17 @@ At each source-aligned anchor, both legacy serve heads are checked within `±1 s
 - Otherwise, for an independently decoded neural rally -> mandatory review (`neural-rally-recovery` in [`serving-side-model.ts`](prod/src/lib/on-device/serving-side-model.ts); [`serving-side-policy.ts`](prod/src/lib/on-device/serving-side-policy.ts) also upgrades saved neural `not-serve` entries).
 - Otherwise -> `not-serve`.
 
-For **Legacy model**, near probability in `[0.3121748736511044, 0.5028396703865513)` triggers `side-score` review. For neural serving heads, only the side estimate and `side-score` review reason are replaced (all three seeds must accept and agree under the 98%-target cutoffs in [the serving manifest](models/serving-side/web-manifest.json); displayed `nearProbability` is the mean of the three routing ratios, not a calibrated correctness probability). Serve-gate review reasons and `not-serve` verdicts always survive; side confidence never clears a gate review, and the gate never alters rally intervals.
+For the **Legacy fixed-flight fallback**, near probability in `[0.3121748736511044, 0.5028396703865513)` triggers `side-score` review. For the centered serving fallbacks, only the side estimate and `side-score` review reason are replaced (all three seeds must accept and agree under the 98%-target cutoffs in [the serving manifest](models/serving-side/web-manifest.json); displayed `nearProbability` is the mean of the three routing ratios, not a calibrated correctness probability). Serve-gate review reasons and `not-serve` verdicts always survive; side confidence never clears a gate review, and the gate never alters rally intervals.
 
 ## Production-browser side-switch pipeline
 
-The web app ships the hard-negative side-switch winner as an optional (default-off) score-tracking beta. Enabling it adds side-switch sampling and inference without changing serving-side extraction.
+The optional switch stage is off by default. On compatible recordings the [player model](prod/src/lib/on-device/player-switch-model.ts) adds clothing color, brightness and edge histograms to the shared 2 Hz detections. It compares up to four usable rallies on either side of a positive gap, requiring both neighbors and at least two profiles per side. Six team comparisons and two individual appearance comparisons feed a frozen logistic head. Each eligible gap produces a row of `SIDE-SWITCH-PLAYER8-V1`. Probabilities of at least 0.35 produce a candidate at the gap midpoint. A scored recording with no selected switches is complete.
+
+When player sampling is unavailable or no gap has adequate support, the browser uses the earlier switch model below. The two specialists can fall back independently.
 
 ### Frozen `union34` runtime profile
 
-The winner uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the 10 stored serve-anchor columns unused):
+The fallback uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the 10 stored serve-anchor columns unused):
 
 | Group | Inputs | Behavior |
 | --- | ---: | --- |
@@ -395,7 +492,7 @@ The winner uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving the
 
 Candidates are every adjacent production range boundary plus internal `deadState >= 0.98` peaks (4 s range-edge exclusion, 14 s within-range NMS, 1 s proposal half-width). Serve-anchor features, suppression, cadence, reliability offsets, the 0.80 expanded union, and internal-specialist geometry are excluded.
 
-Exact spec: [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) and [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Serving-side and side-switch timestamps union into one sequential decode pass converting only requested frames (`192×108` gray for serving, `256×144` BGR for side-switch, both on overlap) without changing either model's contract (`SERVSIDE237-FLIGHT`, `SIDE-SWITCH-UNION34-V1`) or invalidating compatible caches. Web asset: `prod/public/runtime/side-switch-c2570481c30d.json`. Android runs the port in its benchmark; physical-device parity and release checks remain open.
+Exact spec: [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) and [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). When both stages need fallback, serving-side and side-switch timestamps union into one sequential decode pass converting only requested frames (`192×108` gray for serving, `256×144` BGR for side-switch, both on overlap) without changing either model's contract (`SERVSIDE237-FLIGHT`, `SIDE-SWITCH-UNION34-V1`) or invalidating compatible caches. Web asset: `prod/public/runtime/side-switch-c2570481c30d.json`. Android and iOS also retain the earlier classifier for fallback.
 
 ## Extended feature registry and research lineage
 
@@ -420,8 +517,9 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Ball presence / trajectory | Full-frame or tiled detector outputs and trajectory features | Rejected/skipped after detector failed precision/recall and environment gates ([report](docs/research/minimum-ball-presence-pilot-2026-08-11.md)). |
 | Side-switch v1 appearance context | 7 appearance/detection-change values, before/after summaries, gap duration, missingness flags (36 inputs) | Rejected for auto use; retained review-ranking baseline ([report](docs/research/side-switch-specialist-v1-2026-08-20.md)). |
 | Serving-side v1 existing bank | 19 rally-anchor motion/palette/HOG scalars + 19 missingness flags (38 inputs) | Research baseline; failed on protected indoor recording ([report](docs/research/serving-side-specialist-v1-2026-08-20.md)). |
-| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Web Legacy classifier & shared raw extractor; native port pending parity/release qualification. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
-| Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Shipped on web; Android benchmarked, parity/release pending ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
+| Joint player and ball serving model | 288 formation features, 91 trajectory features per window, and their ranks | Default on compatible video on all three platforms ([contract](#player-and-ball-serving-features)). |
+| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Legacy fallback on all three platforms. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
+| Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Independent of the serving-side classifier ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
 | Serving-side temporal embedding head | Recall encoder's 13 frames over ±3 s (4×960 tokens + validity + 2 time scalars) | Retained research comparing temporal vs. anchor-only balanced accuracy ([report](docs/research/serving-side-temporal-head-2026-10-13.md)). |
 | Serving-side hybrid & selective heads | Temporal tokens + 237 ranks + refitted prior; independent far/near evidence for review | Retained research predecessors to centered head ([hybrid](docs/research/serving-side-hybrid-head-2026-10-13.md), [precision](docs/research/serving-side-precision-head-2026-10-14.md)). |
 | Centered temporal serving + phase quality | Valid-frame-centered `13×3843` window + 237 ranks + 12 raw phase-quality values | Shipped on web for Max coverage and Balanced (experiment 09, 3-seed 98%-target agreement). Other views remain research. Ledgers `private-reference-0240`, `private-reference-0242`, `private-reference-0244`, `private-reference-0245` ([ten experiments](docs/research/serving-side-precision-iterations-results-2026-10-14.md), [Balanced](docs/research/serving-side-balanced-precision-results-2026-10-14.md), [manifest](models/serving-side/web-manifest.json)). |
@@ -436,11 +534,11 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Side-switch V5 rally-parity diagnostic | Per-rally orientation coordinate + quality with ±4 s masks | Truth parity brackets 50/50 switches, but V5 sign is asymmetric (95.93% vs. 21.32% state recall); persistence-2 got 5 TP/13 FP/45 FN ([report](docs/research/side-switch-parity-feasibility-2026-08-23.md)). |
 | Side-switch `CONTINUITY1` verifier | Recording-normalized `playerSwapMargin` strong-continuity veto | Removed 5 FP with 25/25 TP kept (F1 44.64%->46.73%); hard gates and add-only rejected ([report](docs/research/side-switch-continuity-verifier-2026-08-23.md)). |
 | Side-switch full-trace candidate union | 624 adjacent boundaries + 80 `deadState >= 0.98` internal peaks (4 s edge, 14 s NMS, 2 s window) | Raised ±4 s candidate recall 66%->92% with zero extra decode ([report](docs/research/side-switch-candidate-union-2026-08-23.md)). |
-| Side-switch `FULL-UNION-V5-STATE42` | V5 + STATE20 over all 704 union candidates (whole-rally boundaries; `[t-4, t-1]`/`[t+1, t+4]` internal flanks) | Source bank for web beta `union34` (22 visual + 10 state + 2 metadata; 10 serve-anchor unused); exact Python parity on 352 legacy rows ([report](docs/research/side-switch-full-union-ranker-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
+| Side-switch `FULL-UNION-V5-STATE42` | V5 + STATE20 over all 704 union candidates (whole-rally boundaries; `[t-4, t-1]`/`[t+1, t+4]` internal flanks) | Source bank for the `union34` (22 visual + 10 state + 2 metadata; 10 serve-anchor unused); exact Python parity on 352 legacy rows ([report](docs/research/side-switch-full-union-ranker-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
 | Side-switch recording score calibration | Within-recording robust logit MAD or percentile scaling | Rejected; raw scores + square-root balancing kept ([report](docs/research/side-switch-imbalance-calibration-2026-08-23.md)). |
 | Side-switch internal-peak soft penalty | 0–3 logit offset on internal peaks | Rejected (53.47%->54.90% F1, but 6/11 folds picked 0 and it dropped the only internal TP) ([report](docs/research/side-switch-internal-peak-penalty-2026-08-23.md)). |
 | Side-switch `FULL-UNION-EXPANDED-V5-STATE42` | Internal threshold 0.80, 10 s NMS (228 internal peaks; 703 reused + 149 new rows, +2,086 frames) | Rejected; 100% recall but nested F1 fell 50.94%->42.74% (1/13 internal TP) ([report](docs/research/side-switch-expanded-internal-candidates-2026-08-23.md)). |
-| Side-switch hard-negative mining | Training-only per-recording upweighting of top labeled negatives | **Current winner & web beta:** fixed `union34` top-2/2× hit 56.86% F1 with zero extra inference cost ([promotion](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
+| Side-switch hard-negative mining | Training-only per-recording upweighting of top labeled negatives | **Web fallback:** fixed `union34` top-2/2× hit 56.86% F1 with zero extra inference cost ([promotion](docs/research/side-switch-hard-negative-winner-promotion-2026-08-23.md), [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md)). |
 | Side-switch pairwise rank loss | Within-recording positive/negative logit pairs (equal weight per video) | Rejected (λ=0.25 AP 44.50%->44.73%, +7 FP, F1 56.86%->53.21%; nested 54.72%) ([report](docs/research/side-switch-pairwise-ranking-2026-08-23.md)). |
 | Side-switch recording reliability | 13 per-video quality/score summaries predicting threshold offset (no direct blur) | Rejected (11/11 folds picked 0; best fixed offset +1 TP / +6 FP, F1 55.05%) ([report](docs/research/side-switch-recording-reliability-2026-08-23.md)). |
 | Side-switch focal / effective-number losses | Training-only focal (γ=1/2) or effective-number (β=0.9/0.99/0.999) losses | Rejected (focal F1 53.85%, effective-number 54.90%, nested 53.47% vs. 56.86%) ([report](docs/research/side-switch-rare-event-losses-2026-08-23.md)). |
@@ -492,6 +590,7 @@ A clean-room F104 implementation must pass all of these checks:
 
 Additional serving-side acceptance rules:
 
+- **`serving-side-player-ball-2hz-10hz-v1`.** Check the manifest and detector hashes, clock rounding, window and boundary masks, per-recording ranks for both heads, confidence routing, independent serve gate and compatibility with earlier 237-column projects.
 - **`SERVSIDE237-FLIGHT`:** Exact column order, raw dimensions, tied ranks, near probability, side threshold, review band, serve-head evidence, and hybrid gate output (Android requirements in [`docs/serving-side-score-tracking-android-spec.md`](docs/serving-side-score-tracking-android-spec.md)).
 - **`centered-13x3843-plus-249-v1`:** Exact encoder/head hashes, FP16 token rounding, nearest-grid ties, valid-frame and edge masking, window-local centering, quality-column order, per-seed thresholds, 3-seed agreement, preserved independent serve reviews, and model-specific cache rejection. [Export validation](models/serving-side/export-validation.json) replays 968 saved rows per encoder with max logit error `2.87e-6` (native ONNX CPU) and `3.82e-6` (pinned Web WASM under Node) and identical acceptance decisions (tensor parity only—not fresh browser video decoding or end-to-end accuracy; native implementation/qualification is tracked separately).
 

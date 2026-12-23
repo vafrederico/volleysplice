@@ -120,6 +120,7 @@ export default function Workspace() {
   return <div className={`production-lab-root ${styles.root}`}>
     <div className={styles.bar}>
       <div className={styles.heading}><strong>Editor lab</strong><span>{task?.name ?? "Production review experience"}</span>
+        <a href="/editor-lab/replay">Rally replay</a>
         <a href={`/labelv2?task=${encodeURIComponent(taskId)}`}>Back to labels</a></div>
       {!!recordings.length && <label>Video <select aria-label="Editor lab video" value={taskId} onChange={event => {
         const id = event.target.value; setTaskId(id);

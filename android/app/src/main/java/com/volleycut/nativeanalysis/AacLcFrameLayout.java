@@ -15,6 +15,16 @@ record AacLcFrameLayout(int sampleRate, int channels, int framesPerUnit) {
         // Basic AAC-LC is two bytes, or five with an explicit 24-bit rate.
         // Extensions (including SBR/PS), PCE, other profiles and unknown layouts
         // deliberately use synchronous decoding instead of guessing PCM framing.
+        // Some MP4 muxers store a two-byte config in a zero-filled 16-byte field.
+        // Inspect the whole tail before accepting padding. Leave the original
+        // buffer intact for MediaCodec, including its position and limit.
+        if (bytes.remaining() == 16) {
+            int end = bytes.position() + 2;
+            for (int i = end; i < bytes.limit(); i++) {
+                if (bytes.get(i) != 0) return null;
+            }
+            bytes.limit(end);
+        }
         if (bytes.remaining() != 2 && bytes.remaining() != 5) return null;
         long bits = 0;
         int size = bytes.remaining();

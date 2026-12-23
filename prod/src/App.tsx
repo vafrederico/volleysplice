@@ -1146,7 +1146,7 @@ function WebApp() {
         servingSide: stages.includes("servingSide") ? { analysis, onProgress: progress("servingSide") } : undefined,
         sideSwitch: stages.includes("sideSwitch") ? { analysis: { ...analysis,
           productionComponents: analysis.productionComponents!, productionStateOutputs: analysis.productionStateOutputs! }, onProgress: progress("sideSwitch") } : undefined,
-      }, { signal: abort.signal, onOutput: acceptOutput });
+      }, { signal: abort.signal, onOutput: acceptOutput, analysisWindow: project.analysisWindow });
       await acceptOutput(output);
       if (missingScoreStages(currentProject()!).some((key) => stages.includes(key))) {
         throw new Error("Score predictions were not returned. Retry score markers.");
@@ -1276,6 +1276,8 @@ function WebApp() {
         {
           detailedProfiling: false,
           rallyModel: running.rallyModel ?? "ensemble",
+          scoreTracking: running.servingSideEnabled === false && !sideSwitchEnabled
+            ? undefined : { switches: sideSwitchEnabled },
           signal: abort.signal,
           decodeStrategy: DEFAULT_VIDEO_DECODE_STRATEGY,
           decoderAcceleration: VIDEO_DECODER_HARDWARE_ACCELERATION,

@@ -427,23 +427,37 @@ export function composeServingSideVerdict(
   previousProduction: OnDeviceServeOutput,
   runtime: ServingSideRuntimeModel,
 ): ServingSideCandidateVerdict {
+  const probability = servingSideNearProbability(rankedFeatures, runtime);
+  const accepted = probability < runtime.reviewBand.farUpperExclusive ||
+    probability >= runtime.reviewBand.nearLowerInclusive;
+  return gatedServingDecision(interval, times, allLabelsV2, previousProduction, probability, accepted,
+    runtime.sideThreshold, runtime.gate.serveHeadThreshold, runtime.gate.serveHeadWindowSeconds);
+}
+
+export function gatedServingDecision(
+  interval: OnDeviceInterval,
+  times: ArrayLike<number>,
+  allLabelsV2: OnDeviceServeOutput,
+  previousProduction: OnDeviceServeOutput,
+  probability: number,
+  accepted: boolean,
+  sideThreshold = 0.5,
+  headThreshold = SERVING_SIDE_SERVE_HEAD_THRESHOLD,
+  windowSeconds = SERVING_SIDE_SERVE_HEAD_WINDOW_SECONDS,
+): ServingSideCandidateVerdict {
   const anchor = interval.start;
   const allEvidence = serveHeadEvidence(
     "model-1ca43e38eefc", times, allLabelsV2, anchor,
-    runtime.gate.serveHeadThreshold, runtime.gate.serveHeadWindowSeconds,
+    headThreshold, windowSeconds,
   );
   const previousEvidence = serveHeadEvidence(
     "model-9c92b8e9333f", times, previousProduction, anchor,
-    runtime.gate.serveHeadThreshold, runtime.gate.serveHeadWindowSeconds,
+    headThreshold, windowSeconds,
   );
-  const probability = servingSideNearProbability(rankedFeatures, runtime);
-  const side: ServingSideSide = probability >= runtime.sideThreshold ? "near" : "far";
+  const side: ServingSideSide = probability >= sideThreshold ? "near" : "far";
   const gate = evaluateHybridGate(interval.agreement, [allEvidence, previousEvidence]);
   const reviewReasons = [...gate.reviewReasons];
-  if (probability >= runtime.reviewBand.farUpperExclusive &&
-      probability < runtime.reviewBand.nearLowerInclusive) {
-    reviewReasons.unshift("side-score");
-  }
+  if (!accepted) reviewReasons.unshift("side-score");
   return {
     id: interval.id,
     anchor,

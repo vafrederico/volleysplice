@@ -8,26 +8,18 @@
 #include <arm_neon.h>
 #define VOLLEYCUT_HAVE_NEON 1
 #endif
+#if defined(__aarch64__)
+#include "yuv_area_neon.h"
+#endif
 
 namespace {
 using volleycut_yuv::DirectPlane;
 using volleycut_yuv::ScopedScratch;
 using volleycut_yuv::clamp255;
 using volleycut_yuv::invalid;
-using volleycut_yuv::resolvePlane;
+using volleycut_yuv::resolveBoundedPlane;
 using volleycut_yuv::roundEvenByte;
 using volleycut_yuv::yuvToRgb;
-
-bool resolveBoundedPlane(JNIEnv* env, jobject buffer, int row, int pixel, int limit,
-                         int lastX, int lastY, DirectPlane& out) {
-    if (!resolvePlane(env, buffer, row, pixel, 0, limit, out)) return false;
-    const int64_t last = int64_t(lastY) * row + int64_t(lastX) * pixel;
-    if (last >= out.remaining) {
-        invalid(env, "YUV plane does not contain the complete crop within its limit");
-        return false;
-    }
-    return true;
-}
 
 struct Output {
     uint8_t* base;
@@ -432,7 +424,14 @@ Java_com_volleycut_video_NativeYuvArea_resample(JNIEnv* env, jclass,
 
     Output output(outBuf.data(), ow, oh, rotation);
     if (width % rw == 0 && height % rh == 0) {
-        integerArea(y, u, v, colorTables, output, left, top, width, height, rw, rh);
+        bool reduced = false;
+#if defined(__aarch64__)
+        if (left == 0 && top == 0 && rotation == 0 && width == 960 && height == 540
+                && rw == 192 && rh == 108) {
+            reduced = volleycut_yuv::area_neon::reduce(y, u, v, colorTables, outBuf.data());
+        }
+#endif
+        if (!reduced) integerArea(y, u, v, colorTables, output, left, top, width, height, rw, rh);
     } else {
         weightedArea(y, u, v, colorTables, output, left, top, width, height, rw, rh);
     }

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Contact review · VolleyCut</title>
+    <link rel="stylesheet" href="/review.css" />
+    <link rel="icon" href="data:," />
+    <script src="/overlays.js" defer></script>
+    <script src="/review.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <strong
+        ><svg
+          viewBox="0 0 32 32"
+          width="27"
+          height="27"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.3"
+        >
+          <circle cx="16" cy="16" r="14" />
+          <path
+            d="M16 16Q18 7 10 3M16 16Q8 18 4 23M16 16Q23 21 29 19M21 3Q26 10 22 18M9 28Q13 21 20 18M2 15Q8 9 15 10"
+          />
+        </svg>
+        VolleyCut</strong
+      >
+      <span class="section">Contact review</span>
+      <div id="progress">
+        <span></span><progress value="0" max="1"></progress>
+      </div>
+      <nav>
+        <button id="undo" disabled>Undo <kbd>Z</kbd></button
+        ><button id="stats">Results <kbd>G</kbd></button
+        ><button id="export">Export <kbd>X</kbd></button
+        ><button id="help" aria-label="Keyboard shortcuts">
+          Keys <kbd>?</kbd>
+        </button>
+      </nav>
+    </header>
+    <main>
+      <aside>
+        <div class="row">
+          <h2>Queue</h2>
+          <span id="count"></span>
+        </div>
+        <select id="source" aria-label="Recording" title="Recording (V)">
+          <option value="">Main queue</option>
+        </select>
+        <div class="row">
+          <select
+            id="status"
+            aria-label="Review state"
+            title="Review state (Q)"
+          >
+            <option value="pending">Pending</option>
+            <option value="flagged">Flagged</option>
+            <option value="done">Decided</option>
+            <option value="all">All states</option>
+          </select>
+          <select id="order" aria-label="Sort" title="Sort (O)">
+            <option value="priority">Ambiguity</option>
+            <option value="time">Timeline</option>
+          </select>
+        </div>
+        <select id="reason" aria-label="Reason" title="Focus (B)">
+          <option value="">All reasons</option>
+        </select>
+        <div id="list" tabindex="0" role="listbox" aria-label="Contacts"></div>
+        <div class="row">
+          <button id="prev">Previous <kbd>↑</kbd></button
+          ><button id="next">Next <kbd>↓</kbd></button>
+        </div>
+      </aside>
+      <section id="stage">
+        <div class="row">
+          <h1 id="title">Opening recordings…</h1>
+          <span id="position"></span>
+        </div>
+        <div id="picture">
+          <video muted playsinline preload="auto"></video>
+          <img id="still" hidden alt="Roster reference frame" />
+          <canvas id="overlay" aria-label="Player boxes"></canvas>
+          <span id="badge" hidden></span>
+          <div id="empty" hidden>No matching contacts</div>
+        </div>
+        <div class="row" id="timebar">
+          <span id="clock"></span><span id="frame"></span>
+        </div>
+        <div id="track">
+          <div id="ticks"></div>
+          <input
+            id="timeline"
+            type="range"
+            min="0"
+            max="1"
+            value="0"
+            aria-label="Rally playhead"
+          />
+        </div>
+        <div class="row transport">
+          <button id="play">Play <kbd>Space</kbd></button
+          ><button id="back">−1 <kbd>,</kbd></button
+          ><button id="forward">+1 <kbd>.</kbd></button>
+          <button id="replay">Replay <kbd>R</kbd></button
+          ><button id="loop" aria-pressed="true">Loop <kbd>L</kbd></button
+          ><button id="speed">0.5× <kbd>S</kbd></button>
+          <button id="sound" aria-pressed="false">Audio <kbd>M</kbd></button>
+        </div>
+        <div class="tools">
+          <button id="guide">Roster <kbd>H</kbd></button>
+          <button id="draw">Draw box <kbd>W</kbd></button>
+          <span id="boxCount"></span>
+          <button id="exportBoxes">Export boxes <kbd>E</kbd></button>
+        </div>
+        <div class="tools" id="guideTools" hidden>
+          <select
+            id="guideModel"
+            aria-label="Guide model"
+            title="Guide model (Y)"
+          ></select>
+          <button id="earlier">Earlier <kbd>;</kbd></button>
+          <button id="later">Later <kbd>'</kbd></button>
+        </div>
+        <div class="tools" id="boxTools" hidden>
+          <select
+            id="target"
+            aria-label="Box target"
+            title="Box target (Y)"
+          ></select>
+          <button id="removeBox">Remove <kbd>Del</kbd></button>
+        </div>
+        <div id="context" class="row"></div>
+        <div id="timing" hidden>
+          <div class="row">
+            <h2>Contact timing</h2>
+            <span>Shift + number to preview</span>
+          </div>
+          <div id="lanes"></div>
+        </div>
+        <div id="message" role="status" aria-live="polite"></div>
+      </section>
+      <section id="panel">
+        <div class="row">
+          <h2>Model calls</h2>
+          <span id="effort">Max effort</span>
+        </div>
+        <div id="reasons"></div>
+        <div id="votes"></div>
+        <form id="editor">
+          <div class="row">
+            <h2 id="editorTitle">Your call</h2>
+            <span id="saved"></span>
+          </div>
+          <label
+            >Player <kbd>P</kbd
+            ><select id="actor"></select
+          ></label>
+          <div class="row">
+            <label
+              >Action <kbd>A</kbd
+              ><select id="action"></select
+            ></label>
+            <label
+              >Technique <kbd>T</kbd
+              ><select id="technique"></select
+            ></label>
+          </div>
+          <div class="row">
+            <label
+              >Frame <kbd>I</kbd
+              ><input id="number" type="number" required /></label
+            ><button id="use" type="button">Use playhead <kbd>U</kbd></button>
+          </div>
+          <input
+            id="note"
+            placeholder="Optional review note (N)"
+            aria-label="Review note"
+            maxlength="1000"
+          />
+          <div id="parts" hidden></div>
+          <div class="row">
+            <button id="split" type="button">Split touch <kbd>C</kbd></button>
+            <button id="discardPart" type="button" hidden>
+              Remove <kbd>−</kbd>
+            </button>
+          </div>
+          <button class="primary" id="save">
+            Save decision <kbd>Enter</kbd>
+          </button>
+          <div class="row">
+            <button id="reject" type="button">No touch <kbd>D</kbd></button
+            ><button id="flag" type="button">Flag <kbd>F</kbd></button
+            ><button id="add" type="button">Add <kbd>+</kbd></button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <dialog>
+      <div class="row">
+        <h2 id="heading"></h2>
+        <button id="close">Close <kbd>Esc</kbd></button>
+      </div>
+      <div id="contents"></div>
+    </dialog>
+  </body>
+</html>

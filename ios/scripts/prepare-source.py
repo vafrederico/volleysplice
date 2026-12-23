@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import tarfile
+import joint_assets
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -49,6 +50,10 @@ with tarfile.open(args.output, 'w:gz') as archive:
     serving_manifest = root.parent / 'models/serving-side/web-manifest.json'
     serving = json.loads(serving_manifest.read_text(encoding='utf-8'))
     archive.add(serving_manifest, arcname='Fixtures/serving-models/manifest.json')
+    for name, payload in joint_assets.payloads():
+        entry = tarfile.TarInfo('Fixtures/' + name)
+        entry.size = len(payload)
+        archive.addfile(entry, io.BytesIO(payload))
     for selection, variant in serving['variants'].items():
         if variant['encoderSha256'] != manifest['variants'][selection]['files']['encoder']['sha256']:
             raise ValueError('Serving head does not match iOS rally encoder')

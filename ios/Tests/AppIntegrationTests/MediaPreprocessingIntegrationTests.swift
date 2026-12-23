@@ -4,8 +4,21 @@ import XCTest
 @testable import VolleySplice
 
 final class MediaPreprocessingIntegrationTests: XCTestCase {
+    private func editorFixture() throws -> URL {
+        let bundled = Bundle.main.url(forResource: "ios-editor-fixture", withExtension: "mp4")
+        #if targetEnvironment(simulator)
+        // Release excludes diagnostic media. The hosted simulator can read the
+        // same synthetic fixture from the staged source tree.
+        if bundled == nil {
+            return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Fixtures/ios-editor-fixture.mp4")
+        }
+        #endif
+        return try XCTUnwrap(bundled)
+    }
+
     func testSpecialistDecoderSupportsIsolatedAndSharedTerminalTargets() async throws {
-        let source = try XCTUnwrap(Bundle.main.url(forResource: "ios-editor-fixture", withExtension: "mp4"))
+        let source = try editorFixture()
         let media = try await MediaDecoder.describe(source)
         let last = media.duration - 0.01, previous = media.duration - 0.04
         for targets in [[last], [previous, last]] {
@@ -131,7 +144,7 @@ final class MediaPreprocessingIntegrationTests: XCTestCase {
             let plan: SideSwitchInference.FramePlan
             let visual: [Double]
         }
-        let source = try XCTUnwrap(Bundle.main.url(forResource: "ios-editor-fixture", withExtension: "mp4"))
+        let source = try editorFixture()
         let media = try await MediaDecoder.describe(source), end = min(4, media.duration)
         let ranges = [Interval(start: 0.1, end: end * 0.35, confidence: 0.9, agreement: "neural"),
                       Interval(start: end * 0.6, end: end - 0.05, confidence: 0.9, agreement: "neural")]
@@ -155,7 +168,8 @@ final class MediaPreprocessingIntegrationTests: XCTestCase {
                                         rawFeatures: staleServing)).write(to: cache)
         try encoder.encode(SavedSwitch(schema: "ios-switch-bgr-area-color-opencv412-v2", plan: switchPlan,
                                        visual: staleSwitch)).write(to: switchCache)
-        let result = try await ScoreAnalysis.run(url: source, media: media, roi: .fullFrame, ranges: ranges,
+        // A cropped region explicitly requests the legacy gray and BGR paths.
+        let result = try await ScoreAnalysis.run(url: source, media: media, roi: AnalysisRegion(), ranges: ranges,
             all: ProductionServeOutput(modelId: "model-1ca43e38eefc", times: times, probabilities: rally),
             previous: ProductionServeOutput(modelId: "model-9c92b8e9333f", times: times, probabilities: rally),
             cacheURL: cache, switchInput: input, progress: { _, _ in })

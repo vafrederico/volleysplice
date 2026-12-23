@@ -74,6 +74,7 @@ enum MediaDecoder {
                       resumeTimes: [Double] = [], resumeVisual: [Float] = [],
                       embeddingFrame: ((Double, Double, [Float], NeuralImageGeometry) throws -> Void)? = nil,
                       neuralRuntime: NeuralRallyRuntime? = nil,
+                      players: PlayerVideo? = nil,
                       measurement: @escaping @Sendable (Double, Int, Double) -> Void = { _, _, _ in },
                       progress: @escaping @Sendable (Double, String) -> Void,
                       checkpoint: ([Double], [Double], [Float]) throws -> Void) async throws -> (times: [Double], decodedTimes: [Double], visual: [Float]) {
@@ -90,7 +91,7 @@ enum MediaDecoder {
             throw AnalysisError.invalid("Invalid analysis window/cache")
         }
         let firstRow = max(0, resumeTimes.count - 1)
-        let neuralTargets = !wantsNeural ? [] : try VideoFrameSelection.targets(start: floor(start * 2) / 2, end: end, fps: 2)
+        let neuralTargets = !wantsNeural && players == nil ? [] : try VideoFrameSelection.targets(start: floor(start * 2) / 2, end: end, fps: 2)
         let combinedTargets = Array(Set(Array(targets.dropFirst(firstRow)) + neuralTargets)).sorted()
 
         var visualRowForCombined = [Int](repeating: -1, count: combinedTargets.count)
@@ -141,6 +142,7 @@ enum MediaDecoder {
                         resumeVisual: resumeVisual,
                         embeddingFrame: embeddingFrame,
                         activeNeural: activeNeural,
+                        players: players,
                         measurement: measurement,
                         progress: progress,
                         checkpoint: checkpoint
@@ -156,6 +158,7 @@ enum MediaDecoder {
                         visualRowForCombined: visualRowForCombined,
                         neuralRowForCombined: neuralRowForCombined,
                         activeNeural: activeNeural,
+                        players: players,
                         measurement: measurement,
                         progress: progress,
                         checkpoint: checkpoint
@@ -177,6 +180,7 @@ enum MediaDecoder {
         }
 
         // Seamless AVAssetReader fallback (HDR, non-H264/HEVC, fragmented MP4, or VideoToolbox error).
+        players?.reset()
         var times = resumeTimes, decodedTimes: [Double] = [], visual = resumeVisual
         let extractor = VisualFeatureExtractor()
         var neuralRow = 0, visualRow = firstRow
@@ -188,6 +192,7 @@ enum MediaDecoder {
             try await frames(url: url, end: end, targets: combinedTargets) { target, pts, buffer in
                 try Task.checkCancellation()
                 if neuralRow < neuralTargets.count && target == neuralTargets[neuralRow] {
+                    players?.accept(neuralRow, buffer)
                     if let activeNeural {
                         var prepared = try sampleNeuralPrepared(buffer, roi: roi, rotation: media.rotation)
                         prepared.quality[5] = Float((pts * 1_000_000).rounded() / 1_000_000 - target)
@@ -246,6 +251,7 @@ enum MediaDecoder {
         resumeVisual: [Float],
         embeddingFrame: ((Double, Double, [Float], NeuralImageGeometry) throws -> Void)?,
         activeNeural: NeuralRallyRuntime?,
+        players: PlayerVideo?,
         measurement: @Sendable (Double, Int, Double) -> Void,
         progress: @Sendable (Double, String) -> Void,
         checkpoint: ([Double], [Double], [Float]) throws -> Void
@@ -292,6 +298,7 @@ enum MediaDecoder {
                 let visualRow = visualRowForCombined[combinedCursor]
 
                 if neuralRow >= 0 {
+                    players?.accept(neuralRow, buffer)
                     if let activeNeural {
                         let preparedFrame: (chw: [Float], quality: [Float], geometry: NeuralImageGeometry)
                         if let existing = cachedNeural {
@@ -402,6 +409,7 @@ enum MediaDecoder {
         visualRowForCombined: [Int],
         neuralRowForCombined: [Int],
         activeNeural: NeuralRallyRuntime?,
+        players: PlayerVideo?,
         measurement: @escaping @Sendable (Double, Int, Double) -> Void,
         progress: @escaping @Sendable (Double, String) -> Void,
         checkpoint: ([Double], [Double], [Float]) throws -> Void
@@ -469,6 +477,7 @@ enum MediaDecoder {
                             let neuralRow = neuralRowForCombined[combinedCursor]
                             let visualRow = visualRowForCombined[combinedCursor]
 
+                            if neuralRow >= 0 { players?.accept(neuralRow, buffer) }
                             if neuralRow >= 0, let activeNeural {
                                 let preparedFrame: (chw: [Float], quality: [Float], geometry: NeuralImageGeometry)
                                 if let existing = cachedNeural {
@@ -841,8 +850,8 @@ enum MediaDecoder {
     /// Keep only two decoded NV12 buffers, and process each target as soon as its
     /// bracketing source frame arrives. Repeated target selections intentionally
     /// reuse the same image, including at low or variable source frame rates.
-    private static func frames(url: URL, end: Double, targets: [Double],
-                               consume: (Double, Double, CVPixelBuffer) throws -> Void) async throws {
+    static func frames(url: URL, end: Double, targets: [Double], minimumPTS: Double? = nil,
+                       seekFrom: Double? = nil, consume: (Double, Double, CVPixelBuffer) throws -> Void) async throws {
         guard !targets.isEmpty else { return }
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AnalysisError.invalid("No video track") }
@@ -852,7 +861,12 @@ enum MediaDecoder {
         guard reader.canAdd(output) else { throw AnalysisError.invalid("Video decoder unavailable") }
         reader.add(output)
         // Read source PTS, never infer them from average FPS or seek per target.
-        // Starting at zero also preserves the prior frame for clipped windows.
+        // Rally analysis starts at zero. Sparse detector passes include pre-roll
+        // to retain the earlier side of the nearest-frame comparison.
+        if let seekFrom, seekFrom > 0 {
+            reader.timeRange = CMTimeRange(start: CMTime(seconds: seekFrom, preferredTimescale: 60000),
+                                           end: CMTime(seconds: end, preferredTimescale: 60000))
+        }
         guard reader.startReading() else { throw reader.error ?? AnalysisError.invalid("Video decode did not start") }
         defer { reader.cancelReading() }
         var previous: (Double, CVPixelBuffer)?, row = 0
@@ -860,6 +874,7 @@ enum MediaDecoder {
             try Task.checkCancellation()
             let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             guard pts.isFinite else { throw AnalysisError.invalid("Invalid frame timestamp") }
+            if let minimumPTS, pts < minimumPTS { continue }
             if pts >= end { break } // Same exclusive source-frame limit as Android.
             if let previous {
                 guard pts >= previous.0 else { throw AnalysisError.invalid("Unsorted decoded frame timestamps") }
@@ -967,7 +982,7 @@ enum MediaDecoder {
         return features
     }
 
-    private static func withNV12<T>(_ buffer: CVPixelBuffer,
+    static func withNV12<T>(_ buffer: CVPixelBuffer,
                                     _ body: (UnsafePointer<UInt8>, Int32, UnsafePointer<UInt8>, Int32, CGRect, Int32, Int32) throws -> T) throws -> T {
         let format = CVPixelBufferGetPixelFormatType(buffer)
         guard [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange].contains(format),

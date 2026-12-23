@@ -81,31 +81,7 @@ internal object ServingSideJson {
                     ))
                 }
             },
-        ).takeIf { output ->
-            listOf(FeatureSchema.MODEL_ID, RallyModels.F1, RallyModels.RECALL).any {
-                val identity = NeuralServingContract.identity(it)
-                output.modelId == identity.first && output.modelFingerprint == identity.second
-            } &&
-                output.featureVersion == SERVING_SIDE_FEATURE_VERSION &&
-                output.anchorContract == SERVING_SIDE_ANCHOR_CONTRACT &&
-                output.columns == SERVING_SIDE_FEATURE_COLUMNS &&
-                output.rows == output.candidates.size &&
-                output.rawFeatures.size == output.rows * output.columns &&
-                output.rawFeatures.all(Double::isFinite) &&
-                output.candidates.all { candidate ->
-                    candidate.id.isNotBlank() && candidate.anchor.isFinite() &&
-                        candidate.intervalStart.isFinite() && candidate.intervalEnd.isFinite() &&
-                        candidate.anchor == candidate.intervalStart &&
-                        candidate.intervalEnd > candidate.intervalStart &&
-                        candidate.nearProbability.isFinite() && candidate.nearProbability in 0.0..1.0 &&
-                        candidate.side != ServingSide.REVIEW &&
-                        (candidate.agreement == null || RallyModels.isValidAgreement(candidate.agreement)) &&
-                        candidate.allLabelsV2Evidence.modelId == FeatureSchema.ALL_LABELS_V2_MODEL_ID &&
-                        candidate.previousProductionEvidence.modelId == FeatureSchema.PREVIOUS_PRODUCTION_MODEL_ID &&
-                        validEvidence(candidate.allLabelsV2Evidence) &&
-                        validEvidence(candidate.previousProductionEvidence)
-                }
-        }?.let { output ->
+        ).takeIf(ServingSideOutput::hasValidContract)?.let { output ->
             output.copy(candidates = output.candidates.map { it.withNeuralRallyRecovery() })
         }
     }.getOrNull()
@@ -165,15 +141,6 @@ internal object ServingSideJson {
             json.getBoolean("crossesThreshold"), detection,
         )
     }
-
-    private fun validEvidence(value: ServingSideHeadEvidence): Boolean =
-        value.modelId.isNotBlank() && value.threshold.isFinite() && value.threshold in 0.0..1.0 &&
-            value.peakProbability.isFinite() && value.peakProbability in 0.0..1.0 &&
-            value.peakTime.isFinite() && value.peakTime >= 0 &&
-            (value.nearestDetection == null ||
-                (value.nearestDetection.time().isFinite() && value.nearestDetection.time() >= 0 &&
-                    value.nearestDetection.confidence().isFinite() &&
-                    value.nearestDetection.confidence() in 0f..1f))
 
     private fun encodeDoubles(values: DoubleArray): String = Base64.getEncoder().encodeToString(
         ByteBuffer.allocate(values.size * Double.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)

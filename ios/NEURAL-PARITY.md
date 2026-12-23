@@ -6,7 +6,7 @@ iOS offers the same three rally models as web and Android: **Maximum coverage ·
 
 - Each bundle pairs its own encoder, temporal head, scalar normalizer, and decoder, pinned by size and SHA-256 in [`models/distilled-large/ios-manifest.json`](../models/distilled-large/ios-manifest.json). Switching models runs only the selected bundle, reusing compatible AV base features without ever sharing image embeddings across variants.
 - Inference runs FP32 ONNX Runtime on CPU (GPU, Core ML, and Neural Engine are off and unqualified). Mac Simulator checks validate logic and short clips only; full-video speed, thermals, and device parity require physical iPhone/iPad runs.
-- New runs use full-frame ROI (saved projects keep their original ROI). Progress tracks source prep, video scan, audio features, encoder embeddings, rally inference, and score specialists separately. Every neural rally becomes a serving-side candidate; legacy serve/dead heads support scoring and optional side-switch inference without altering the neural rally list.
+- New runs use full-frame ROI (saved projects keep their original ROI). Progress tracks source prep, video scan, audio features, encoder embeddings, rally inference, and score specialists separately. Every neural rally becomes a serving-side candidate. The [player and ball model](TESTING.md#player-and-ball-scoring) and optional player appearance switches share 2 Hz player detections. Legacy serve/dead heads supply serve gates and fallback evidence without altering the neural rally list.
 
 ## Projects and schema v3 interchange
 

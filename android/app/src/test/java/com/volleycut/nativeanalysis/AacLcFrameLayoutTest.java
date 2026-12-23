@@ -14,6 +14,33 @@ public final class AacLcFrameLayoutTest {
                 ByteBuffer.wrap(new byte[]{0x11, (byte) 0x94}), 48000, 2).framesPerUnit());
     }
 
+    @Test public void readsZeroPaddedIndexedRateWithoutChangingCodecBuffer() {
+        ByteBuffer source = ByteBuffer.allocateDirect(20);
+        source.put(1, (byte) 0xff).put(2, (byte) 0x12).put(3, (byte) 0x10).put(18, (byte) 0xff);
+        source.position(2).limit(18);
+        ByteBuffer config = source.asReadOnlyBuffer();
+        assertEquals(new AacLcFrameLayout(44100, 2, 1024),
+                AacLcFrameLayout.parse(config, 44100, 2));
+        assertEquals(2, config.position());
+        assertEquals(18, config.limit());
+        assertNull(AacLcFrameLayout.parse(config, 48000, 2));
+        assertNull(AacLcFrameLayout.parse(config, 44100, 1));
+    }
+
+    @Test public void rejectsNonPaddingAtEveryOffsetAndTruncatedExplicitRate() {
+        byte[] bytes = new byte[16];
+        bytes[0] = 0x12;
+        bytes[1] = 0x10;
+        for (int i = 2; i < bytes.length; i++) {
+            bytes[i] = 1;
+            assertNull(AacLcFrameLayout.parse(ByteBuffer.wrap(bytes), 44100, 2));
+            bytes[i] = 0;
+        }
+        bytes[0] = 0x17;
+        bytes[1] = (byte) 0x80;
+        assertNull(AacLcFrameLayout.parse(ByteBuffer.wrap(bytes), 44100, 2));
+    }
+
     @Test public void readsExplicitFrequency() {
         long bits = (2L << 35) | (15L << 31) | (48000L << 7) | (2L << 3);
         byte[] config = new byte[5];

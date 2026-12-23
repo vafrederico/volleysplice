@@ -10,14 +10,20 @@ internal object SideSwitchJson {
     // Match the portable feedback numeric limit before decoding or allocating a matrix.
     private const val MAX_NUMERIC_VALUES = 25_000_000
 
-    /** Portable evidence may belong to an archived model; its data contract must still match. */
+    // An archived model can still supply evidence, provided its complete feature contract matches.
+    private fun supportedMatrix(version: String, contract: String, rows: Int, columns: Int): Boolean =
+        rows >= 0 && rows.toLong() * columns <= MAX_NUMERIC_VALUES && when (version) {
+            SIDE_SWITCH_FEATURE_VERSION ->
+                contract == SIDE_SWITCH_CANDIDATE_CONTRACT && columns == SIDE_SWITCH_FEATURE_COLUMNS
+            PLAYER_SWITCH_FEATURE_VERSION ->
+                contract == PLAYER_SWITCH_CANDIDATE_CONTRACT && columns == PlayerSwitch.COLUMNS
+            else -> false
+        }
+
     fun decodeFeedback(json: JSONObject, duration: Double): SideSwitchOutput {
         val features = json.getJSONObject("features")
         val rows = integer(features.get("rows"), "sideSwitch.features.rows")
         val columns = integer(features.get("columns"), "sideSwitch.features.columns")
-        require(columns == SIDE_SWITCH_FEATURE_COLUMNS && rows.toLong() * columns <= MAX_NUMERIC_VALUES) {
-            "sideSwitch.features has unsupported dimensions"
-        }
         val values = features.getJSONObject("values")
         val shape = values.getJSONArray("shape")
         require(values.get("encoding") == "base64" && values.get("dataType") == "float64" &&
@@ -119,10 +125,11 @@ internal object SideSwitchJson {
 
     fun decodeOutput(json: JSONObject): SideSwitchOutput? = runCatching {
         val candidatesJson = json.getJSONArray("candidates")
+        val version = text(json, "featureVersion")
+        val contract = text(json, "candidateContract")
         val rows = integer(json.get("rows"), "rows")
         val columns = integer(json.get("columns"), "columns")
-        require(columns == SIDE_SWITCH_FEATURE_COLUMNS && rows.toLong() * columns <= MAX_NUMERIC_VALUES &&
-            candidatesJson.length() <= rows)
+        require(supportedMatrix(version, contract, rows, columns) && candidatesJson.length() <= rows)
         val raw = json.get("features")
         require(raw is String)
         val bytes = canonicalBytes(raw, rows * columns * Double.SIZE_BYTES)
@@ -130,8 +137,8 @@ internal object SideSwitchJson {
         SideSwitchOutput(
             modelId = text(json, "modelId"),
             modelFingerprint = text(json, "modelFingerprint"),
-            featureVersion = text(json, "featureVersion"),
-            candidateContract = text(json, "candidateContract"),
+            featureVersion = version,
+            candidateContract = contract,
             rows = rows,
             columns = columns,
             features = DoubleArray(buffer.remaining()).also(buffer::get),
@@ -154,22 +161,27 @@ internal object SideSwitchJson {
 
     fun validOutput(value: SideSwitchOutput): Boolean =
         value.modelId.isNotBlank() && value.modelFingerprint.isNotBlank() &&
-            value.featureVersion == SIDE_SWITCH_FEATURE_VERSION &&
-            value.candidateContract == SIDE_SWITCH_CANDIDATE_CONTRACT &&
-            value.columns == SIDE_SWITCH_FEATURE_COLUMNS &&
-            value.rows >= 0 && value.rows.toLong() * value.columns <= MAX_NUMERIC_VALUES &&
+            supportedMatrix(value.featureVersion, value.candidateContract, value.rows, value.columns) &&
             value.features.size.toLong() == value.rows.toLong() * value.columns &&
             value.features.all(Double::isFinite) &&
             value.candidates.size <= value.rows &&
             value.candidates.map { it.id }.distinct().size == value.candidates.size &&
             value.candidates.all {
-                it.id.isNotBlank() && it.timestamp.isFinite() && it.timestamp >= 0 &&
+                (value.featureVersion != PLAYER_SWITCH_FEATURE_VERSION ||
+                    it.kind == SideSwitchCandidateKind.ADJACENT_RALLY_BOUNDARY) &&
+                    it.id.isNotBlank() && it.timestamp.isFinite() && it.timestamp >= 0 &&
                     it.probability.isFinite() && it.probability in 0.0..1.0 &&
                     it.sourceRangeIds.all(String::isNotBlank)
             }
 
     fun isCurrentOutput(value: SideSwitchOutput): Boolean = validOutput(value) &&
-        value.modelId == SIDE_SWITCH_MODEL_ID && value.modelFingerprint == SIDE_SWITCH_MODEL_FINGERPRINT
+        when (value.featureVersion) {
+            SIDE_SWITCH_FEATURE_VERSION ->
+                value.modelId == SIDE_SWITCH_MODEL_ID && value.modelFingerprint == SIDE_SWITCH_MODEL_FINGERPRINT
+            PLAYER_SWITCH_FEATURE_VERSION ->
+                value.modelId == PLAYER_SWITCH_MODEL_ID && value.modelFingerprint == PLAYER_SWITCH_MODEL_FINGERPRINT
+            else -> false
+        }
 
     private fun encodeStateOutput(value: AnalysisTypes.ProductionStateOutput) = JSONObject().apply {
         put("modelId", value.modelId())

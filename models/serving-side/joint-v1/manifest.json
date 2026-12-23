@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "id": "serving-side-joint-v1",
+  "policy": "primary-then-fallback-on-review",
+  "heads": {
+    "primary": {
+      "windowTicks": [
+        -5,
+        15
+      ],
+      "phaseOffsetTicks": 0,
+      "coverageTarget": 0.85,
+      "confidenceCutoff": 0.8525897879388634
+    },
+    "fallback": {
+      "windowTicks": [
+        0,
+        20
+      ],
+      "phaseOffsetTicks": 5,
+      "coverageTarget": 0.8,
+      "confidenceCutoff": 0.8713402639200895
+    }
+  },
+  "files": {
+    "ball": {
+      "name": "ball.onnx",
+      "sizeBytes": 139672,
+      "sha256": "34731b18ce8e0531aeacb77b232d1ecbc96bc41de0888772f98d22f54e3ef897"
+    },
+    "primary": {
+      "name": "primary.bin",
+      "sizeBytes": 18200,
+      "sha256": "b9d39f4151da2de0268c7f38214a7e7dec807a8575f71b288be98e7b634385b1"
+    },
+    "fallback": {
+      "name": "shift-primary-late.bin",
+      "sizeBytes": 18200,
+      "sha256": "b681de0a963f63efe0fc00790baf4dac8dfc12f294dd7138df63362ed4adca0b"
+    }
+  },
+  "playerDetector": {
+    "name": "player-appearance-fp32.onnx",
+    "sizeBytes": 399695,
+    "sha256": "fc8a0a4291c0e4726504cf94a56b81dc5a25ccd006a80b56fb4e8a350e19cbef"
+  },
+  "sampling": {
+    "playerHz": 2,
+    "ballHz": 10,
+    "ballAnchorRounding": "nearest-even",
+    "inclusiveBallTicks": [
+      -5,
+      20
+    ],
+    "tripletOffsets": [
+      -1,
+      0,
+      1
+    ],
+    "ballInput": "images",
+    "ballInputType": "uint8-bgr",
+    "ballInputShape": [
+      1,
+      3,
+      288,
+      512,
+      3
+    ],
+    "ballOutput": "peaks",
+    "ballOutputShape": [
+      1,
+      12,
+      3
+    ],
+    "peakCoordinates": [
+      960,
+      540
+    ]
+  },
+  "features": {
+    "columns": 758,
+    "order": [
+      "player",
+      "playerRank",
+      "ball",
+      "ballRank"
+    ],
+    "widths": [
+      288,
+      288,
+      91,
+      91
+    ],
+    "rankPopulation": "all-candidates-in-recording-per-head",
+    "rank": "(oneBasedMidrank - 0.5) / count - 0.5"
+  },
+  "classifier": {
+    "encoding": "float64-big-endian",
+    "order": [
+      "intercept",
+      "mean",
+      "scale",
+      "weights"
+    ],
+    "standardizedClip": [
+      -4,
+      4
+    ],
+    "activation": "sigmoid",
+    "nearAtOrAbove": 0.5,
+    "accept": "max(pNear, 1 - pNear) >= confidenceCutoff"
+  }
+}
