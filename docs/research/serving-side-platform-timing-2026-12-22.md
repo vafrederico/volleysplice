@@ -26,6 +26,23 @@ Each column reports its own median. Scoring begins at the end of rally inference
 - Repeating a cached analysis produced identical hashes on 1080p60 with switches off and 540p30 with switches on. The repeat regenerates player samples from video when only encoder features are cached. Blocking the player graph restored both earlier outputs. Blocking the ball graph alone restored earlier serving and retained player-based switches. Balanced and Legacy also ran joint scoring on 540p30.
 - To reproduce, use the same authorized source on each revision. In `prod`, run `npm run prepare-assets`, set `WEB_BENCH_INPUT`, `WEB_BENCH_BROWSER` and `WEB_BENCH_HARNESS` as described in [the runner](../../prod/scripts/benchmark-analysis.mjs), then run `node scripts/benchmark-analysis.mjs`. Set `WEB_BENCH_SIDE_SWITCH` to `0` or `1`. Use separate runs for `WEB_BENCH_CACHE=1` or `WEB_BENCH_MISSING_DETECTOR=player` or `ball`. Keep raw logs outside Git.
 
+## Physical iPad with optimized iOS builds
+
+The iPad Air (M3, iPadOS 27.2.1) ran signed ARM64 Release builds of the earlier and current pipelines with Swift `-O` and native `-O3`. Both used Maximum coverage and the same two full-length clips as the simulator. Each trial launched a new process and used an empty analysis cache. Timing includes source fingerprinting, decoding, detection and scoring. It excludes installation, app launch, project serialization and export.
+
+| Full clip | Switches | Prior (s) | Joint (s) | Change | Prior reviews | Joint reviews |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1080p60 HEVC | Off | 9.921 | 9.455 | −4.7% | 0 / 6 | 0 / 6 |
+| 1080p60 HEVC | On | 11.687 | 9.451 | −19.1% | 0 / 6 | 0 / 6 |
+| 540p30 AVC | Off | 1.959 | 2.663 | +36.0% | 6 / 8 | 4 / 8 |
+| 540p30 AVC | On | 2.206 | 2.684 | +21.7% | 6 / 8 | 4 / 8 |
+
+Each cell reports the median of five runs. Six additional runs occurred immediately after installation. The earlier build ran SD first (3.977, 3.541 and 2.279 s), and the joint build ran HD first (8.978, 9.097 and 8.948 s). These first launches used different clips, so the table excludes them. All 46 runs stayed in the nominal thermal state. Enabling switches changed the joint median by −0.004 s on HD and +0.020 s on SD, within run-to-run variation. The model selected none of the three HD or five SD gaps. Neither clip tests detection of a true side change.
+
+Both iPad builds produced identical rally probabilities. All 14 shared serving decisions matched the simulator for each build. The simulator also marked an HD start at 120.125 s for review. On the iPad, only the last two of 485 samples crossed the rally threshold at the end of the clip. The [decoder](../../ios/Sources/VolleyCore/NeuralRallyContract.swift) requires four samples or a peak of at least 0.90. The peak was 0.518. This difference occurs before serving inference. On SD, three reviews became automatic far-side calls and one far-side call became a review. These counts measure review workload, not accuracy.
+
+A separate run through the iPad interface reproduced the SD benchmark's rally, serving and switch outputs. Playback worked and a manual serving edit persisted after relaunch. The exported 75.25 s H.264 video with AAC audio and a score overlay decoded fully. All eight embedded chapter times and titles matched the accompanying text file.
+
 ## iOS Release on the Macbox simulator
 
 The paired tests used the same iOS simulator and source clips with optimizations enabled in the app and hosted tests (`-O` Swift, `-O3` native code). They start with empty analysis caches. Elapsed time includes source fingerprinting, decoding, feature generation, rally inference, serving and any requested switch scoring. It excludes simulator startup, project serialization and export. Small differences between runs do not establish a speed advantage.
@@ -43,7 +60,7 @@ The previous version ran `serving-side-centered-recall-v1` and, when enabled, `s
 
 HD uses HEVC and SD uses AVC. SD entries are medians of three fresh trials per version. The HD comparison has one trial per configuration. With switching off, HD stayed near the previous total, and the SD median increased by 1.10 s. With switching on, HD took 11.36 s less and SD took 0.74 s more. The new switch model scored four HD gaps and five SD gaps, selecting none. The slightly lower joint totals with switching on are consistent with run-to-run noise. The SD scoring medians were 2.565 s off and 2.649 s on.
 
-The iOS run had seven HD starts, including one near the end of the clip that was absent on Android and web. The eight SD starts also differed in timing across platforms. All prior and joint iOS runs on each full clip had identical rally anchors, so use the within-platform comparison for speed. Changes in the number of reviews on these clips are descriptive and do not measure correctness.
+The simulator had seven HD starts, including one near the end of the clip that was absent on iPad, Android and web. The eight SD starts also differed in timing across platforms. The earlier and joint builds agreed on rally anchors within each environment, so compare their speeds within that environment. Changes in the number of reviews on these clips are descriptive and do not measure correctness.
 
 During profiling, a single worker took 62.97 s on 1080p60 versus 63.79 s for the old build. Both returned seven starts and one review. The first 540p30 baseline took 7.94 s, including 1.46 s of scoring. With one detector worker the first joint version took 11.70 s, including 5.13 s of scoring. That regression motivated parallel execution of independent ball triplets. Player detection remains sequential because it needs the preceding frame.
 
