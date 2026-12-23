@@ -359,9 +359,8 @@ struct EditorWorkspace: View {
         navigateDeck(to: time, end: deckPlaybackRange.endMs)
     }
     private func deckNextReview() {
-        guard RallyReview.canAdvance(focus: deck.focus, selected: currentGroup, queue: deckQueue) else { return }
-        guard let next = deckQueue.first(where: { $0.id != deck.focus?.id && $0.startMs >= playheadMs }) ??
-                deckQueue.first(where: { $0.id != deck.focus?.id }) ?? deckQueue.first else { return }
+        guard let next = RallyReview.nextReview(focus: deck.focus, selected: currentGroup,
+                                                rallies: rallyGroups, queue: deckQueue) else { return }
         stage = .rallies; visitReview(next)
     }
     private func deckResumeReview() {
@@ -372,7 +371,7 @@ struct EditorWorkspace: View {
     }
     private func deckNeighbor(_ direction: Int) {
         guard let group = currentGroup,
-              let next = RallyReview.neighbor(of: group, direction: direction, rallies: rallyGroups, effectiveIds: keptIds) else { return }
+              let next = RallyReview.neighbor(of: group, direction: direction, rallies: rallyGroups) else { return }
         navigateDeck(to: next.keepStartMs, end: next.keepEndMs)
         deck.edit(next, queue: deckQueue)
     }

@@ -35,6 +35,23 @@ public enum RallyReview {
         }
     }
 
+    /// Advance in displayed rally order, even when playback has already entered
+    /// the next rally's padding. Unattached reviews keep their source-time position.
+    public static func nextReview(focus: RallyReviewStop?, selected: EditableRallyGroup?,
+                                  rallies: [EditableRallyGroup], queue: [RallyReviewStop]) -> RallyReviewStop? {
+        guard canAdvance(focus: focus, selected: selected, queue: queue) else { return nil }
+        let indices = Dictionary(uniqueKeysWithValues: rallies.enumerated().map { ($1.id, $0) })
+        func position(_ rallyId: String?, _ startMs: Int64, _ id: String) -> (Int, Int64, String) {
+            if let rallyId, let index = indices[rallyId] { return (index, rallies[index].keepStartMs, id) }
+            let next = rallies.firstIndex { $0.keepStartMs > startMs } ?? rallies.count
+            return (next, startMs, id)
+        }
+        let current = position(selected?.id ?? focus?.rallyId, focus?.startMs ?? -1, focus?.id ?? "")
+        let ordered = queue.map { (key: position($0.rallyId, $0.startMs, $0.id), stop: $0) }
+            .sorted { $0.key < $1.key }
+        return (ordered.first { $0.key > current } ?? ordered.first)?.stop
+    }
+
     public static func queue(presentation p: EditorPresentation, ignored: [IgnoredSourceInterval]) -> [RallyReviewStop] {
         var stops: [String: RallyReviewStop] = [:]
         func add(_ rally: EditableRallyGroup?, _ stop: RallyReviewStop) {
@@ -105,15 +122,20 @@ public enum RallyReview {
     public static func retained(_ rally: EditableRallyGroup, effectiveIds: Set<String>) -> Bool {
         rally.cuts.contains { $0.included && effectiveIds.contains($0.id) }
     }
-    public static func neighbor(of rally: EditableRallyGroup, direction: Int, rallies: [EditableRallyGroup], effectiveIds: Set<String>) -> EditableRallyGroup? {
-        guard let index = rallies.firstIndex(where: { $0.id == rally.id }) else { return nil }
-        if direction < 0 { return rallies.prefix(index).last { retained($0, effectiveIds: effectiveIds) } }
-        return rallies.dropFirst(index + 1).first { retained($0, effectiveIds: effectiveIds) }
+    /// A pending serve does not invalidate the rally's current Keep/Remove choice.
+    public static func selectedDecision(for rally: EditableRallyGroup, queue: [RallyReviewStop], effectiveIds: Set<String>) -> Bool? {
+        if let stop = pending(for: rally, queue: queue), stop.clipReview || !stop.cleanupIds.isEmpty { return nil }
+        return retained(rally, effectiveIds: effectiveIds)
     }
-    public static func context(for rally: EditableRallyGroup, rallies: [EditableRallyGroup], effectiveIds: Set<String>, bounds: TimeRange,
+    public static func neighbor(of rally: EditableRallyGroup, direction: Int, rallies: [EditableRallyGroup]) -> EditableRallyGroup? {
+        guard let index = rallies.firstIndex(where: { $0.id == rally.id }) else { return nil }
+        let adjacent = index + direction
+        return rallies.indices.contains(adjacent) ? rallies[adjacent] : nil
+    }
+    public static func context(for rally: EditableRallyGroup, rallies: [EditableRallyGroup], bounds: TimeRange,
                                includeTimeMs: Int64? = nil) -> TimeRange {
-        let previous = neighbor(of: rally, direction: -1, rallies: rallies, effectiveIds: effectiveIds)
-        let next = neighbor(of: rally, direction: 1, rallies: rallies, effectiveIds: effectiveIds)
+        let previous = neighbor(of: rally, direction: -1, rallies: rallies)
+        let next = neighbor(of: rally, direction: 1, rallies: rallies)
         let start = max(bounds.startMs, min(rally.coreStartMs - 8_000, rally.keepStartMs, includeTimeMs ?? Int64.max,
                                             previous.map { $0.keepStartMs - 2_000 } ?? Int64.max))
         let end = min(bounds.endMs, max(rally.coreEndMs + 8_000, rally.keepEndMs, next.map { $0.keepEndMs + 2_000 } ?? Int64.min))

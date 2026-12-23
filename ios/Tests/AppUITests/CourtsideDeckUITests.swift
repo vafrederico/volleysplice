@@ -13,6 +13,40 @@ final class CourtsideDeckUITests: XCTestCase {
         XCTAssertTrue(app.buttons["workspace-rallies-tab"].waitForExistence(timeout: 30))
         return app
     }
+    @MainActor func testKeepSelectionSurvivesPreviousAndNextRally() {
+        let app = launch(); defer { app.terminate() }
+        let keep = app.buttons.matching(NSPredicate(format: "label == %@", "Keep")).firstMatch
+        let remove = app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch
+        // Rally 2 needs clip review. Rally 1 is kept automatically.
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 10))
+        XCTAssertTrue(keep.exists && remove.exists)
+        XCTAssertFalse(keep.isSelected || remove.isSelected)
+        keep.tap()
+        XCTAssertTrue(keep.isSelected)
+        app.buttons["Previous rally"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keep.isSelected)
+        app.buttons["Next rally"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keep.isSelected)
+    }
+    @MainActor func testPreviousRallyReturnsToRemovedRallyAfterNextReview() {
+        let app = launch(); defer { app.terminate() }
+        let remove = app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 10))
+        remove.tap()
+        XCTAssertTrue(remove.isSelected)
+        app.buttons["Next review"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 3"].waitForExistence(timeout: 5))
+        app.buttons["Previous rally"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isSelected)
+        app.buttons["Previous rally"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 1"].waitForExistence(timeout: 5))
+        app.buttons["Next rally"].tap()
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isSelected)
+    }
     @MainActor func testRalliesIsDefaultAndTeamEditsAreSharedWithFullEditor() {
         let app = launch(); defer { app.terminate() }
         XCTAssertTrue(app.buttons["workspace-rallies-tab"].isSelected)

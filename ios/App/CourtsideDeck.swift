@@ -457,12 +457,10 @@ struct CourtsideDeckWorkspace<Video: View>: View {
         }
     }
     private var decisions: some View {
-        CourtsideDecisionRow(selected: decisionSelected(keep: true) ? true : decisionSelected(keep: false) ? false : nil, onDecision: onDecision)
+        CourtsideDecisionRow(selected: rally.flatMap {
+            RallyReview.selectedDecision(for: $0, queue: queue, effectiveIds: presentation.keptIds)
+        }, onDecision: onDecision)
             .accessibilityIdentifier("deckDecisions")
-    }
-    private func decisionSelected(keep: Bool) -> Bool {
-        guard let rally, rally.cutIds.isSubset(of: draft.reviewedCutIds) else { return false }
-        return keep ? rally.cuts.allSatisfy(\.included) : rally.cuts.allSatisfy { !$0.included }
     }
     @ViewBuilder private var serveChoices: some View {
         if score.enabled {
@@ -490,7 +488,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
             onNeighbor: onNeighbor, onReview: onReview)
     }
     private func neighbor(_ direction: Int) -> EditableRallyGroup? {
-        rally.flatMap { RallyReview.neighbor(of: $0, direction: direction, rallies: rallies, effectiveIds: presentation.keptIds) }
+        rally.flatMap { RallyReview.neighbor(of: $0, direction: direction, rallies: rallies) }
     }
     private var browser: some View {
         VStack(spacing: 4) {
@@ -657,7 +655,7 @@ struct CourtsideTimeline: View {
             CoreTrimSurface(core: .init(startMs: selected.coreStartMs, endMs: selected.coreEndMs),
                 kept: .init(startMs: selected.keepStartMs, endMs: selected.keepEndMs), bounds: bounds, playhead: playhead,
                 startLabel: "Trim rally start", endLabel: "Trim rally end", startIdentifier: "deckTrimStart", endIdentifier: "deckTrimEnd",
-                contextWindow: RallyReview.context(for: selected, rallies: rallies, effectiveIds: effectiveIds, bounds: bounds,
+                contextWindow: RallyReview.context(for: selected, rallies: rallies, bounds: bounds,
                     includeTimeMs: switchTime),
                 halfHeightHandles: true,
                 onTrim: onTrim) { scale in
@@ -665,26 +663,26 @@ struct CourtsideTimeline: View {
                 }
                 .id(selected.cutIds.sorted())
             HStack {
-                if let previous = RallyReview.neighbor(of: selected, direction: -1, rallies: rallies, effectiveIds: effectiveIds) {
+                if let previous = RallyReview.neighbor(of: selected, direction: -1, rallies: rallies) {
                     Button("Previous · \(deckTime(previous.coreStartMs))") { onSeek(previous.keepStartMs) }
-                        .accessibilityLabel("Previous retained rally at \(deckTime(previous.coreStartMs))")
+                        .accessibilityLabel("Previous rally at \(deckTime(previous.coreStartMs))")
                 }
                 Spacer(minLength: 0)
-                if let next = RallyReview.neighbor(of: selected, direction: 1, rallies: rallies, effectiveIds: effectiveIds) {
+                if let next = RallyReview.neighbor(of: selected, direction: 1, rallies: rallies) {
                     Button("Next · \(deckTime(next.coreStartMs))") { onSeek(next.keepStartMs) }
-                        .accessibilityLabel("Next retained rally at \(deckTime(next.coreStartMs))")
+                        .accessibilityLabel("Next rally at \(deckTime(next.coreStartMs))")
                 }
             }.font(.system(size: 11)).buttonStyle(.plain)
         }
     }
     private func track(_ scale: RallyTrimScale) -> some View {
         let window = scale.window
+        let previous = RallyReview.neighbor(of: selected, direction: -1, rallies: rallies)
+        let next = RallyReview.neighbor(of: selected, direction: 1, rallies: rallies)
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8).fill(EditorPalette.rail.opacity(0.45)).contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in onSeek(scale.time(atX: gesture.location.x)) })
-            ForEach(rallies.filter { $0.id == selected.id ||
-                $0.id == RallyReview.neighbor(of: selected, direction: -1, rallies: rallies, effectiveIds: effectiveIds)?.id ||
-                $0.id == RallyReview.neighbor(of: selected, direction: 1, rallies: rallies, effectiveIds: effectiveIds)?.id }, id: \.id) { rally in
+            ForEach([previous, selected, next].compactMap { $0 }, id: \.id) { rally in
                 let active = rally.id == selected.id
                 ForEach(rally.cuts, id: \.id) { cut in
                     let removed = !cut.included || removedIds.contains(cut.id)

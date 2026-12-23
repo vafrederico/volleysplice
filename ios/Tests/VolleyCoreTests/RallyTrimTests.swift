@@ -59,7 +59,7 @@ final class RallyTrimTests: XCTestCase {
             cut.keepStartMs = cut.coreStartMs - padding; cut.keepEndMs = cut.coreEndMs + padding
             let rally = EditableRallyGroup(cuts: [cut])
             let core = TimeRange(startMs: cut.coreStartMs, endMs: cut.coreEndMs)
-            let context = RallyReview.context(for: rally, rallies: [rally], effectiveIds: [cut.id], bounds: bounds)
+            let context = RallyReview.context(for: rally, rallies: [rally], bounds: bounds)
             let scale = RallyTrimScale(core: core, bounds: bounds, width: 306, context: context)
             let handles = scale.handles(for: core, spreadForTouch: false)
             XCTAssertFalse(handles.spreadForTouch)

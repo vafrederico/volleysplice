@@ -11,6 +11,65 @@ final class RallyReviewTests: XCTestCase {
     private func presentation(_ draft: EditorDraft, cleanup: [SuppressionRegion] = []) -> EditorPresentation {
         .init(draft: draft, suggestions: cleanup, bounds: bounds, durationMs: bounds.endMs)
     }
+    func testDecisionSelectionFollowsRallyAcrossServeOnlyAndClipReviews() throws {
+        var draft = EditorDraft(sourceRevision: "synthetic", cuts: [
+            .init(id: "ready", coreStartMs: 1_000, coreEndMs: 4_000),
+            .init(id: "serve", coreStartMs: 12_000, coreEndMs: 16_000),
+            cut("clip", 25_000, 30_000),
+            .init(id: "cleanup", coreStartMs: 40_000, coreEndMs: 45_000)
+        ])
+        draft.scoreTracking = try ScoreTracking(serveMarkers: [
+            .init(id: "s", timestampMs: 12_000, side: .review, rallyId: "serve")
+        ]).jsonValue()
+        let cleanup = SuppressionRegion(id: "c", logicalId: "c", startMs: 41_000, endMs: 42_000, eligiblePolicyIds: ["aggressive"])
+        let p = presentation(draft, cleanup: [cleanup])
+        let queue = RallyReview.queue(presentation: p, ignored: [])
+        func selection(_ rally: EditableRallyGroup) -> Bool? {
+            RallyReview.selectedDecision(for: rally, queue: queue, effectiveIds: p.keptIds)
+        }
+        let ready = try XCTUnwrap(p.groups.first { $0.id == "ready" })
+        let serve = try XCTUnwrap(RallyReview.neighbor(of: ready, direction: 1, rallies: p.groups))
+        XCTAssertEqual(serve.id, "serve")
+        XCTAssertEqual(selection(serve), true)
+        XCTAssertFalse(RallyReview.canAdvance(focus: nil, selected: serve, queue: queue))
+        let previous = try XCTUnwrap(RallyReview.neighbor(of: serve, direction: -1, rallies: p.groups))
+        XCTAssertEqual(selection(previous), true)
+        XCTAssertNil(selection(try XCTUnwrap(p.groups.first { $0.id == "clip" })))
+        XCTAssertNil(selection(try XCTUnwrap(p.groups.first { $0.id == "cleanup" })))
+    }
+    func testNextReviewAfterRemovalFollowsRallyOrderThroughOverlappingPadding() throws {
+        var a = cut("a", 10_000, 14_000), b = cut("b", 17_750, 20_000)
+        a.keepEndMs = 16_000
+        b.keepStartMs = 15_750
+        var draft = EditorDraft(sourceRevision: "synthetic", cuts: [a, b, cut("c", 30_000, 35_000)])
+        draft.scoreTracking = try ScoreTracking(serveMarkers: [
+            .init(id: "s", timestampMs: b.coreStartMs, side: .review, rallyId: b.id)
+        ]).jsonValue()
+        let initial = presentation(draft)
+        let focus = try XCTUnwrap(RallyReview.queue(presentation: initial, ignored: []).first)
+        draft = RallyReview.decide(draft, rally: initial.groups[0], cleanup: [], keep: false)
+        let p = presentation(draft)
+        let queue = RallyReview.queue(presentation: p, ignored: [])
+        let next = try XCTUnwrap(RallyReview.nextReview(focus: focus, selected: p.groups[0], rallies: p.groups, queue: queue))
+        XCTAssertLessThan(next.startMs, p.groups[0].keepEndMs)
+        XCTAssertEqual(next.rallyId, b.id)
+        XCTAssertTrue(next.clipReview)
+        XCTAssertEqual(next.serveIds, ["s"])
+        let previous = try XCTUnwrap(RallyReview.neighbor(of: p.groups[1], direction: -1, rallies: p.groups))
+        XCTAssertEqual(previous.id, a.id)
+        XCTAssertEqual(RallyReview.selectedDecision(for: previous, queue: queue, effectiveIds: p.keptIds), false)
+        XCTAssertNil(RallyReview.nextReview(focus: next, selected: p.groups[1], rallies: p.groups, queue: queue))
+
+        draft = RallyReview.decide(draft, rally: p.groups[1], cleanup: [], keep: true)
+        let updated = presentation(draft)
+        let remaining = RallyReview.queue(presentation: updated, ignored: [])
+        XCTAssertEqual(RallyReview.nextReview(focus: nil, selected: updated.groups[0], rallies: updated.groups,
+                                              queue: remaining)?.rallyId, b.id, "Serve-only review must remain reachable")
+        draft = RallyReview.decide(draft, rally: updated.groups[2], cleanup: [], keep: true)
+        let last = presentation(draft)
+        XCTAssertEqual(RallyReview.nextReview(focus: nil, selected: last.groups[2], rallies: last.groups,
+                                              queue: RallyReview.queue(presentation: last, ignored: []))?.rallyId, b.id)
+    }
     func testNextReviewWaitsForClipCleanupAndEveryServingDecision() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000), cut("b", 30_000, 35_000)])
         draft.scoreTracking = try ScoreTracking(serveMarkers: [
@@ -75,6 +134,10 @@ final class RallyReviewTests: XCTestCase {
         XCTAssertTrue(queue[0].clipReview)
         XCTAssertEqual(queue[0].cleanupIds, ["c"])
         XCTAssertEqual(queue[0].serveIds, ["inside"])
+        XCTAssertEqual(RallyReview.nextReview(focus: queue[0], selected: nil, rallies: presentation(draft).groups,
+                                              queue: Array(queue.dropFirst()))?.id, "cleanup-gap")
+        XCTAssertEqual(RallyReview.nextReview(focus: queue[1], selected: nil, rallies: presentation(draft).groups,
+                                              queue: [queue[0], queue[2]])?.id, "serve-orphan")
     }
     func testFullyIgnoredEvidenceNeverEntersQueueButPartiallyVisibleWorkDoes() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000), cut("b", 30_000, 35_000)])
@@ -116,13 +179,12 @@ final class RallyReviewTests: XCTestCase {
         XCTAssertTrue(draft.reviewedCutIds.isEmpty)
         XCTAssertEqual(navigation.focus?.id, "rally-a")
     }
-    func testNeighborsSkipRemovedAndFullyExcludedAndContextRetainsThem() {
+    func testNeighborsAndTimelineIncludeRemovedAndFullyExcludedRallies() {
         let groups = [cut("a", 3_000, 6_000), cut("removed", 10_000, 12_000, included: false),
                       cut("selected", 20_000, 23_000), cut("excluded", 30_000, 33_000), cut("z", 42_000, 45_000)].map { EditableRallyGroup(cuts: [$0]) }
-        let effective: Set<String> = ["a", "selected", "z"]
-        XCTAssertEqual(RallyReview.neighbor(of: groups[2], direction: -1, rallies: groups, effectiveIds: effective)?.id, "a")
-        XCTAssertEqual(RallyReview.neighbor(of: groups[2], direction: 1, rallies: groups, effectiveIds: effective)?.id, "z")
-        XCTAssertEqual(RallyReview.context(for: groups[2], rallies: groups, effectiveIds: effective, bounds: bounds), .init(startMs: 0, endMs: 47_000))
+        XCTAssertEqual(RallyReview.neighbor(of: groups[2], direction: -1, rallies: groups)?.id, "removed")
+        XCTAssertEqual(RallyReview.neighbor(of: groups[2], direction: 1, rallies: groups)?.id, "excluded")
+        XCTAssertEqual(RallyReview.context(for: groups[2], rallies: groups, bounds: bounds), .init(startMs: 8_000, endMs: 35_000))
     }
     func testMissingRangeClipsToUnoccupiedGapAndCannotCrossIgnoredTime() {
         let occupied: [TimeRange] = [.init(startMs: 10_000, endMs: 15_000), .init(startMs: 19_000, endMs: 21_000), .init(startMs: 24_000, endMs: 28_000)]
@@ -152,6 +214,10 @@ final class RallyReviewTests: XCTestCase {
         for keep in [true, false] {
             let manualOnly = RallyReview.decide(draft, rally: .init(cuts: [manual]), cleanup: [], keep: keep)
             XCTAssertTrue(manualOnly.reviewedCutIds.isEmpty)
+            let p = presentation(manualOnly)
+            let group = try XCTUnwrap(p.groups.first { $0.cutIds.contains(manual.id) })
+            XCTAssertEqual(RallyReview.selectedDecision(for: group, queue: RallyReview.queue(presentation: p, ignored: []),
+                                                        effectiveIds: p.keptIds), keep)
             try manualOnly.validate(durationMs: bounds.endMs)
             let mixed = RallyReview.decide(draft, rally: .init(cuts: draft.cuts), cleanup: [], keep: keep)
             XCTAssertEqual(mixed.reviewedCutIds, [inferred.id])
@@ -182,14 +248,14 @@ final class RallyReviewTests: XCTestCase {
     }
     func testHourLongGapsKeepBothNeighborsAtTrueSourceTime() {
         let groups = [cut("a", 1_000, 6_000), cut("b", 3_600_000, 3_605_000), cut("c", 7_200_000, 7_205_000)].map { EditableRallyGroup(cuts: [$0]) }
-        let window = RallyReview.context(for: groups[1], rallies: groups, effectiveIds: ["a", "b", "c"], bounds: .init(startMs: 0, endMs: 8_000_000))
+        let window = RallyReview.context(for: groups[1], rallies: groups, bounds: .init(startMs: 0, endMs: 8_000_000))
         XCTAssertEqual(window, .init(startMs: 0, endMs: 7_207_000))
         let scale = RallyTrimScale(core: .init(startMs: 3_600_000, endMs: 3_605_000), bounds: .init(startMs: 0, endMs: 8_000_000), width: 306, context: window)
         XCTAssertEqual(scale.window, window)
         XCTAssertEqual(scale.x(3_601_000) - scale.x(3_600_000), scale.x(2_001_000) - scale.x(2_000_000), accuracy: 0.000001)
         XCTAssertFalse(scale.handles(for: .init(startMs: 3_600_000, endMs: 3_605_000), spreadForTouch: false).spreadForTouch)
-        XCTAssertEqual(RallyReview.neighbor(of: groups[1], direction: -1, rallies: groups, effectiveIds: ["a", "b", "c"])?.id, "a")
-        XCTAssertEqual(RallyReview.context(for: groups[1], rallies: groups, effectiveIds: ["b"], bounds: .init(startMs: 0, endMs: 8_000_000)), .init(startMs: 3_592_000, endMs: 3_613_000))
+        XCTAssertEqual(RallyReview.neighbor(of: groups[1], direction: -1, rallies: groups)?.id, "a")
+        XCTAssertEqual(RallyReview.context(for: groups[1], rallies: [groups[1]], bounds: .init(startMs: 0, endMs: 8_000_000)), .init(startMs: 3_592_000, endMs: 3_613_000))
     }
     func testSelectedCoreIsCenteredWithUnequalNeighborGapsAndPadding() {
         var selected = cut("selected", 50_000, 55_000)
@@ -200,7 +266,7 @@ final class RallyReviewTests: XCTestCase {
         next.keepStartMs = 60_000; next.keepEndMs = 69_000
         let groups = [previous, selected, next].map { EditableRallyGroup(cuts: [$0]) }
         let bounds = TimeRange(startMs: 0, endMs: 120_000)
-        let context = RallyReview.context(for: groups[1], rallies: groups, effectiveIds: ["previous", "selected", "next"], bounds: bounds)
+        let context = RallyReview.context(for: groups[1], rallies: groups, bounds: bounds)
         XCTAssertEqual(context, .init(startMs: 16_000, endMs: 89_000))
         let scale = RallyTrimScale(core: .init(startMs: 50_000, endMs: 55_000), bounds: bounds, width: 306, context: context)
         XCTAssertEqual(scale.x(52_500), scale.width / 2, accuracy: 0.000001)
@@ -208,7 +274,7 @@ final class RallyReviewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(context.endMs, next.keepEndMs)
         XCTAssertEqual(scale.x(51_000) - scale.x(50_000), scale.x(31_000) - scale.x(30_000), accuracy: 0.000001)
         for rallies in [Array(groups.prefix(2)), Array(groups.suffix(2))] {
-            let window = RallyReview.context(for: groups[1], rallies: rallies, effectiveIds: ["previous", "selected", "next"], bounds: bounds)
+            let window = RallyReview.context(for: groups[1], rallies: rallies, bounds: bounds)
             XCTAssertEqual(window.startMs + window.endMs, selected.coreStartMs + selected.coreEndMs)
         }
     }
