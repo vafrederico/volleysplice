@@ -3547,6 +3547,17 @@ private fun EditorScreen(
             }
         }
     }
+    // Keep the selected suffix, including .fcpxml, in the system save picker.
+    val timelineLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        exportRequests.consume(EditorExportKind.TIMELINE, project.id, uri, exportRequestStore) { request, destination ->
+            exportContext.contentResolver.openOutputStream(destination, "wt")!!.bufferedWriter().use {
+                it.write((request as PendingEditorExport.Text).text)
+            }
+        }
+    }
+    var timelineStatus by remember(project.id) { mutableStateOf<String?>(null) }
     val feedbackSaveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -3577,6 +3588,16 @@ private fun EditorScreen(
         }
     }
 
+    fun requestTimeline(format: TimelineFormat) {
+        timelineStatus = null
+        val intervals = finalIntervals.toList()
+        exportRequests.prepare(EditorExportKind.TIMELINE, project.id, exportRequestStore) {
+            val source = readTimelineSource(exportContext, seed)
+            PendingEditorExport.Text(EditorExportKind.TIMELINE, project.id, source.filename(format),
+                source.render(format, intervals))
+        }
+    }
+
     fun requestProjectBackup() {
         feedbackSaveError = null
         val requestedDraft = draft
@@ -3592,6 +3613,7 @@ private fun EditorScreen(
             try {
                 when (request.kind) {
                     EditorExportKind.VIDEO -> exportLauncher.launch(request.filename)
+                    EditorExportKind.TIMELINE -> timelineLauncher.launch(request.filename)
                     EditorExportKind.CHAPTERS -> youtubeChaptersLauncher.launch(request.filename)
                     EditorExportKind.PROJECT -> feedbackSaveLauncher.launch(request.filename)
                 }
@@ -3603,6 +3625,7 @@ private fun EditorScreen(
     LaunchedEffect(exportRequests.outcome.value?.sequence) {
         exportRequests.outcome.value?.let { result ->
             if (result.projectId == project.id) when (result.kind) {
+                EditorExportKind.TIMELINE -> timelineStatus = result.message
                 EditorExportKind.CHAPTERS -> youtubeChaptersStatus = result.message
                 EditorExportKind.PROJECT -> {
                     message = result.message
@@ -3925,6 +3948,23 @@ private fun EditorScreen(
             }
         }
     }
+    val timelineOptions: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (sourceAvailable == false) "Reconnect the recording to read its frame rate."
+                else "Cuts only. Relink the original recording in your editor if prompted.", color = Muted, fontSize = 12.sp)
+            for (format in TimelineFormat.entries) {
+                val legacy = format == TimelineFormat.XML
+                OutlinedButton(
+                    enabled = finalIntervals.isNotEmpty() && sourceAvailable != false && !feedbackExporting,
+                    onClick = { requestTimeline(format) },
+                    modifier = Modifier.fillMaxWidth().testTag("export-${format.extension}"),
+                ) { Text(if (legacy) "Save XML" else "Save FCPXML") }
+                Text(if (legacy) "Premiere Pro, Resolve, Filmora and OpenShot" else "Final Cut Pro for Mac and Resolve",
+                    color = Muted, fontSize = 12.sp)
+            }
+            timelineStatus?.let { Text(it, color = Ink, fontSize = 12.sp) }
+        }
+    }
     val compactExport: @Composable () -> Unit = {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
             .testTag("editor-export-workspace"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -3944,6 +3984,8 @@ private fun EditorScreen(
                     OutlinedButton(enabled = !feedbackExporting, onClick = {
                         requestProjectBackup()
                     }, modifier = Modifier.fillMaxWidth()) { Text(if (feedbackExporting) "Saving project…" else "Save project") }
+                    Text("Editing timeline", fontWeight = FontWeight.SemiBold)
+                    timelineOptions()
                     if (exportPending) TextButton(
                         onClick = {
                             context.startService(Intent(context, ExportService::class.java)
@@ -4323,6 +4365,7 @@ private fun EditorScreen(
                                 }
                             },
                             projectOption = {
+                                SectionCard("EDITING TIMELINE", null) { timelineOptions() }
                                 SectionCard("PROJECT FILE", null) {
                                     Text(
                                         "Save the edit, rally decisions, and score markers. The original video is not included.",

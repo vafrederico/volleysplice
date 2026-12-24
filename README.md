@@ -21,6 +21,14 @@ Formerly VolleyCut. See [brand assets and compatibility notes](docs/brand.md).
 
 Model suggestions and confidence scores are editing aids, not ground truth or calibrated probabilities. Always check the proposed cuts before exporting.
 
+### Continue editing in another video editor
+
+In **Export**, choose **XML** (legacy Final Cut Pro XML for Premiere Pro, DaVinci Resolve, Filmora and OpenShot) or **FCPXML** (Final Cut Pro for Mac and Resolve). Keep the original recording connected so VolleySplice can read its timing and audio tracks. Transfer the timeline file and the original recording to the editing computer, import the timeline and relink the recording if prompted.
+
+Both formats preserve the reviewed ranges, padding and joins as consecutive editable clips. They contain the source filename and edit instructions only. No video is rendered and score graphics are omitted. Cuts snap to the nearest frame at the estimated source rate. Check timing with variable-frame-rate footage or recordings with nonzero embedded timecode.
+
+In OpenShot 4.3, choose a project profile that matches the recording’s frame rate before importing the XML. OpenShot uses the project frame rate to interpret the cut points.
+
 ### Web
 
 The web app is a standalone Vite static site with no backend API, media catalog, database, or upload endpoint. Pick a local video, run the rally model, review the suggested clips, and export an MP4 or JSON edit list. Projects and edit drafts live in browser storage, while the source video stays on disk.

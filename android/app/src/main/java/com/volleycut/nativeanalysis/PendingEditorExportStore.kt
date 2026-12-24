@@ -8,7 +8,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-internal enum class EditorExportKind { VIDEO, CHAPTERS, PROJECT }
+internal enum class EditorExportKind { VIDEO, CHAPTERS, PROJECT, TIMELINE }
 
 /** An immutable request captured before launching the destination picker. */
 internal sealed interface PendingEditorExport {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
@@ -96,6 +97,46 @@ try {
   downloadedBlob = undefined;
   await click(button("Download text file"));
   assert.equal(downloadedBlob, undefined, "empty chapter export must not download a file");
+  await click(document.querySelector('input[value="xml"]'));
+  assert.equal(button("Reconnect source for timeline").disabled, true);
+
+  // Exercise both timeline downloads using an actual container, without a decoder or encoder.
+  const data = readFileSync(new URL("../../ios/Tests/Fixtures/ios-export-fixture.mp4.b64", import.meta.url), "ascii");
+  const sourceFile = new File([Buffer.from(data, "base64")], "A & B#.mp4", { type: "video/mp4" });
+  const timelineSeed = { ...seed, duration: 20, rallies: seed.rallies.map((rally, i) =>
+    ({ ...rally, start: 2 + i * 10, end: 6 + i * 10 })) };
+  const draft = applyPaddingToCachedCuts(createCutDraft(timelineSeed), 0, 0, 20);
+  const review = { ...fixture(createScoreTracking()), sourceFile, sourceName: sourceFile.name,
+    sourceNeedsReconnect: false, duration: 20, gameEnd: 20, draft, modelDraft: draft, draftSeed: timelineSeed,
+    queueVideoExport() { assert.fail("Timeline export must not render video"); } };
+  await act(async () => root.render(React.createElement(RallyDesk, { review, key: "timeline" })));
+  await click(button("Export"));
+  for (const format of ["xml", "fcpxml"]) {
+    downloadedBlob = undefined;
+    await click(document.querySelector(`input[value="${format}"]`));
+    await click(button("Download " + format.toUpperCase()));
+    for (let i = 0; i < 100 && !downloadedBlob; i++) {
+      await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
+    }
+    assert.ok(downloadedBlob, document.querySelector(".td-status-message")?.textContent);
+    assert.equal(download, "A & B#-highlights." + format);
+    const doc = new window.DOMParser().parseFromString(await downloadedBlob.text(), "application/xml");
+    assert.equal(doc.querySelector("parsererror"), null);
+    if (format === "xml") {
+      assert.equal(doc.querySelector("pathurl").textContent, "file://localhost/A%20%26%20B%23.mp4");
+      const clips = doc.querySelectorAll("sequence > media > video > track > clipitem");
+      assert.equal(clips.length, 2);
+      assert.equal(clips[1].querySelector("in").textContent, "120");
+      assert.equal(clips[1].querySelector("start").textContent, "40");
+    } else {
+      const clips = doc.querySelectorAll("spine > asset-clip");
+      assert.equal(clips.length, 2);
+      assert.equal(clips[1].getAttribute("start"), "120/10s");
+      assert.equal(clips[1].getAttribute("offset"), "40/10s");
+      assert.equal(doc.querySelector("asset").getAttribute("name"), sourceFile.name);
+    }
+  }
+  console.log("Rally Desk XML and FCPXML timeline downloads passed.");
   console.log("Rally Desk chapters: default credit, toggle, preview, clipboard, download, serve filtering, and empty export passed.");
 } finally {
   await act(async () => root.unmount());

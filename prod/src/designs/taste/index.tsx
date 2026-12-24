@@ -22,6 +22,8 @@ import {
   type CutDraft,
   type EditableCut,
 } from "@/lib/cut-draft";
+import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
+import { timelinesHaveMatchingDuration } from "@/lib/on-device/export-math";
 import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
 import { isNeuralModelId } from "@/lib/on-device/rally-model";
 import { withModelScoreMarkers } from "@/lib/model-review-draft";
@@ -105,7 +107,7 @@ export const TASTE_DESIGNS: TasteDesignMeta[] = [
 
 type TasteDesignRouteProps = { slug: string };
 type Stage = "source" | "analysis" | "review" | "deliver";
-type ExportKind = "video" | "chapters" | "feedback";
+type ExportKind = TimelineFormat | "video" | "chapters" | "feedback";
 type Side = "near" | "far";
 type MarkerSide = Side | "review";
 
@@ -364,6 +366,7 @@ function usePrototype(
   const [selectedSideSwitchId, setSelectedSideSwitchId] = useState("");
   const [scoreMessage, setScoreMessage] = useState(`${review.draft.scoreTracking.serveMarkers.filter((marker) => marker.side === "review").length} serve markers need a court-side check.`);
   const [exportKind, setExportKind] = useState<ExportKind>("video");
+  const [readingTimeline, setReadingTimeline] = useState(false);
   const [localExportProgress, setExportProgress] = useState(0);
   const [localExportSpeed, setExportSpeed] = useState<number | null>(null);
   const [localExportEtaSeconds, setExportEtaSeconds] = useState<number | null>(null);
@@ -390,10 +393,10 @@ function usePrototype(
       ? (videoExportJob?.detail ??
         "Choose an output to preview with the current review data.")
       : localExportStatus;
-  const exportBusy =
+  const exportBusy = readingTimeline || (
     exportKind === "video" &&
     (videoExportJob?.status === "queued" ||
-      videoExportJob?.status === "exporting");
+      videoExportJob?.status === "exporting"));
   const exportFailed = exportKind === "video" && videoExportJob?.status === "error";
   const showExportProgress =
     exportKind === "video"
@@ -678,6 +681,7 @@ function usePrototype(
     setExportProgress(0);
     setExportSpeed(null);
     setExportEtaSeconds(null);
+    setExportStatus("");
   }, [exportKind, renderScoreOnFinalVideo, workingDraft]);
 
   const included = clips.filter((clip) => clip.included);
@@ -914,7 +918,7 @@ function usePrototype(
     setFileName("Original video needs reconnection");
     setExpectedSourceName(importedExpectedSource);
     setNeedsSource(true);
-    setSourceStatus(`Saved corrections opened. Reconnect ${importedExpectedSource} for playback or MP4 export.`);
+    setSourceStatus(`Saved corrections opened. Reconnect ${importedExpectedSource} for playback, MP4 or timeline export.`);
     setStorageMessage("Imported review is ready");
     setStage("review");
   }
@@ -1351,15 +1355,19 @@ function usePrototype(
       setExportStatus("No retained rally is available for a chapter export.");
       return;
     }
-    const blob = new Blob([`${chapterText}\n`], { type: "text/plain;charset=utf-8" });
+    downloadText(`${chapterText}\n`, youtubeChaptersFilename(fileName || review.sourceName), "text/plain");
+    setExportProgress(100);
+    setExportStatus(`${chapters.length} YouTube ${chapters.length === 1 ? "chapter" : "chapters"} downloaded.`);
+  }
+
+  function downloadText(text: string, filename: string, type: string) {
+    const blob = new Blob([text], { type: `${type};charset=utf-8` });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = youtubeChaptersFilename(fileName || review.sourceName);
+    link.download = filename;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    setExportProgress(100);
-    setExportStatus(`${chapters.length} YouTube ${chapters.length === 1 ? "chapter" : "chapters"} downloaded.`);
   }
 
   async function copyChapters() {
@@ -1400,6 +1408,33 @@ function usePrototype(
   }
 
   async function prepareExport() {
+    if (exportKind === "xml" || exportKind === "fcpxml") {
+      if (readingTimeline) return;
+      if (!review.sourceFile || needsSource) {
+        setExportStatus("Reconnect the original recording to read its frame rate.");
+        return;
+      }
+      setReadingTimeline(true);
+      setExportProgress(0);
+      setExportStatus("Reading source timing…");
+      try {
+        const { timelineSource } = await import("@/lib/on-device/media");
+        const source = await timelineSource(review.sourceFile);
+        if (!timelinesHaveMatchingDuration(source.duration, review.duration)) {
+          throw new Error("Reconnect the original recording to match the reviewed cuts.");
+        }
+        const xml = editorTimeline(exportKind, source, finalIntervals);
+        const filename = `${source.name.replace(/\.[^.]+$/, "")}-highlights.${exportKind}`;
+        downloadText(xml, filename, "application/xml");
+        setExportProgress(100);
+        setExportStatus(`Downloaded ${filename}`);
+      } catch (error) {
+        setExportStatus(error instanceof Error ? error.message : "Could not prepare the timeline.");
+      } finally {
+        setReadingTimeline(false);
+      }
+      return;
+    }
     if (exportKind === "video" && needsSource) {
       setExportStatus(`Reconnect the matching ${expectedSourceName} source before preparing an MP4.`);
       return;
@@ -1471,7 +1506,7 @@ function usePrototype(
     activeScoreTracking,
     scoreMessage, exportKind, setExportKind, exportProgress,
     setExportProgress, exportSpeed, exportEtaSeconds, exportStatus,
-    exportBusy, exportFailed, videoWarning: exportBusy ? videoExportJob?.videoWarning : undefined,
+    exportBusy, readingTimeline, exportFailed, videoWarning: exportBusy ? videoExportJob?.videoWarning : undefined,
     showExportProgress, renderScoreOnFinalVideo, setRenderScoreOnFinalVideo, chapterScore,
     setChapterScore, chapterServer, setChapterServer, chapters, chapterText,
     chapterCredit, setChapterCredit,
@@ -1682,7 +1717,7 @@ function ReconnectNotice({ state }: { state: Prototype }) {
         <strong>Reconnect the original video</strong>
         <span>
           Choose {state.expectedSourceName}. The live app verifies the saved fingerprint,
-          size, and duration, so a different video remains disconnected. Other project exports stay available.
+          size, and duration, so a different video remains disconnected. You can still save the project or download chapters.
         </span>
         <small>{state.sourceStatus}</small>
       </div>
@@ -2312,12 +2347,16 @@ function ReviewSummary({
 
 const EXPORTS: { id: ExportKind; label: string; description: string }[] = [
   { id: "video", label: "Final MP4", description: "Original dimensions, encoded from the local source." },
+  { id: "xml", label: "XML timeline", description: "Premiere Pro, DaVinci Resolve, Filmora and OpenShot." },
+  { id: "fcpxml", label: "FCPXML timeline", description: "Final Cut Pro for Mac and DaVinci Resolve." },
   { id: "chapters", label: "YouTube chapters", description: "Timestamps aligned to the shortened final video." },
   { id: "feedback", label: "Save the project", description: "Download this review so it can be reopened later, without video bytes." },
 ];
 
 function ExportWorkspace({ state, compact = false }: { state: Prototype; compact?: boolean }) {
-  const actionLabel = state.exportKind === "video"
+  const timeline = state.exportKind === "xml" || state.exportKind === "fcpxml";
+  const needsSource = (timeline || state.exportKind === "video") && state.needsSource;
+  const actionLabel = timeline ? `Download ${state.exportKind.toUpperCase()}` : state.exportKind === "video"
     ? "Save MP4"
     : state.exportKind === "chapters" ? "Download text file" : "Save project";
   return (
@@ -2332,7 +2371,7 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
           <legend>Output</legend>
           {EXPORTS.map((item) => (
             <label key={item.id} data-selected={state.exportKind === item.id || undefined}>
-              <input type="radio" name="taste-export-kind" value={item.id} checked={state.exportKind === item.id} onChange={() => { state.setExportKind(item.id); state.setExportProgress(0); }} />
+              <input type="radio" name="taste-export-kind" disabled={state.readingTimeline} value={item.id} checked={state.exportKind === item.id} onChange={() => { state.setExportKind(item.id); state.setExportProgress(0); }} />
               <span><strong>{item.label}</strong><small>{item.description}</small></span>
             </label>
           ))}
@@ -2341,20 +2380,20 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
           <ReconnectNotice state={state} />
           <div className="td-export-recap">
             <span>Final plan</span>
-            <strong>{state.included.length} clips, about {formatTime(state.keptSeconds)}</strong>
+            <strong>{state.finalIntervals.length} {state.finalIntervals.length === 1 ? "clip" : "clips"}, about {formatTime(state.keptSeconds)}</strong>
             <small>Extra time: {state.beforePadding}s before and {state.afterPadding}s after. Gaps under {state.joinGap}s stay in.</small>
           </div>
           <section className="td-readiness" aria-labelledby="td-readiness-title">
             <header><h2 id="td-readiness-title">Ready check</h2><span>Export remains available</span></header>
             <ul>
-              <li data-ready={!state.needsSource || undefined}><strong>Source video</strong><span>{state.needsSource ? "Reconnect for playback and MP4" : "Connected locally"}</span></li>
+              <li data-ready={!state.needsSource || undefined}><strong>Source video</strong><span>{state.needsSource ? "Reconnect for playback, MP4 and timelines" : "Connected locally"}</span></li>
               <li data-ready={state.remaining === 0 || undefined}><strong>Suggested clips</strong><span>{state.remaining === 0 ? "All included clips checked" : `${state.remaining} still need review`}</span></li>
               <li data-ready={!state.scoreEnabled || (state.scoreRecovery?.stages.servingSide.status === "complete" && state.serveReview === 0) || undefined}><strong>Score markers</strong><span>{!state.scoreEnabled ? "Score tracking is off" : state.scoreRecovery?.stages.servingSide.status !== "complete" ? "Serve predictions are incomplete" : state.scoreMarkers.length === 0 ? "Serve check complete; no serve markers found" : state.serveReview === 0 ? "All serve sides checked" : `${state.serveReview} serve sides need review`}</span></li>
               {state.detectSwitches && <li data-ready={state.scoreRecovery?.stages.sideSwitch.status === "complete" || undefined}><strong>Side-switch predictions</strong><span>{state.scoreRecovery?.stages.sideSwitch.status === "complete" ? "Side-switch check complete" : "Side-switch predictions are incomplete"}</span></li>}
               {state.cleanupAvailable && <li data-ready={state.suppressionPending === 0 || undefined}><strong>Automatic cleanup</strong><span>{state.suppressionPending === 0 ? "Every suggestion reviewed" : `${state.suppressionPending} flagged ${state.suppressionPending === 1 ? "suggestion awaits" : "suggestions await"} review`}</span></li>}
-              <li data-ready><strong>Final ranges</strong><span>{state.included.length} clips, {state.excludedRanges.length} excluded {state.excludedRanges.length === 1 ? "section" : "sections"}</span></li>
+              <li data-ready><strong>Final ranges</strong><span>{state.finalIntervals.length} {state.finalIntervals.length === 1 ? "clip" : "clips"}, {state.excludedRanges.length} excluded {state.excludedRanges.length === 1 ? "section" : "sections"}</span></li>
             </ul>
-            {(state.remaining > 0 || state.serveReview > 0 || state.suppressionPending > 0 || state.needsSource) && <p>You can still prepare any available output. MP4 alone requires the matching source. Unresolved items remain in the saved review.</p>}
+            {(state.remaining > 0 || state.serveReview > 0 || state.suppressionPending > 0 || state.needsSource) && <p>You can still prepare any available output. MP4 and timeline exports require the matching source. Unresolved items remain in the saved review.</p>}
           </section>
           {state.exportKind === "video" && (
             <>
@@ -2373,9 +2412,12 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
               <pre>{state.chapterText || "No retained rally is available for chapters."}</pre>
             </div>
           )}
+          {timeline && <p className="td-info-box">{state.finalIntervals.length
+            ? "Cuts only, without video or score graphics. Import the timeline and relink the original recording if prompted."
+            : "Include at least one clip to export a timeline."}</p>}
           {state.exportKind === "feedback" && <p className="td-info-box">Includes the review decisions, rally ranges, excluded footage, score-marker edits, and analysis needed to reopen this project. It does not include the source video.</p>}
           <div className="td-export-actions">
-            <button className="td-primary-button" type="button" onClick={() => void state.prepareExport()} disabled={state.exportBusy || (state.exportKind === "video" && state.needsSource)}>{state.exportKind === "video" && state.needsSource ? "Reconnect source for MP4" : actionLabel}</button>
+            <button className="td-primary-button" type="button" onClick={() => void state.prepareExport()} disabled={state.exportBusy || needsSource || (timeline && !state.finalIntervals.length)}>{needsSource ? (timeline ? "Reconnect source for timeline" : "Reconnect source for MP4") : actionLabel}</button>
             {state.exportKind === "chapters" && (
               <button className="td-secondary-button" type="button" onClick={() => void state.copyChapters()} disabled={!state.chapterText}>Copy to clipboard</button>
             )}
@@ -2395,7 +2437,7 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
           )}
           {state.exportFailed
             ? <p className="td-export-notice" role="alert">{state.exportStatus}</p>
-            : <p className="td-status-message">{state.exportStatus}</p>}
+            : <p className="td-status-message" role="status">{state.exportStatus}</p>}
         </div>
       </div>
     </section>

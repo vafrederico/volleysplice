@@ -84,6 +84,7 @@ internal class PendingEditorExports(private val state: SavedStateHandle) : ViewM
                         EditorExportKind.VIDEO -> "Added to export queue"
                         EditorExportKind.CHAPTERS -> "Saved the YouTube chapters text file."
                         EditorExportKind.PROJECT -> "Saved the detailed project file"
+                        EditorExportKind.TIMELINE -> "Saved ${request.filename}"
                     }, (request as? PendingEditorExport.Video)?.jobId)
                 }
             } catch (failure: Exception) {

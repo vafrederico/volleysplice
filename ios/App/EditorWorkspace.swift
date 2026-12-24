@@ -21,6 +21,80 @@ enum EditorPalette {
     static let joinedGap = Color(red: 170 / 255.0, green: 169 / 255.0, blue: 162 / 255.0)
 }
 
+private struct TimelineExportPanel: View {
+    let player: AVPlayer
+    let sourceName: String
+    let intervals: [FinalCutInterval]
+    @State private var preparing = false
+    @State private var failure: String?
+    @State private var document: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Editing timeline").font(.headline)
+            Text("Cuts only. Relink the original recording in your editor if prompted.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach([TimelineFormat.xml, .fcpxml], id: \.self) { format in
+                Button(format == .xml ? "Share XML" : "Share FCPXML") {
+                    preparing = true
+                    failure = nil
+                    Task { await prepare(format) }
+                }
+                .buttonStyle(EditorActionButtonStyle(background: EditorPalette.paper, foreground: EditorPalette.ink))
+                .disabled(intervals.isEmpty || player.currentItem == nil || preparing)
+                .accessibilityIdentifier("export-\(format.rawValue)")
+                Text(format == .xml ? "Premiere Pro, Resolve, Filmora and OpenShot" : "Final Cut Pro for Mac and Resolve").font(.caption)
+            }
+            if player.currentItem == nil { Text("Reconnect the recording to read its frame rate.").font(.caption) }
+            if preparing { ProgressView("Reading source timing…") }
+            if let failure { Text(failure).foregroundStyle(EditorPalette.danger) }
+        }
+        .sheet(isPresented: Binding(get: { document != nil }, set: { showing in
+            if !showing, let url = document {
+                try? FileManager.default.removeItem(at: url)
+                document = nil
+            }
+        })) {
+            if let document { ActivityShare(items: [document]) }
+        }
+    }
+
+    private func prepare(_ format: TimelineFormat) async {
+        defer { preparing = false }
+        guard let asset = player.currentItem?.asset else { return }
+        do {
+            guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                throw ProjectError.invalid("The recording has no video track.")
+            }
+            let size = try await video.load(.naturalSize)
+            let transform = try await video.load(.preferredTransform)
+            let rect = CGRect(origin: .zero, size: size).applying(transform)
+            let duration = try await asset.load(.duration).seconds
+            let fps = try await video.load(.nominalFrameRate)
+            guard duration.isFinite, duration > 0, rect.width.isFinite, rect.height.isFinite else {
+                throw ProjectError.invalid("Invalid source video metadata.")
+            }
+            var channels = 0, sampleRate = 0
+            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+                guard let description = try await audio.load(.formatDescriptions).first,
+                      let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else {
+                    throw ProjectError.invalid("Could not read the recording’s audio format.")
+                }
+                channels = Int(stream.mChannelsPerFrame)
+                sampleRate = Int(stream.mSampleRate.rounded())
+            }
+            let source = EditorTimeline(name: sourceName, durationMs: Int64((duration * 1000).rounded()),
+                fps: Double(fps), width: Int(rect.width.rounded()), height: Int(rect.height.rounded()),
+                channels: channels, sampleRate: sampleRate)
+            let xml = try source.render(format, intervals: intervals)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(source.filename(format))
+            try Data(xml.utf8).write(to: url, options: .atomic)
+            document = url
+        } catch { failure = error.localizedDescription }
+    }
+}
+
 private struct CompactPhoneEditorKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var compactPhoneEditor: Bool {
@@ -1157,7 +1231,10 @@ struct EditorWorkspace: View {
                 layout {
                     videoExportPanel.frame(maxWidth: .infinity, alignment: .leading)
                     chapterExport.frame(maxWidth: .infinity, alignment: .leading)
-                    projectExportPanel.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 24) {
+                        TimelineExportPanel(player: player, sourceName: project.sourceName, intervals: intervals)
+                        projectExportPanel
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }

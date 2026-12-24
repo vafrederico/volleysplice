@@ -1,7 +1,29 @@
 import XCTest
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 @testable import VolleyCore
 
 final class ExportTimelineTests: XCTestCase {
+    func testTimelineFilesUseSourceFramesAndContiguousOffsets() throws {
+        let source = EditorTimeline(name: "folder/A & B#.mov", durationMs: 30000, fps: 29.97,
+                                    width: 1080, height: 1920, channels: 2, sampleRate: 48000)
+        let cuts: [FinalCutInterval] = [.init(startMs: 1001, endMs: 3003), .init(startMs: 5005, endMs: 6006)]
+        let xml = try source.render(.xml, intervals: cuts)
+        XCTAssertTrue(XMLParser(data: Data(xml.utf8)).parse())
+        XCTAssertEqual(xml.components(separatedBy: "<pathurl>").count - 1, 6)
+        XCTAssertTrue(xml.contains("<start>60</start><end>90</end><in>150</in><out>180</out>"))
+        XCTAssertTrue(xml.contains("file://localhost/A%20%26%20B%23.mov"))
+        XCTAssertTrue(xml.contains("<linkclipref>clip-2-2</linkclipref>"))
+        XCTAssertFalse(xml.contains("folder"))
+        let fcpxml = try source.render(.fcpxml, intervals: cuts)
+        XCTAssertTrue(XMLParser(data: Data(fcpxml.utf8)).parse())
+        XCTAssertTrue(fcpxml.contains("frameDuration=\"1001/30000s\""))
+        XCTAssertTrue(fcpxml.contains("A &amp; B#.mov\" offset=\"60060/30000s\" start=\"150150/30000s\" duration=\"30030/30000s\""))
+        XCTAssertThrowsError(try source.render(.xml, intervals: []))
+        XCTAssertThrowsError(try source.render(.fcpxml, intervals: [.init(startMs: 1, endMs: 2)]))
+    }
+
     func testExactCutBoundaryMapsToNextSourceAndRetainedGapSurvives() throws {
         let timeline = try ExportTimeline(intervals: [.init(startMs: 3000, endMs: 17000), .init(startMs: 28000, endMs: 44000)])
         XCTAssertEqual(timeline.durationMs, 30000)

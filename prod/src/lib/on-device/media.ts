@@ -119,6 +119,24 @@ export async function openLocalMedia(
   }
 }
 
+// Timeline export only needs container metadata, even if the browser can't decode the codec.
+export async function timelineSource(file: File) {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    if (!video) throw new Error("The recording has no video track.");
+    const audio = await input.getPrimaryAudioTrack();
+    const [stats, duration, width, height, channels, sampleRate] = await Promise.all([
+      video.computePacketStats(600), input.computeDuration(), video.getDisplayWidth(),
+      video.getDisplayHeight(), audio?.getNumberOfChannels(), audio?.getSampleRate(),
+    ]);
+    return { name: file.name, duration, width, height, fps: stats.averagePacketRate,
+      channels: channels ?? 0, sampleRate: sampleRate ?? 0 };
+  } finally {
+    input.dispose();
+  }
+}
+
 export function openUrlMedia(
   url: string | URL | Request,
   requestInit?: Omit<RequestInit, "signal">,
