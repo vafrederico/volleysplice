@@ -207,7 +207,7 @@ export async function extractBrowserFeatures(
   const areaNearest = options.visualPreprocessing === "opencv-area-nearest-grid-v1";
   const decodeStrategy = options.decodeStrategy ?? DEFAULT_VIDEO_DECODE_STRATEGY;
   const decoderAcceleration =
-    options.decoderAcceleration ?? VIDEO_DECODER_HARDWARE_ACCELERATION;
+    options.decoderAcceleration ?? media.decoderAcceleration;
   const reductionKernel = options.reductionKernel ?? DEFAULT_FEATURE_REDUCTION_KERNEL;
   const analysisWindow = normalizeAnalysisWindow(
     options.analysisWindow,

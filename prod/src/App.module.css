@@ -100,6 +100,8 @@
   font: 600 11px/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 .notice { color: #6b4e0e; border-color: #d5a438; background: #fff7dd; }
+.inspector .notice { width: 100%; margin-bottom: 0; }
+.projectPanel + .notice { width: min(100%, 1040px); }
 .error { color: #792b1c; border-color: var(--orange); background: #fff1eb; }
 
 .importCard {

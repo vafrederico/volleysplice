@@ -33,7 +33,7 @@ export type AnalysisStage =
 
 export type VideoDecodeStrategy = "sparse" | "sequential";
 
-export type VideoDecoderAcceleration = "prefer-hardware" | "no-preference";
+export type VideoDecoderAcceleration = HardwareAcceleration;
 
 export type FeatureReductionKernel = "javascript" | "wasm";
 

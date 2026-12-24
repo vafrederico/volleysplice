@@ -535,6 +535,20 @@
 .td-export-actions > button { min-height: 42px; }
 .td-info-box { padding: 14px; border-left: 3px solid var(--td-accent); color: var(--td-muted); background: var(--td-panel-2); font-size: 10px; line-height: 1.55; }
 .td-chapter-options pre { max-height: 125px; margin: 16px 0 0; padding: 14px; overflow: auto; border-radius: var(--td-button-radius); color: var(--td-ink); background: var(--td-panel-2); font: 10px/1.6 ui-monospace, "SFMono-Regular", Consolas, monospace; }
+.td-export-actions + .td-export-notice {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-left: 3px solid #d5a438;
+  color: var(--td-ink);
+  background: color-mix(in srgb, #d5a438 14%, var(--td-panel));
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.td-export-actions + .td-export-notice[role="alert"] {
+  border-color: var(--td-alert);
+  background: color-mix(in srgb, var(--td-alert) 12%, var(--td-panel));
+}
 .td-export-progress { margin-top: 16px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }
 .td-export-progress > [role="progressbar"] { margin: 0; }
 .td-export-progress > span { font: 800 10px/1 ui-monospace, "SFMono-Regular", Consolas, monospace; }

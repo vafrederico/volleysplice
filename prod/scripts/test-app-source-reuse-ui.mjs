@@ -20,7 +20,13 @@ Object.assign(globalThis, { window: dom.window, document: dom.window.document,
   requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout });
 Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, configurable: true });
 let codecSupported = true;
-class CodecCapabilities { static async isConfigSupported(config) { return { supported: codecSupported, config }; } }
+let hardwareSupported = true;
+class CodecCapabilities {
+  static async isConfigSupported(config) {
+    const supported = codecSupported && (hardwareSupported || config.hardwareAcceleration !== "prefer-hardware");
+    return { supported, config };
+  }
+}
 globalThis.VideoDecoder = window.VideoDecoder = CodecCapabilities;
 globalThis.AudioDecoder = window.AudioDecoder = CodecCapabilities;
 window.VideoFrame = class {};
@@ -192,13 +198,15 @@ try {
   codecSupported = false;
   await attachPending(original);
   failed = await waitForFailure(failed.updatedAt);
-  assert.match(failed.error, /cannot decode/);
+  assert.match(failed.error, /cannot decode H\.264 with hardware or software/);
   assert.equal(urls.length, beforeWrong + 1);
   assert.equal(urls.at(-1), original);
 
   // The setup path must also preserve identity when requeuing an error record.
   codecSupported = true;
+  hardwareSupported = false;
   await select("__new__"); await choose(original);
+  assert.match(document.body.textContent, /Using software H\.264 decoding .*Analysis will be significantly slower/);
   codecSupported = false;
   await find();
   await waitForFailure(failed.updatedAt);
@@ -209,9 +217,11 @@ try {
   await store.deleteProject(project.id, (await store.getProject(project.id)).instanceId);
   await store.putProject({ ...waiting, source: store.projectSource(original) }, { expectedSource: null });
   codecSupported = true;
+  hardwareSupported = true;
   await act(async () => root.render(React.createElement(App)));
   await waitFor(() => document.body.textContent.includes("Choose original video"));
   await select("__new__"); await choose(original);
+  assert.doesNotMatch(document.body.textContent, /significantly slower/);
   codecSupported = false;
   await find();
   await waitFor(async () => {

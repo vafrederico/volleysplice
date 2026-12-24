@@ -13,6 +13,7 @@ import {
 
 import { openLocalMedia } from "./media";
 import { selectExportEncoders } from "./export-encoders";
+import { videoProcessingWarning } from "./video-codecs";
 import {
   clipSampleToInterval,
   normalizeExportIntervals,
@@ -42,6 +43,7 @@ export type { PreparedVideoExport } from "./export-delivery";
 export type { ScoreOverlayOptions } from "../score-overlay";
 
 export type ExportProgress = {
+  videoWarning?: string;
   completedSeconds: number;
   totalSeconds: number;
   elapsedSeconds: number;
@@ -214,9 +216,13 @@ export async function exportRawQualityReel(
   let progressTimer: number | null = null;
   let currentCompletedSeconds = 0;
   let currentDetail = "Preparing original local video";
+  const videoWarning = videoProcessingWarning(
+    media.info.videoCodec, media.decoderAcceleration, encoders.video.hardwareAcceleration,
+  );
   const emitProgress = () => {
     const now = performance.now();
     onProgress?.({
+      videoWarning,
       completedSeconds: currentCompletedSeconds,
       totalSeconds,
       elapsedSeconds: encodingStartedAt > 0 ? (now - encodingStartedAt) / 1000 : 0,
@@ -240,8 +246,7 @@ export async function exportRawQualityReel(
     progressTimer = window.setInterval(emitProgress, 500);
 
     const videoPump = async () => {
-      // Use the same decoder defaults that passed the input track's canDecode check.
-      const sink = new VideoSampleSink(media.videoTrack);
+      const sink = new VideoSampleSink(media.videoTrack, { hardwareAcceleration: media.decoderAcceleration });
       const overlaySurface = preparedScoreOverlay
         ? createExportCanvas(media.info.width, media.info.height)
         : null;

@@ -30,11 +30,11 @@ import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isNeuralModelId, isRallyModel
 import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
 import { type OpenedMedia, openLocalMedia } from "@/lib/on-device/media";
+import { videoProcessingWarning } from "@/lib/on-device/video-codecs";
 import {
   analyzeOpenedMedia,
   DEFAULT_FEATURE_REDUCTION_KERNEL,
   DEFAULT_VIDEO_DECODE_STRATEGY,
-  VIDEO_DECODER_HARDWARE_ACCELERATION,
 } from "@/lib/on-device/pipeline";
 import { augmentStoredAnalysisWithSuppression, runProductionInferenceFromFeatures } from "@/lib/on-device/production-inference";
 import {
@@ -47,7 +47,6 @@ import type {
   AnalysisProgress,
   NormalizedRoi,
   OnDeviceAnalysis,
-  OnDeviceMediaInfo,
 } from "@/lib/on-device/types";
 import {
   holdScreenWakeLock,
@@ -293,7 +292,12 @@ function WebApp() {
 
   const [workState, setWorkState] = useState<WorkState>("empty");
   const [file, setFile] = useState<File | null>(null);
-  const [info, setInfo] = useState<OnDeviceMediaInfo | null>(null);
+  const [candidate, setCandidate] = useState<Pick<OpenedMedia, "info" | "decoderAcceleration"> | null>(null);
+  const info = candidate?.info;
+  const fileStatus = info ? "ready to set up"
+    : workState === "opening" ? "checking video" : "could not open video";
+  const candidateWarning = candidate && videoProcessingWarning(candidate.info.videoCodec, candidate.decoderAcceleration);
+  const [activeVideoWarning, setActiveVideoWarning] = useState<string>();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [roi, setRoi] = useState<NormalizedRoi>(FULL_FRAME_ROI);
   const [analysisWindow, setAnalysisWindow] = useState<AnalysisWindow>({
@@ -562,6 +566,7 @@ function WebApp() {
                     ? remainingSeconds / speed
                     : null,
                 detail: progress.detail,
+                videoWarning: progress.videoWarning,
               });
             },
             request.duration,
@@ -706,7 +711,7 @@ function WebApp() {
     candidateRevisionRef.current += 1;
     replacePreviewUrl(null);
     setFile(null);
-    setInfo(null);
+    setCandidate(null);
     setRoi(FULL_FRAME_ROI);
     setAnalysisWindow({ start: 0, end: 0 });
     setSideSwitchEnabled(false);
@@ -869,7 +874,7 @@ function WebApp() {
     if (!webCodecsReady) {
       setError(
         secureContext
-          ? "This browser cannot open the video. Please use the latest version of Chrome or Edge."
+          ? "This browser lacks the media APIs needed for hardware or software decoding. Try the latest Chrome or Edge on a desktop computer."
           : "VolleySplice needs a secure connection before it can open your video.",
       );
       setWorkState("error");
@@ -877,7 +882,7 @@ function WebApp() {
     }
 
     setFile(selected);
-    setInfo(null);
+    setCandidate(null);
     setRoi(FULL_FRAME_ROI);
     setAnalysisWindow({ start: 0, end: 0 });
     setError(null);
@@ -894,7 +899,7 @@ function WebApp() {
     let opened: OpenedMedia | null = null;
     try {
       opened = await openLocalMedia(selected);
-      setInfo(opened.info);
+      setCandidate({ info: opened.info, decoderAcceleration: opened.decoderAcceleration });
       setAnalysisWindow({ start: 0, end: opened.info.duration });
       setCandidateProgress(null);
       setWorkState("ready");
@@ -1177,6 +1182,7 @@ function WebApp() {
       media = await openLocalMedia(work.sourceFile);
       activeMediaRef.current = media;
       abort.signal.throwIfAborted();
+      setActiveVideoWarning(videoProcessingWarning(media.info.videoCodec, media.decoderAcceleration));
       await runScoreStages(project, media, abort);
     } catch (cause) {
       if (cause instanceof ProjectSourceConflictError || !project) {
@@ -1248,6 +1254,7 @@ function WebApp() {
       });
       activeMediaRef.current = opened;
       abort.signal.throwIfAborted();
+      setActiveVideoWarning(videoProcessingWarning(opened.info.videoCodec, opened.decoderAcceleration));
       const result = await analyzeOpenedMedia(
         opened,
         running.roi,
@@ -1280,7 +1287,6 @@ function WebApp() {
             ? undefined : { switches: sideSwitchEnabled },
           signal: abort.signal,
           decodeStrategy: DEFAULT_VIDEO_DECODE_STRATEGY,
-          decoderAcceleration: VIDEO_DECODER_HARDWARE_ACCELERATION,
           reductionKernel: DEFAULT_FEATURE_REDUCTION_KERNEL,
           analysisWindow: running.analysisWindow,
         },
@@ -1341,6 +1347,7 @@ function WebApp() {
         setQueueIds((current) => ownsEntry ? current.filter((id) => id !== next) : [...current]);
         setActiveJobId(null);
         setActiveProgress(null);
+        setActiveVideoWarning(undefined);
         setActiveInferenceSteps([]);
         setWakeLockState("idle");
       }
@@ -1623,7 +1630,7 @@ function WebApp() {
         scoreRecovery={{
           stages: scoreSpecialistReadiness(selectedProject),
           status: scoreJobs[selectedProject.id]?.status ?? "idle",
-          detail: scoreJobs[selectedProject.id]?.detail ?? "",
+          detail: [scoreJobs[selectedProject.id]?.detail, selectedProject.id === activeJobId && activeVideoWarning].filter(Boolean).join(" "),
           steps: selectedProject.id === activeJobId && scoreRecoveryIdsRef.current.has(selectedProject.id) ? activeInferenceSteps : [],
           retry: () => retryScoreSpecialists(selectedProject.id),
           cancel: () => cancelScoreSpecialists(selectedProject.id),
@@ -1674,7 +1681,7 @@ function WebApp() {
                 VolleySplice needs a secure connection before it can open your video.
               </p>
             )}
-            {error && <p className={styles.error}>{error}</p>}
+            {error && <p className={styles.error} role="alert">{error}</p>}
 
             <section className={styles.importCard} data-tour="source-picker">
             <div>
@@ -1682,7 +1689,7 @@ function WebApp() {
               <h2>{file?.name ?? "Choose your game video"}</h2>
               <p>
                 {file
-                  ? `${compactBytes(file.size)} · ready to set up`
+                  ? `${compactBytes(file.size)} · ${fileStatus}`
                   : "Pick a video from this device. Nothing will be uploaded."}
               </p>
             </div>
@@ -1931,6 +1938,7 @@ function WebApp() {
                     </small>
                   </span>
                 </label>
+                {candidateWarning && <p className={styles.notice} role="status">{candidateWarning}</p>}
                 <button
                   className={styles.analyzeButton}
                   data-tour="source-create"
@@ -2012,6 +2020,9 @@ function WebApp() {
         </section>
       )}
 
+      {selectedIsActive && activeVideoWarning && (
+        <p className={styles.notice} role="status">{activeVideoWarning}</p>
+      )}
       {selectedIsActive && activeInferenceSteps.length > 0 && (
         <InferenceProgressPanel
           steps={activeInferenceSteps}

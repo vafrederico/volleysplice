@@ -3,7 +3,7 @@ import type { OnDeviceMediaInfo } from "./types";
 
 async function selectVideoEncoder(width: number, height: number) {
   const settings = { quality: new Quality("very-high"), latencyMode: "quality" } as const;
-  for (const hardwareAcceleration of ["prefer-hardware", "no-preference"] as const) {
+  for (const hardwareAcceleration of ["prefer-hardware", "prefer-software", "no-preference"] as const) {
     const config = { ...settings, hardwareAcceleration };
     if (await canEncodeVideo("avc", { width, height, ...config })) return config;
   }
@@ -39,7 +39,7 @@ export async function selectExportEncoders(info: OnDeviceMediaInfo) {
   ]);
   if (!video || audioError) {
     const videoError = video ? null
-      : `This browser cannot encode H.264 (AVC) video at ${info.width}×${info.height}.`;
+      : `This browser has no hardware or software H.264 encoder for ${info.width}×${info.height} video. Try another browser or device.`;
     throw new Error([videoError, audioError].filter(Boolean).join(" "));
   }
   return { video, audioQuality };

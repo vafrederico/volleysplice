@@ -10,11 +10,13 @@ import {
 
 import { isIosBrowser } from "./browser-support.ts";
 import { createFileStreamReader } from "./file-stream.ts";
-import type { OnDeviceMediaInfo } from "./types";
+import type { OnDeviceMediaInfo, VideoDecoderAcceleration } from "./types";
+import { selectVideoDecoder } from "./video-codecs.ts";
 
 export type OpenedMedia = {
   input: Input;
   videoTrack: InputVideoTrack;
+  decoderAcceleration: VideoDecoderAcceleration;
   audioTrack: InputAudioTrack | null;
   info: OnDeviceMediaInfo;
 };
@@ -33,17 +35,19 @@ async function probeMedia(input: Input, messages: ProbeMessages): Promise<Opened
     if (!videoTrack) {
       throw new Error(messages.noVideo);
     }
-    const audioTrack = await input.getPrimaryAudioTrack();
-    const [duration, canDecodeVideo, canDecodeAudio] = await Promise.all([
+    const [audioTrack, videoCodec] = await Promise.all([
+      input.getPrimaryAudioTrack(),
+      videoTrack.getCodec(),
+    ]);
+    const [duration, decoderAcceleration, canDecodeAudio] = await Promise.all([
       input.computeDuration(),
-      videoTrack.canDecode(),
+      selectVideoDecoder(videoTrack, videoCodec ?? "unknown"),
       audioTrack ? audioTrack.canDecode() : Promise.resolve(true),
     ]);
-    const [width, height, rotation, videoCodec, videoCodecString] = await Promise.all([
+    const [width, height, rotation, videoCodecString] = await Promise.all([
       videoTrack.getDisplayWidth(),
       videoTrack.getDisplayHeight(),
       videoTrack.getRotation(),
-      videoTrack.getCodec(),
       videoTrack.getCodecParameterString(),
     ]);
     const [audioCodec, sampleRate, channels] = audioTrack
@@ -62,19 +66,14 @@ async function probeMedia(input: Input, messages: ProbeMessages): Promise<Opened
       rotation,
       videoCodec: videoCodec ?? "unknown",
       videoCodecString,
-      canDecodeVideo,
+      canDecodeVideo: true,
       hasAudio: audioTrack !== null,
       audioCodec: audioCodec ?? null,
       sampleRate,
       channels,
       canDecodeAudio,
     };
-    if (!info.canDecodeVideo) {
-      throw new Error(
-        `The container is readable, but this browser cannot decode ${info.videoCodec}.`,
-      );
-    }
-    return { input, videoTrack, audioTrack, info };
+    return { input, videoTrack, audioTrack, info, decoderAcceleration };
   } catch (error) {
     input.dispose();
     throw error;

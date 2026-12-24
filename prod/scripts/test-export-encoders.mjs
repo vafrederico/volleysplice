@@ -4,6 +4,40 @@ import {
   Input, MP4, Mp4OutputFormat, Output,
 } from "mediabunny";
 import { selectExportEncoders } from "../src/lib/on-device/export-encoders.ts";
+import { selectVideoDecoder, videoProcessingWarning } from "../src/lib/on-device/video-codecs.ts";
+
+const sourceConfig = { codec: "avc1.64002a", codedWidth: 1920, codedHeight: 1080, description: new Uint8Array([1, 2]) };
+const track = { canDecode: async () => true, getDecoderConfig: async () => sourceConfig };
+const decoderChecks = [];
+let supportedPreference = "prefer-hardware";
+globalThis.VideoDecoder = {
+  async isConfigSupported({ hardwareAcceleration, ...config }) {
+    assert.deepEqual(config, sourceConfig);
+    decoderChecks.push(hardwareAcceleration);
+    if (!supportedPreference) throw new TypeError("Preferences unsupported");
+    return { supported: hardwareAcceleration === supportedPreference };
+  },
+};
+const hardware = await selectVideoDecoder(track, "avc");
+assert.equal(hardware, "prefer-hardware");
+assert.deepEqual(decoderChecks, [hardware]);
+supportedPreference = "prefer-software";
+const software = await selectVideoDecoder(track, "avc");
+assert.equal(software, "prefer-software");
+assert.deepEqual(decoderChecks.slice(1), [hardware, software]);
+supportedPreference = null;
+assert.equal(await selectVideoDecoder(track, "avc"), "no-preference");
+const unsupported = { canDecode: async () => false };
+await assert.rejects(selectVideoDecoder(unsupported, "avc"), /cannot decode H\.264 with hardware or software/);
+await assert.rejects(selectVideoDecoder(unsupported, "hevc"), /HEVC .*Try an H\.264 MP4/);
+assert.equal(videoProcessingWarning("avc", hardware), undefined);
+assert.equal(videoProcessingWarning("avc", hardware, hardware), undefined);
+assert.match(videoProcessingWarning("avc", hardware, "no-preference"), /could not be confirmed for H\.264 encoding/);
+assert.match(videoProcessingWarning("avc", software), /software H\.264 decoding .*Analysis will be significantly slower/);
+assert.match(videoProcessingWarning("avc", software, hardware), /software H\.264 decoding because .*Export will be significantly slower/);
+assert.match(videoProcessingWarning("avc", hardware, software), /software H\.264 encoding because .*Export will be significantly slower/);
+assert.match(videoProcessingWarning("avc", software, software), /software H\.264 decoding and encoding/);
+assert.match(videoProcessingWarning("hevc", hardware, software), /software H\.264 encoding/);
 
 // Different dimensions and sample rates keep Mediabunny's support cache realistic.
 const videoChecks = [];
@@ -12,6 +46,7 @@ globalThis.VideoEncoder = {
   async isConfigSupported(config) {
     videoChecks.push(config.hardwareAcceleration);
     return { supported: config.width === 1280 ||
+      (config.width === 640 && config.hardwareAcceleration === "prefer-software") ||
       (config.width === 1920 && config.hardwareAcceleration === "no-preference") };
   },
 };
@@ -29,13 +64,15 @@ const info = {
 const native = await selectExportEncoders(info);
 assert.equal(native.video.hardwareAcceleration, "prefer-hardware");
 assert.deepEqual(videoChecks, ["prefer-hardware"]);
+const softwareEncoder = await selectExportEncoders({ ...info, width: 640, height: 360, hasAudio: false });
+assert.equal(softwareEncoder.video.hardwareAcceleration, "prefer-software");
 assert.deepEqual(audioChecks, [[44100, 1]]);
 await selectExportEncoders({ ...info, hasAudio: false, canDecodeAudio: false, sampleRate: null });
 assert.equal(audioChecks.length, 1, "Silent inputs need no AAC encoder");
 await assert.rejects(selectExportEncoders({ ...info, canDecodeAudio: false }),
   /cannot decode the source audio/);
 await assert.rejects(selectExportEncoders({ ...info, width: 3840, height: 2160 }),
-  /^Error: .*H\.264 \(AVC\) video at 3840×2160\.$/);
+  /no hardware or software H\.264 encoder for 3840×2160 video\. Try another browser or device/);
 
 const linux = { ...info, width: 1920, height: 1080, sampleRate: 48000, channels: 2 };
 const fallback = await selectExportEncoders(linux);

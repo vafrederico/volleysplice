@@ -231,7 +231,15 @@ try {
   assert.equal(probe.exports[0][0].name, first.source.name);
   assert.equal(probe.exports[0][5], "stream-download");
   assert.equal(probe.exports[0][6].target, undefined);
+  const videoWarning = "Using software H.264 encoding. Export will be significantly slower.";
+  for (const completedSeconds of [0, 1]) {
+    await act(async () => probe.exports[0][2]({
+      completedSeconds, elapsedSeconds: 1, totalSeconds: 2, detail: "Encoding", videoWarning,
+    }));
+    assert.equal(document.querySelector('.td-export-notice[role="status"]').textContent, videoWarning);
+  }
   await select(second.id); await attach(second); await click("Export"); await click("Save MP4");
+  assert.equal(document.querySelector(".td-export-notice"), null, "A queued project must not inherit another export's warning");
   assert.equal(probe.exports.length, 1, "The second project stays queued during encoding");
   assert.match(document.body.textContent, /Waiting for the current video export/);
   const downloads = [];
@@ -251,6 +259,8 @@ try {
   await waitFor(() => [...document.querySelectorAll("button")].some(b => b.textContent === "Save MP4" && !b.disabled));
   await click("Save MP4");
   await waitFor(() => document.body.textContent.includes("Could not create the video: Synthetic encoding failure"));
+  assert.match(document.querySelector('.td-export-notice[role="alert"]').textContent, /Synthetic encoding failure/);
+  assert.equal(document.querySelector(".td-export-progress"), null, "Hide the ETA after an error");
   probe.nextExport = null;
   await click("Save MP4"); await waitFor(() => probe.exports.length === 4);
   await waitFor(() => document.body.textContent.includes(downloadMessage));

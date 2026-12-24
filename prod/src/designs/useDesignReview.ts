@@ -42,6 +42,7 @@ export type DesignExportJobStatus =
   | "error";
 
 export type DesignExportJob = {
+  videoWarning?: string;
   projectId: string;
   projectName: string;
   status: DesignExportJobStatus;

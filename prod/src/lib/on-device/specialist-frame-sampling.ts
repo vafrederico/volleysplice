@@ -87,7 +87,7 @@ export async function sampleSpecialistFramesSequentially(
     servingSide: new Map(),
     sideSwitch: new Map(),
   };
-  const sink = createSparseVideoSource(media.videoTrack, requested, "prefer-hardware", signal);
+  const sink = createSparseVideoSource(media.videoTrack, requested, media.decoderAcceleration, signal);
   const iterator = samplesAtTimestampsFromSequentialPass(
     sink,
     requested,

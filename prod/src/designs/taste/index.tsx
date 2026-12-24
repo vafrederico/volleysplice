@@ -394,9 +394,10 @@ function usePrototype(
     exportKind === "video" &&
     (videoExportJob?.status === "queued" ||
       videoExportJob?.status === "exporting");
+  const exportFailed = exportKind === "video" && videoExportJob?.status === "error";
   const showExportProgress =
     exportKind === "video"
-      ? videoExportJob !== null
+      ? videoExportJob !== null && !exportFailed
       : localExportProgress > 0;
 
   function setPlayhead(value: number) {
@@ -1470,7 +1471,8 @@ function usePrototype(
     activeScoreTracking,
     scoreMessage, exportKind, setExportKind, exportProgress,
     setExportProgress, exportSpeed, exportEtaSeconds, exportStatus,
-    exportBusy, showExportProgress, renderScoreOnFinalVideo, setRenderScoreOnFinalVideo, chapterScore,
+    exportBusy, exportFailed, videoWarning: exportBusy ? videoExportJob?.videoWarning : undefined,
+    showExportProgress, renderScoreOnFinalVideo, setRenderScoreOnFinalVideo, chapterScore,
     setChapterScore, chapterServer, setChapterServer, chapters, chapterText,
     chapterCredit, setChapterCredit,
     finalIntervals, workingDraft, effectiveKeptIds, reviewClipIds,
@@ -2378,6 +2380,7 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
               <button className="td-secondary-button" type="button" onClick={() => void state.copyChapters()} disabled={!state.chapterText}>Copy to clipboard</button>
             )}
           </div>
+          {state.videoWarning && <p className="td-export-notice" role="status">{state.videoWarning}</p>}
           {state.showExportProgress && (
             <div className="td-export-progress" aria-live="polite">
               <div role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={state.exportProgress}><i style={{ width: `${state.exportProgress}%` }} /></div>
@@ -2390,7 +2393,9 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
               )}
             </div>
           )}
-          <p className="td-status-message">{state.exportStatus}</p>
+          {state.exportFailed
+            ? <p className="td-export-notice" role="alert">{state.exportStatus}</p>
+            : <p className="td-status-message">{state.exportStatus}</p>}
         </div>
       </div>
     </section>
