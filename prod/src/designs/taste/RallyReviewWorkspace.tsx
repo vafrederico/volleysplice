@@ -47,6 +47,8 @@ function BoundsTimeline({ state, clip: sourceClip, switchTime }: { state: Protot
   const end = Math.min(state.gameEnd, Math.max(padded.end + 4, next?.end ?? sourceClip.end));
   const duration = Math.max(.1, end - start);
   const sideSwitches = state.scoreEnabled ? state.activeSideSwitchMarkers.filter(marker => marker.timestamp >= start && marker.timestamp <= end) : [];
+  const reviewServes = state.scoreEnabled ? state.activeScoreMarkers.filter(marker =>
+    marker.side === "review" && marker.timestamp >= start && marker.timestamp <= end) : [];
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<{ kind: "start" | "end" | "seek"; pointerId: number } | null>(null);
   const percent = (value: number) => Math.max(0, Math.min(100, (value - start) / duration * 100));
@@ -121,8 +123,26 @@ function BoundsTimeline({ state, clip: sourceClip, switchTime }: { state: Protot
       {state.playhead >= start && state.playhead <= end && <i className="rw-playhead" style={{ left: `${percent(state.playhead)}%` }} />}
       {sideSwitches.map(marker => {
         const label = `Side switch at ${time(marker.timestamp)}`;
+        const position = `${percent(marker.timestamp)}%`;
+        // Keep the stem fixed and leave space for the nearest serve warning.
+        const nearest = reviewServes.reduce<ServeMarker | undefined>((best, serve) =>
+          !best || Math.abs(serve.timestamp - marker.timestamp) < Math.abs(best.timestamp - marker.timestamp) ? serve : best, undefined);
+        const badge = !nearest ? position : marker.timestamp <= nearest.timestamp
+          ? `min(${position}, ${percent(nearest.timestamp)}% - 22px)`
+          : `max(${position}, ${percent(nearest.timestamp)}% + 26px)`;
         return <span key={marker.id} className="rw-bounds-switch" role="img" aria-label={label} title={label}
-          style={{ "--rw-switch-position": `${percent(marker.timestamp)}%` } as CSSProperties}><span aria-hidden="true">⇄</span></span>;
+          style={{ "--rw-switch-position": position, "--rw-switch-badge": badge } as CSSProperties}><span aria-hidden="true">⇄</span></span>;
+      })}
+      {reviewServes.map(marker => {
+        const label = `Serve needs review at ${time(marker.timestamp)}`;
+        return <span key={marker.id} className="rw-bounds-serve"
+          style={{ "--rw-serve-position": `${percent(marker.timestamp)}%` } as CSSProperties}>
+          <button type="button" className="rd-timeline-serve" data-side={marker.side}
+            aria-label={label} title={label} onPointerDown={event => event.stopPropagation()}
+            onClick={() => state.selectScoreMarker(marker.id)}>
+            <span className="rd-serve-icon" aria-hidden="true">🏐</span>
+          </button>
+        </span>;
       })}
     </div>
     <div className="rw-bound-times"><span>Start {time(clip.start)}</span><span>End {time(clip.end)}</span></div>

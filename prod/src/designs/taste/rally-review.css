@@ -68,7 +68,11 @@
 .rw-context-rally small { position: absolute; bottom: calc(100% + 3px); left: 0; white-space: nowrap; color: var(--td-ink); font-size: 10px; }
 .rw-bounds-switch { position: absolute; inset: 3px 0 8px; z-index: 4; pointer-events: none; }
 .rw-bounds-switch::before { content: ""; position: absolute; inset-block: 0; left: var(--rw-switch-position); border-inline-start: 1px solid var(--td-ink); }
-.rw-bounds-switch > span { position: absolute; left: clamp(0px, calc(var(--rw-switch-position) - 9px), calc(100% - 18px)); display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--td-ink); border-radius: 3px; background: var(--td-panel); color: var(--td-ink); font-size: 13px; line-height: 1; }
+.rw-bounds-switch > span { position: absolute; left: clamp(0px, calc(var(--rw-switch-badge) - 9px), calc(100% - 18px)); display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--td-ink); border-radius: 3px; background: var(--td-panel); color: var(--td-ink); font-size: 13px; line-height: 1; }
+.rw-bounds-serve { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.rw-bounds-serve::before { content: ""; position: absolute; inset-block: 22px 12px; left: var(--rw-serve-position); border-inline-start: 1px solid var(--td-ink); opacity: .45; }
+.rw-bounds-serve button.rd-timeline-serve { top: 5px; left: clamp(11px, var(--rw-serve-position), 100% - 15px); min-height: 0; border: 0; padding: 0; background: transparent; pointer-events: auto; }
+.rw-bounds-serve .rd-timeline-serve::after { content: none; }
 .rw-workspace button.rw-trim-handle { position: absolute; top: 23px; bottom: 8px; min-height: 0; min-width: 0; width: 12px; padding: 0; border: 2px solid #fff; border-radius: 4px; background: #2e6b59; transform: translateX(-50%); cursor: ew-resize; touch-action: none; }
 .rw-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #cf6544; pointer-events: none; }
 .rw-bound-times { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }

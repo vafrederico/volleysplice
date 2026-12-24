@@ -1076,6 +1076,40 @@ class RallyReviewUiInstrumentedTest {
     }
 
     @Test
+    fun neighbouringBarsFollowClipReviewOnly() = withProject { f ->
+        fun neighbourColor(selected: String, timeMs: Long): Color {
+            val timeline = compose.onNodeWithTag("rally-bounds-timeline").performScrollTo()
+            val density = timeline.fetchSemanticsNode().layoutInfo.density.density
+            val pixels = timeline.captureToImage().toPixelMap()
+            val inset = 22f * density
+            val x = inset + (pixels.width - 2 * inset) * detailScale(f, selected).fraction(timeMs)
+            return pixels[x.toInt(), (40 * density).toInt()]
+        }
+        val serveOnly = neighbourColor("R001", 13_500)
+        assertTrue("Unclear serve alone keeps the next rally green", serveOnly.green > serveOnly.red)
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        val pending = neighbourColor("R002", 3_500)
+        assertTrue("Pending previous rally is orange", pending.red > pending.green && pending.green > pending.blue)
+        compose.onNodeWithTag("previous-rally").performScrollTo().performClick()
+        compose.onNodeWithText("Keep").performScrollTo().performClick()
+        awaitDraft(f) { "R001" in it.reviewedCutIds }
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        val kept = neighbourColor("R002", 3_500)
+        assertTrue("Reviewed previous rally turns green", kept.green > kept.red)
+    }
+
+    @Test
+    fun rallyTimelineWarningClearsWhenServeSideIsChosen() = withProject { f ->
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        val warning = compose.onNodeWithContentDescription("Serve needs review at 0:12.0")
+        warning.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Serve needs review at 0:02.0").assertDoesNotExist()
+        compose.onNodeWithText("Far").performScrollTo().performClick()
+        awaitDraft(f) { it.scoreTracking.serveMarkers.any { m -> m.id == "S2" && m.side == ServingSide.FAR } }
+        warning.assertDoesNotExist()
+    }
+
+    @Test
     fun notAServeIsVisibleForAssignedAndUnresolvedServesAndPersists() = withProject { f ->
         compose.onNodeWithText("Not a serve").assertIsDisplayed().performClick()
         awaitDraft(f) { it.scoreTracking.serveMarkers.none { m -> m.id == "S1" } }

@@ -360,7 +360,8 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                 }
                 CourtsideTimeline(rallies: rallies, effectiveIds: presentation.keptIds,
                     reviewIds: presentation.pendingConfidenceIds, removedIds: presentation.userRemovedCleanupCutIds, ignored: draft.ignoredIntervals,
-                    bounds: bounds, playhead: playhead, selected: rally, sideSwitches: sideSwitches,
+                    bounds: bounds, playhead: playhead, selected: rally,
+                    reviewServes: score.enabled ? presentation.reviewServes : [], sideSwitches: sideSwitches,
                     switchTime: sideSwitchPlacement?.timestampMs, onSeek: onSeek, onTrim: onTrim)
                 HStack { Text("Start \(deckTime(rally.coreStartMs))"); Spacer(); Text("End \(deckTime(rally.coreEndMs))") }
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(CourtsidePalette.muted)
@@ -646,6 +647,7 @@ struct CourtsideTimeline: View {
     let bounds: TimeRange
     let playhead: Int64
     let selected: EditableRallyGroup
+    let reviewServes: [ServeMarker]
     let sideSwitches: [SideSwitchMarker]
     let switchTime: Int64?
     let onSeek: (Int64) -> Void
@@ -677,6 +679,7 @@ struct CourtsideTimeline: View {
     }
     private func track(_ scale: RallyTrimScale) -> some View {
         let window = scale.window
+        let serves = reviewServes.filter { (window.startMs...window.endMs).contains($0.timestampMs) }
         let previous = RallyReview.neighbor(of: selected, direction: -1, rallies: rallies)
         let next = RallyReview.neighbor(of: selected, direction: 1, rallies: rallies)
         return ZStack(alignment: .topLeading) {
@@ -715,10 +718,24 @@ struct CourtsideTimeline: View {
                 let x = scale.x(marker.timestampMs)
                 Rectangle().fill(CourtsidePalette.ink).frame(width: 1, height: 38).offset(x: x - 0.5, y: 18)
                     .accessibilityHidden(true).allowsHitTesting(false)
+                // Leave the stem at the switch time when both markers are close.
+                let nearServe = serves.first { abs(scale.x($0.timestampMs) - x) < 20 }
+                let badgeX = nearServe.map { scale.x($0.timestampMs) + (x <= scale.x($0.timestampMs) ? -20 : 20) } ?? x
                 SideSwitchBadge(selected: false, size: 18)
-                    .offset(x: x - 9, y: 2).allowsHitTesting(false)
+                    .offset(x: max(9, min(scale.width - 9, badgeX)) - 9, y: 2).allowsHitTesting(false)
                     .accessibilityLabel("Side switch at \(deckTime(marker.timestampMs))")
                     .accessibilityIdentifier("deckBoundsSwitch-\(marker.id)")
+            }
+            ForEach(serves) { serve in
+                Canvas { context, size in
+                    context.drawTimelineServe(x: size.width / 2, height: size.height, needsReview: true)
+                }
+                .frame(width: 22, height: 56)
+                .offset(x: scale.x(serve.timestampMs) - 11)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Serve needs review at \(deckTime(serve.timestampMs))")
+                .accessibilityIdentifier("deckBoundsServe-\(serve.id)")
             }
         }
     }

@@ -66,12 +66,19 @@ try {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
   assert.equal(document.querySelector('[aria-label="Source playhead"]').value, pausedPlayhead, "Space cannot advance a disconnected video");
   assert.equal(button("Pause"), undefined);
+  const warning = () => document.querySelector('.rw-bounds-rail .rd-timeline-serve[data-side="review"]');
+  assert.equal(warning().getAttribute("aria-label"), "Serve needs review at 0:10.0");
+  assert.ok(warning().querySelector(".rd-serve-icon"));
+  await click("Serve needs review at 0:10.0");
+  assert.equal(Number(document.querySelector('[aria-label="Source playhead"]').value), 10);
   await click("Keep");
+  assert.ok(warning(), "keeping the rally does not dismiss a serve warning");
   assert.ok(saved.reviewedCutIds.includes("R001"));
   assert.equal(button("Next review").disabled, true, "serve decision remains pending after Keep");
   await key("r");
   assert.match(document.querySelector(".rw-bound-head h2").textContent, /Rally 1/, "R respects the disabled Next review button");
   await key("f");
+  assert.equal(warning(), null, "resolving the side clears the warning");
   assert.equal(saved.scoreTracking.serveMarkers[0].side, "far", "F keeps the web binding in Rallies");
   assert.equal(button("Next review").disabled, false);
   let reviewClicks = 0;
@@ -158,6 +165,13 @@ try {
   assert.equal(saved.cuts.length, 2);
   await key("Escape");
   assert.equal(saved.pendingManualStart, null);
+  const scoresOff = structuredClone(draft);
+  scoresOff.scoreTracking.enabled = false;
+  await act(async () => root.render(React.createElement(RallyDesk, { key: "scores-off", review: {
+    ...review, draft: scoresOff, modelDraft: scoresOff,
+  } })));
+  assert.ok(document.querySelector(".rw-bounds-rail"));
+  assert.equal(warning(), null, "disabled scoring hides unresolved serves");
   const standaloneDraft = structuredClone(draft);
   standaloneDraft.reviewedCutIds = ["R001", "R002"];
   standaloneDraft.scoreTracking.serveMarkers = [{ id: "outside", timestamp: 50, side: "review", origin: "model", ignorePreviousPoint: false }];

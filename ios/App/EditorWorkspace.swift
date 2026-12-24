@@ -1482,7 +1482,10 @@ private struct SidebarMarkerList: View {
                                 Button { onSeek(row.timeMs) } label: {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
-                                            Text(row.isServe ? "🏐" : "⇄").font(.system(size: phone ? 10 : 13))
+                                            Group {
+                                                if row.isServe { Image(systemName: "volleyball") }
+                                                else { Text("⇄") }
+                                            }.font(.system(size: phone ? 10 : 13))
                                                 .frame(width: phone ? 16 : 18)
                                                 .accessibilityIdentifier("markerIcon-\(row.id)")
                                             Text("\(row.timeMs / 60_000):\(String(format: "%04.1f", Double(row.timeMs % 60_000) / 1_000))")
@@ -1516,7 +1519,7 @@ private struct TimelineLegend: View {
                 item("Rally core") { block(EditorPalette.green) }
                 item("Padding") { block(EditorPalette.rail) }
                 item("Needs review") { block(EditorPalette.orange) }
-                item("Serve") { Text("🏐").font(.system(size: 13)) }
+                item("Serve") { Image(systemName: "volleyball").font(.system(size: 13)) }
                 item("Side switch") { Text("⇄").font(.system(size: 13, weight: .bold, design: .monospaced)) }
                 item("Excluded") {
                     Canvas { context, size in
@@ -1547,6 +1550,25 @@ private struct TimelineLegend: View {
     private func item<Symbol: View>(_ title: String, @ViewBuilder symbol: () -> Symbol) -> some View {
         HStack(spacing: 5) { symbol(); Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(EditorPalette.muted) }
             .accessibilityElement(children: .ignore).accessibilityLabel(title)
+    }
+}
+
+extension GraphicsContext {
+    mutating func drawTimelineServe(x: CGFloat, height: CGFloat, needsReview: Bool, selected: Bool = false) {
+        let radius: CGFloat = needsReview ? 9 : 8
+        let center = CGPoint(x: x, y: 12)
+        let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        self.fill(Path(CGRect(x: center.x - 0.5, y: bounds.maxY, width: 1, height: max(0, height - bounds.maxY))), with: .color(EditorPalette.ink))
+        let circle = Path(ellipseIn: bounds)
+        self.fill(circle, with: .color(needsReview ? Color(red: 1, green: 216 / 255.0, blue: 77 / 255.0) : .white))
+        // A system symbol also renders on simulators without the color emoji font.
+        let ball = CGRect(x: x - 6, y: center.y - 6, width: 12, height: 12)
+        self.fill(Path(ellipseIn: ball), with: .color(.white))
+        var icon = resolve(Image(systemName: "volleyball"))
+        icon.shading = .color(EditorPalette.ink)
+        self.draw(icon, in: ball)
+        self.stroke(circle, with: .color(needsReview ? Color(red: 138 / 255.0, green: 101 / 255.0, blue: 0) : EditorPalette.ink), lineWidth: needsReview ? 1.5 : 1)
+        if selected { self.stroke(Path(ellipseIn: bounds.insetBy(dx: -2, dy: -2)), with: .color(EditorPalette.orange), lineWidth: 2) }
     }
 }
 
@@ -1616,17 +1638,8 @@ private struct TimelineTrack: View {
                     context.fill(Path(CGRect(x: x(playheadMs) - 1, y: 0, width: 2, height: size.height)), with: .color(EditorPalette.orange))
                 }
                 for serve in serves where serve.timestampMs >= range.startMs && serve.timestampMs <= range.endMs {
-                    let needsReview = serve.side == .review
-                    let radius: CGFloat = needsReview ? 9 : 8
-                    let center = CGPoint(x: x(serve.timestampMs), y: 12)
-                    let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-                    context.fill(Path(CGRect(x: center.x - 0.5, y: bounds.maxY, width: 1, height: max(0, size.height - bounds.maxY))), with: .color(EditorPalette.ink))
-                    let circle = Path(ellipseIn: bounds)
-                    context.fill(circle, with: .color(needsReview ? Color(red: 1, green: 216 / 255.0, blue: 77 / 255.0) : .white))
-                    context.draw(Text("🏐").font(.system(size: 12)), at: center)
-                    // Keep the review outline visible over the emoji, with room for the selection ring above it.
-                    context.stroke(circle, with: .color(needsReview ? Color(red: 138 / 255.0, green: 101 / 255.0, blue: 0) : EditorPalette.ink), lineWidth: needsReview ? 1.5 : 1)
-                    if serve.id == selectedServeId { context.stroke(Path(ellipseIn: bounds.insetBy(dx: -2, dy: -2)), with: .color(EditorPalette.orange), lineWidth: 2) }
+                    context.drawTimelineServe(x: x(serve.timestampMs), height: size.height,
+                        needsReview: serve.side == .review, selected: serve.id == selectedServeId)
                 }
                 for marker in switches where marker.timestampMs >= range.startMs && marker.timestampMs <= range.endMs {
                     let center = CGPoint(x: x(marker.timestampMs), y: 10)

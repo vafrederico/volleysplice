@@ -111,6 +111,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -126,6 +127,8 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -6829,6 +6832,15 @@ private fun TimelineLegendBlock(color: Color) {
     )
 }
 
+internal fun TextMeasurer.measureServeIcon() =
+    measure("🏐", style = TextStyle(fontSize = 9.sp), maxLines = 1)
+
+internal fun DrawScope.drawServeIcon(text: TextLayoutResult, center: Offset, radius: Float, needsReview: Boolean) {
+    drawCircle(if (needsReview) Color(0xFFFFD84D) else Color.White, radius, center)
+    drawCircle(if (needsReview) Color(0xFF8A6500) else Ink, radius, center, style = Stroke(1.dp.toPx()))
+    drawText(text, topLeft = Offset(center.x - text.size.width / 2f, center.y - text.size.height / 2f))
+}
+
 @Composable
 internal fun WholeTimeline(
     windowStartMs: Long,
@@ -6859,11 +6871,7 @@ internal fun WholeTimeline(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val markerTextMeasurer = rememberTextMeasurer()
-        val serveMarkerText = markerTextMeasurer.measure(
-            "🏐",
-            style = TextStyle(fontSize = 9.sp),
-            maxLines = 1,
-        )
+        val serveMarkerText = markerTextMeasurer.measureServeIcon()
         val switchMarkerText = markerTextMeasurer.measure(
             "⇄",
             style = TextStyle(
@@ -7092,25 +7100,7 @@ internal fun WholeTimeline(
                     Offset(x, size.height),
                     markerStemWidth,
                 )
-                val needsReview = marker.side == ServingSide.REVIEW
-                drawCircle(
-                    if (needsReview) Color(0xFFFFD84D) else Color.White,
-                    markerRadius,
-                    Offset(x, markerCenterY),
-                )
-                drawCircle(
-                    if (needsReview) Color(0xFF8A6500) else Ink,
-                    markerRadius,
-                    Offset(x, markerCenterY),
-                    style = Stroke(markerBorderWidth),
-                )
-                drawText(
-                    serveMarkerText,
-                    topLeft = Offset(
-                        x - serveMarkerText.size.width / 2f,
-                        markerCenterY - serveMarkerText.size.height / 2f,
-                    ),
-                )
+                drawServeIcon(serveMarkerText, Offset(x, markerCenterY), markerRadius, marker.side == ServingSide.REVIEW)
                 if (marker.id == selectedScoreMarkerId) {
                     drawCircle(
                         Orange,

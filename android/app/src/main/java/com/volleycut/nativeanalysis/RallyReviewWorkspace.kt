@@ -195,6 +195,9 @@ internal fun RallyReviewWorkspace(
     val focus = state.focus
     val rally = if (!state.browsing && !state.editingRally && focus?.rallyId == null) null else selected
     val pending = queue.firstOrNull { it.key == focus?.key || it.rallyId in rally?.cutIds.orEmpty() }
+    val clipReviewIds = remember(queue) {
+        queue.mapNotNullTo(mutableSetOf()) { if (it.clipReview) it.rallyId else null }
+    }
     val index = rallies.indexOfFirst { it.id == rally?.id }
     val sideSwitches = if (tracking.enabled) scoreOverlay.tracking.sideSwitchMarkers else emptyList()
     val firstServes = remember(rallies, tracking) { firstServeByRally(rallies, tracking) }
@@ -336,8 +339,9 @@ internal fun RallyReviewWorkspace(
                                     }
                                     RallyBoundsTimeline(rallies, rally, rally.coreStartMs, rally.coreEndMs,
                                         seed.gameStartMs, seed.gameEndMs, positionMs, effectiveIds,
-                                        pending?.clipReview == true, onSeek, onTrim, onScrubbingChange,
+                                        clipReviewIds, onSeek, onTrim, onScrubbingChange,
                                         startMax = first.coreEndMs, endMin = last.coreStartMs,
+                                        serves = if (tracking.enabled) scoreOverlay.tracking.serveMarkers else emptyList(),
                                         sideSwitches = sideSwitches, switchTime = switchTime.takeIf { showReplay },
                                         title = {
                                             Text("Rally " + (index + 1), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -684,11 +688,11 @@ private fun RallyChoice(label: String, chosen: Boolean, onClick: () -> Unit, mod
 private fun RallyBoundsTimeline(
     rallies: List<EditableRallyGroup>, rally: EditableRallyGroup,
     startMs: Long, endMs: Long, sourceStart: Long, sourceEnd: Long,
-    positionMs: Long, effectiveIds: Set<String>, needsReview: Boolean,
+    positionMs: Long, effectiveIds: Set<String>, clipReviewIds: Set<String>,
     onSeek: (Long) -> Unit, onTrim: (String, Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     startMax: Long, endMin: Long,
-    sideSwitches: List<SideSwitchMarker>, switchTime: Long?,
+    serves: List<ServeMarker>, sideSwitches: List<SideSwitchMarker>, switchTime: Long?,
     title: @Composable RowScope.() -> Unit,
 ) {
     val identity = rally.id
@@ -697,6 +701,7 @@ private fun RallyBoundsTimeline(
     val windowStart = scale.startMs
     val windowEnd = scale.endMs
     val visibleSwitches = sideSwitches.filter { it.timestampMs in windowStart..windowEnd }
+    val reviewServes = serves.filter { it.side == ServingSide.REVIEW && it.timestampMs in windowStart..windowEnd }
     var dragging by remember(identity) { mutableStateOf(false) }
     val liveStart by rememberUpdatedState(startMs)
     val liveEnd by rememberUpdatedState(endMs)
@@ -804,10 +809,19 @@ private fun RallyBoundsTimeline(
             fun x(t: Long) = inset + scale.fraction(t) * width
             val a = x(startMs); val b = x(endMs)
             neighbours.forEach { neighbour ->
+                val needsReview = neighbour.id in clipReviewIds
                 neighbour.cuts.filter { it.keepEndMs > windowStart && it.keepStartMs < windowEnd }.forEach { cut ->
                     val kept = cut.included && cut.id in effectiveIds
-                    val padding = if (kept) TimelineKeptPaddingColor else Muted
-                    val core = if (kept) Green else Muted
+                    val padding = when {
+                        !kept -> Muted
+                        needsReview -> Warning
+                        else -> TimelineKeptPaddingColor
+                    }
+                    val core = when {
+                        !kept -> Muted
+                        needsReview -> Orange
+                        else -> Green
+                    }
                     drawRoundRect(padding.copy(alpha = if (kept) .6f else .25f), Offset(x(cut.keepStartMs), 22.dp.toPx()),
                         Size((x(cut.keepEndMs) - x(cut.keepStartMs)).coerceAtLeast(1f), 36.dp.toPx()), CornerRadius(4.dp.toPx()))
                     drawRoundRect(core.copy(alpha = .45f), Offset(x(cut.coreStartMs), 30.dp.toPx()),
@@ -818,6 +832,7 @@ private fun RallyBoundsTimeline(
                     drawText(label, topLeft = Offset(labelX.coerceIn(0f, (size.width - label.size.width).coerceAtLeast(0f)), 4.dp.toPx()))
                 }
             }
+            val needsReview = rally.id in clipReviewIds
             rally.cuts.forEach { cut ->
                 val removed = !cut.included
                 val paddingColor = when {
@@ -855,14 +870,35 @@ private fun RallyBoundsTimeline(
             }
         }
         val trackWidth = (maxWidth - 44.dp).coerceAtLeast(0.dp)
+        fun markerX(time: Long) = 22.dp + trackWidth * scale.fraction(time)
         visibleSwitches.forEach { marker ->
+            val at = markerX(marker.timestampMs)
+            // Keep the switch stem at its exact time and make room for the serve icon.
+            val nearby = reviewServes.firstOrNull { abs((markerX(it.timestampMs) - at).value) < 20 }
+            val badgeX = nearby?.let {
+                val serveX = markerX(it.timestampMs)
+                if (at <= serveX) serveX - 20.dp else serveX + 20.dp
+            } ?: at
             SideSwitchBadge(selected = false, modifier = Modifier
-                .offset(x = 12.dp + trackWidth * scale.fraction(marker.timestampMs), y = 2.dp)
+                .offset(x = (badgeX - 10.dp).coerceIn(0.dp, maxWidth - 20.dp), y = 2.dp)
                 .size(20.dp)
                 .clearAndSetSemantics {
                     contentDescription = "Side switch at " + preciseTime(marker.timestampMs)
                     role = Role.Image
                 })
+        }
+        if (reviewServes.isNotEmpty()) {
+            val icon = labelMeasurer.measureServeIcon()
+            reviewServes.forEach { marker ->
+                Canvas(Modifier.offset(x = markerX(marker.timestampMs) - 10.dp)
+                    .size(20.dp, 56.dp).semantics {
+                        contentDescription = "Serve needs review at " + preciseTime(marker.timestampMs)
+                        role = Role.Image
+                    }) {
+                    drawLine(Ink, Offset(center.x, 18.dp.toPx()), Offset(center.x, size.height), 1.dp.toPx())
+                    drawServeIcon(icon, Offset(center.x, 10.dp.toPx()), 8.dp.toPx(), needsReview = true)
+                }
+            }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

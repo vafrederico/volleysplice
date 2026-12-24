@@ -105,6 +105,21 @@ final class CourtsideDeckUITests: XCTestCase {
         XCTAssertTrue(row.label.contains("Replay of rally 1") || row.staticTexts["Replay of rally 1"].exists)
     }
 
+    @MainActor func testServeWarningClearsWhenSideIsChosen() {
+        let app = launch(); defer { app.terminate() }
+        let warning = app.descendants(matching: .any)["deckBoundsServe-S09"].firstMatch
+        XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 10))
+        XCTAssertFalse(warning.exists)
+        for number in 3...5 {
+            app.buttons["Next rally"].tap()
+            XCTAssertTrue(app.staticTexts["Rally \(number)"].waitForExistence(timeout: 5))
+        }
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["deckBoundsServe-S10"].exists)
+        app.buttons.matching(NSPredicate(format: "label == %@", "Near")).firstMatch.tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testAddAndRemoveSideSwitchFromRallies() {
         let app = launch(); defer { app.terminate() }
         app.buttons["deckBrowse"].tap()
