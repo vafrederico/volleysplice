@@ -132,6 +132,87 @@ class ModelFeedbackExporterTest {
         )
     }
 
+    @Test
+    fun projectBackupKeepsMatchStylesScoresAndSetsThroughImportReopenAndReexport() {
+        val ranges = (5..75 step 10).map { AnalysisTypes.Interval(it.toDouble(), it + 3.0, .9f) }
+        val original = project().copy(
+            media = AnalysisTypes.MediaInfo(80.0, 1280, 720, 0, "video/avc", null),
+            analysisWindow = AnalysisTypes.AnalysisWindow.full(80.0),
+            ranges = ranges.map { SeedRange(secondsToMs(it.start()), secondsToMs(it.end()), .9f, ProductionEnsemble.BOTH_MODELS) },
+            productionComponents = AnalysisTypes.ProductionComponents(ranges, ranges),
+        )
+        val base = EditorMath.newDraft(requireNotNull(original.editorSeed()))
+        val first = ScoreChange("start", 0, "match", team1Name = "Cedar", team2Name = "Harbor",
+            team1Score = 8, team2Score = 6, team1Sets = 1, trackSets = true,
+            style = BoardStyle(1, 85, true, listOf(
+                "#224466", "#CCEEFF", "#F4A321", "#391842", "#583CA1", "#F4EABB", "#107D72", "#F8F3DD",
+            )))
+        val next = ScoreChange("next", 55_000, "match", "R006", team1Name = "Pine", team2Name = "Tide",
+            team1Score = 2, team2Score = 4, team2Sets = 1, trackSets = true,
+            style = BoardStyle(2, 150, false, listOf(
+                "#16324F", "#FFE36B", "#FFD059", "#24163E", "#673AB7", "#FFFFFF", "#0F766E", "#FFF4C2",
+            )))
+        val tracking = ScoreTracking(
+            team1Name = first.team1Name, team2Name = first.team2Name,
+            serveMarkers = base.cuts.map { ServeMarker("serve-${it.id}", it.coreStartMs, ServingSide.NEAR,
+                ServeMarkerOrigin.MANUAL, rallyId = it.id) },
+            sideSwitchMarkers = listOf(SideSwitchMarker("switch", 72_000)),
+            scoreChanges = listOf(
+                first,
+                ScoreChange("correct", 15_000, "correction", "R002", 12, 11),
+                ScoreChange("set", 35_000, "set", "R004", nearTeam = 2, trackSets = true, winner = 1),
+                next,
+            ),
+        )
+        fun backup(project: NativeProject, draft: EditorDraft) = ModelFeedbackExporter.createBundle(
+            project, draft, EditorMath.finalIntervals(draft), analysis = null, sampledFingerprint = null,
+        ).toString() + "\n"
+
+        val folder = java.nio.file.Files.createTempDirectory("score-project").toFile()
+        try {
+            for (enabled in listOf(true, false)) {
+                val draft = base.copy(scoreTracking = tracking.copy(enabled = enabled),
+                    renderScoreOverlay = enabled, renderScoreTimeline = false, fadeScoreOverlay = true)
+                val text = backup(original, draft)
+                val imported = ModelFeedbackImporter.parse(text)
+                assertEquals(draft.scoreTracking, imported.draft.scoreTracking)
+                val restored = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported.project)))
+                val seed = requireNotNull(restored.editorSeed())
+                val store = EditorDraftStore(folder, seed)
+                store.save(imported.draft)
+                val reopened = (store.load() as EditorDraftLoadResult.Restored).draft
+                val reimported = ModelFeedbackImporter.parse(backup(restored, reopened)).draft
+                for (saved in listOf(reopened, reimported)) {
+                    assertEquals(draft.scoreTracking, saved.scoreTracking)
+                    assertEquals(enabled, saved.renderScoreOverlay)
+                    assertEquals(enabled, PortableReviewPreferences.previewEnabled(saved))
+                    assertFalse(saved.renderScoreTimeline)
+                    assertTrue(saved.fadeScoreOverlay)
+                }
+                if (!enabled) continue
+                val overlay = EditorDerivedState(reimported, null, 0, seed.durationMs).preparedScoreOverlay
+                fun checkScore(time: Long, match: ScoreChange, a: Int, b: Int, sets: List<Int>?) {
+                    val score = ScoreOverlay.snapshot(overlay, time)
+                    assertEquals(match.team1Name, score.team1Name)
+                    assertEquals(match.team2Name, score.team2Name)
+                    assertEquals(match.style, score.style)
+                    assertEquals(a to b, score.team1Score to score.team2Score)
+                    assertEquals(sets, score.sets)
+                }
+                checkScore(5_000, first, 8, 6, listOf(1, 0))
+                checkScore(15_000, first, 12, 11, listOf(1, 0))
+                checkScore(25_000, first, 13, 11, listOf(1, 0))
+                checkScore(35_000, first, 0, 0, listOf(2, 0))
+                checkScore(45_000, first, 0, 1, listOf(2, 0))
+                checkScore(55_000, next, 2, 4, null)
+                checkScore(65_000, next, 3, 4, null)
+                checkScore(75_000, next, 3, 5, null)
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     private fun project() = NativeProject(
         id = "project-1",
         source = ProjectSource(

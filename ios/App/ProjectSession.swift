@@ -9,9 +9,11 @@ enum ProjectSession {
                         confidence: interval.confidence, agreement: interval.agreement)
         }
         var draft = EditorMath.newDraft(ranges: cuts, durationMs: ms(result.media.duration), gameWindow: window, sourceRevision: result.cacheIdentity)
+        var tracking = BoardStyleDefaults.newProject(enabled: result.servingSide != nil)
         if let serving = result.servingSide {
-            draft.scoreTracking = try ScoreReducer.seedModelMarkers(ScoreTracking(), output: serving, sideSwitchOutput: result.sideSwitch).jsonValue()
+            tracking = try ScoreReducer.seedModelMarkers(tracking, output: serving, sideSwitchOutput: result.sideSwitch)
         }
+        draft.scoreTracking = try tracking.jsonValue()
         var project = ProjectDocument(sourceName: sourceURL.lastPathComponent, durationMs: ms(result.media.duration), gameWindow: window, draft: draft)
         let properties = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let source = ProjectArchive.source(projectId: project.id, name: sourceURL.lastPathComponent,

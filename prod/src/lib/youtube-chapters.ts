@@ -1,3 +1,4 @@
+import { scoreContext } from "./score-changes.ts";
 import type { EditableCut, FinalCutInterval } from "./cut-draft.ts";
 import {
   deriveScoreAt,
@@ -12,11 +13,14 @@ export type YouTubeChapterOptions = {
   includeScore: boolean;
   includeServingTeam: boolean;
   includeSideSwitches: boolean;
+  includeMatchStarts: boolean;
+  includeSetStarts: boolean;
+  includeMatchSet: boolean;
   includeCredit: boolean;
 };
 
 export type YouTubeChapter = {
-  kind: "rally" | "side-switch";
+  kind: "match" | "set" | "rally" | "side-switch";
   outputSeconds: number;
   sourceTimestamp: number;
   title: string;
@@ -32,8 +36,23 @@ export function defaultYouTubeChapterOptions(
     includeScore: hasScoreTracking,
     includeServingTeam: hasScoreTracking,
     includeSideSwitches: hasSideSwitches,
+    includeMatchStarts: false,
+    includeSetStarts: false,
+    includeMatchSet: false,
     includeCredit: true,
   };
+}
+
+export function chapterStructure(tracking: ScoreTracking | null) {
+  const matchesWithSets = new Set<number>();
+  let matchNumber = 1;
+  const changes = tracking?.enabled ? tracking.scoreChanges ?? [] : [];
+  for (const change of [...changes].sort((a, b) => a.timestamp - b.timestamp)) {
+    if (change.kind === "match" && change.timestamp > 0) matchNumber++;
+    if (change.kind === "set" || (change.kind === "match" && change.trackSets))
+      matchesWithSets.add(matchNumber);
+  }
+  return { hasMatches: matchNumber > 1, matchesWithSets };
 }
 
 type ChapterInput = {
@@ -147,8 +166,10 @@ function rallyTitle(
   serveNumbers: ReadonlyMap<string, number>,
   scoreTracking: ScoreTracking | null,
   options: YouTubeChapterOptions,
+  prefix: string,
+  allowFallback: boolean,
 ): string {
-  const parts: string[] = [];
+  const parts: string[] = prefix ? [prefix] : [];
   if (options.includeRallyNumber) parts.push(`Rally ${rallyNumber}`);
   if (options.includeServeNumber && marker) {
     const serveNumber = serveNumbers.get(marker.id);
@@ -164,15 +185,17 @@ function rallyTitle(
       parts.push(`${score.team1Score}–${score.team2Score}`);
     }
     if (options.includeServingTeam) {
+      const { match } = scoreContext(scoreTracking, marker.timestamp);
       const servingTeam =
         score.servingTeamId === "team-1"
-          ? scoreTracking.team1Name
+          ? match.team1Name
           : score.servingTeamId === "team-2"
-            ? scoreTracking.team2Name
+            ? match.team2Name
             : null;
       if (servingTeam) parts.push(`${servingTeam} serving`);
     }
   }
+  if (!parts.length && !allowFallback) return "";
   if (isRedo) parts.push("Re-do");
   return parts.length > 0 ? parts.join(" - ") : `Rally ${rallyNumber}`;
 }
@@ -222,23 +245,63 @@ export function buildYouTubeChapters({
     ),
   );
   const claimedMarkerIds = new Set<string>();
+  const { hasMatches, matchesWithSets } = chapterStructure(scoreTracking);
+  const starts: YouTubeChapter[] = [];
+  const matchStarts = new Map<number, number>();
+  const setStarts = new Map<string, number>();
+  // Look up the score at the rally itself, but seek to the beginning of its
+  // retained padding. A fully removed set or match gets no chapter.
+  if (scoreTracking && (options.includeMatchStarts || options.includeSetStarts)) {
+    for (const { cut, outputSeconds, sourceTimestamp } of visibleCuts) {
+      const { match, matchNumber, set } = scoreContext(scoreTracking, cut.coreStart);
+      const second = Math.floor(outputSeconds);
+      if (options.includeMatchStarts && hasMatches && !matchStarts.has(matchNumber)) {
+        matchStarts.set(matchNumber, second);
+        starts.push({
+          kind: "match", outputSeconds, sourceTimestamp,
+          title: `Match ${matchNumber} · ${match.team1Name} vs ${match.team2Name}`,
+        });
+      }
+      const key = `${matchNumber}/${set}`;
+      if (options.includeSetStarts && matchesWithSets.has(matchNumber) && !setStarts.has(key)) {
+        setStarts.set(key, second);
+        starts.push({ kind: "set", outputSeconds, sourceTimestamp, title: `Set ${set}` });
+      }
+    }
+  }
+  const sectionFields = (hasMatches && options.includeMatchStarts) ||
+    (matchesWithSets.size > 0 && options.includeSetStarts) ||
+    ((hasMatches || matchesWithSets.size > 0) && options.includeMatchSet);
   const rallyChapters = visibleCuts.flatMap((visible, index): YouTubeChapter[] => {
     const marker = markerForCut(visible.cut, markers, claimedMarkerIds);
     if (scoreTracking?.enabled && !marker) return [];
     if (marker) claimedMarkerIds.add(marker.id);
+    const fields: string[] = [];
+    if (options.includeMatchSet && marker && scoreTracking) {
+      const { matchNumber, set } = scoreContext(scoreTracking, marker.timestamp);
+      const second = Math.floor(visible.outputSeconds);
+      if (hasMatches && matchStarts.get(matchNumber) !== second)
+        fields.push(`Match ${matchNumber}`);
+      if (matchesWithSets.has(matchNumber) && setStarts.get(`${matchNumber}/${set}`) !== second)
+        fields.push(`Set ${set}`);
+    }
+    const title = rallyTitle(
+      index + 1,
+      marker,
+      marker ? redoMarkerIds.has(marker.id) : false,
+      serveNumbers,
+      scoreTracking,
+      options,
+      fields.join(" · "),
+      !sectionFields,
+    );
+    if (!title) return [];
     return [
       {
         kind: "rally",
         outputSeconds: visible.outputSeconds,
         sourceTimestamp: visible.sourceTimestamp,
-        title: rallyTitle(
-          index + 1,
-          marker,
-          marker ? redoMarkerIds.has(marker.id) : false,
-          serveNumbers,
-          scoreTracking,
-          options,
-        ),
+        title,
       },
     ];
   });
@@ -262,11 +325,13 @@ export function buildYouTubeChapters({
           )
       : [];
 
+  const order = { match: 0, set: 1, rally: 2, "side-switch": 3 };
   return mergeSameSecondChapters(
-    [...rallyChapters, ...switchChapters].sort(
+    [...starts, ...rallyChapters, ...switchChapters].sort(
       (left, right) =>
-        left.outputSeconds - right.outputSeconds ||
-        (left.kind === "rally" ? -1 : 1),
+        Math.floor(left.outputSeconds) - Math.floor(right.outputSeconds) ||
+        order[left.kind] - order[right.kind] ||
+        left.outputSeconds - right.outputSeconds,
     ),
   );
 }

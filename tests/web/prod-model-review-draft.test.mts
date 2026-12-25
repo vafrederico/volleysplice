@@ -78,3 +78,11 @@ test("restoring model markers preserves split-rally markers and model removals",
   const restored = withModelScoreMarkers(edited, analysis);
   assert.deepEqual(restored.scoreTracking, edited.scoreTracking);
 });
+
+test("recovering new serve evidence keeps the user's scoreboard turned off", () => {
+  const edited = createModelReviewDraft(seed, {});
+  edited.scoreTracking.enabled = false;
+  const restored = withModelScoreMarkers(edited, analysis);
+  assert.ok(restored.scoreTracking.serveMarkers.length);
+  assert.equal(restored.scoreTracking.enabled, false);
+});

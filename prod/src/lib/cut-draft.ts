@@ -1,3 +1,4 @@
+import { reanchorChanges } from "./score-changes.ts";
 import type { Rally } from "./edit-list.ts";
 import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
 import {
@@ -1062,11 +1063,11 @@ export function buildFinalCutIntervals(
 }
 
 export function alignRallyServeMarkers(draft: CutDraft): CutDraft {
-  const serveMarkers = alignServeMarkersToRallyStarts(
-    draft.scoreTracking.serveMarkers,
-    draft.cuts.map((cut) => ({ id: cut.id, start: cut.coreStart })),
-  );
-  return serveMarkers === draft.scoreTracking.serveMarkers
-    ? draft
-    : { ...draft, scoreTracking: { ...draft.scoreTracking, serveMarkers } };
+  const rallies = draft.cuts.map(cut => ({ id:cut.id, start:cut.coreStart }));
+  const {scoreTracking} = draft;
+  const serveMarkers = alignServeMarkersToRallyStarts(scoreTracking.serveMarkers, rallies);
+  const scoreChanges = scoreTracking.scoreChanges && reanchorChanges(scoreTracking.scoreChanges, rallies);
+  if (serveMarkers === scoreTracking.serveMarkers &&
+      !scoreChanges?.some((change,i) => change !== scoreTracking.scoreChanges?.[i])) return draft;
+  return { ...draft, scoreTracking:{ ...scoreTracking,serveMarkers,...(scoreChanges && {scoreChanges}) } };
 }

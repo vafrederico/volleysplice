@@ -1,0 +1,310 @@
+.taste-root button.sm-trigger,
+.taste-root button.sm-undo {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 0;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+}
+.taste-root button.sm-trigger {
+  min-width: 44px;
+  width: max-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: flex-start;
+  gap: 3px;
+}
+.sm-trigger > span {
+  flex: none;
+}
+.sm-frame [data-score-history] + button.sm-trigger {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+.sm-trigger .sm-label,
+.sm-trigger .sm-chevron,
+.taste-root button.sm-undo {
+  font:
+    600 14px / 1.2 "Courtside Sans",
+    sans-serif;
+  background: #111d;
+  color: white;
+  padding: 7px 10px;
+  border: 1px solid #fff9;
+  border-radius: 6px;
+}
+.taste-root button.sm-undo {
+  top: auto;
+  bottom: 8px;
+  left: 8px;
+  min-height: 34px;
+}
+.sm-trigger .sm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.sm-trigger .sm-chevron {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
+}
+.taste-root .sm-panel {
+  position: fixed;
+  box-sizing: border-box;
+  width: min(350px, calc(100vw - 12px));
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--td-line);
+  color: var(--td-ink);
+  background: var(--td-panel);
+  border-radius: 12px;
+  box-shadow: 0 8px 32px #0003;
+  font:
+    14px / 1.35 "Courtside Sans",
+    sans-serif;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sm-panel::backdrop {
+  background: transparent;
+}
+.taste-root .sm-panel button {
+  padding: 8px;
+  border: 1px solid var(--td-line);
+  background: var(--td-panel);
+  border-radius: 6px;
+  font:
+    600 13px / 1.3 "Courtside Sans",
+    sans-serif;
+  color: inherit;
+  min-height: 38px;
+  cursor: pointer;
+}
+.taste-root .sm-panel button:hover {
+  background: var(--td-panel-2);
+}
+.sm-panel header,
+.sm-panel label,
+.sm-choice,
+.sm-number {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sm-panel header {
+  padding: 0 4px 6px 8px;
+  border-bottom: 1px solid var(--td-line);
+}
+.sm-panel header strong,
+.sm-choice > *,
+.sm-number span,
+.sm-panel input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sm-panel header button {
+  border: 0;
+  font-size: 18px;
+}
+.taste-root .sm-panel > button {
+  display: block;
+  text-align: left;
+  border: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px;
+}
+.taste-root .sm-panel button.sm-style {
+  border-top: 1px solid var(--td-line);
+  margin-top: 5px;
+}
+.sm-panel small {
+  display: block;
+  color: var(--td-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.sm-switch i {
+  float: right;
+  width: 36px;
+  background: #72777b;
+  padding: 3px;
+  border-radius: 18px;
+}
+.sm-switch i:before {
+  content: "";
+  display: block;
+  background: white;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+.sm-switch[aria-checked="true"] i {
+  background: var(--td-accent);
+}
+.sm-switch[aria-checked="true"] i:before {
+  margin-left: auto;
+}
+.sm-panel section {
+  display: grid;
+  gap: 10px;
+  padding: 10px 5px;
+}
+.sm-panel input:not([type="checkbox"], [type="range"]) {
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--td-line);
+  border-radius: 6px;
+  font: inherit;
+  width: 100%;
+  height: 38px;
+  color: var(--td-ink);
+  background: var(--td-panel);
+}
+.sm-panel .sm-number input[type="text"] {
+  width: 64px;
+  text-align: center;
+}
+.sm-number button {
+  min-width: 38px;
+}
+.sm-colors {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 0.85fr;
+  gap: 5px;
+  align-items: center;
+}
+.sm-preview {
+  padding: 8px;
+  background: var(--td-panel-2);
+  border-radius: 6px;
+}
+.sm-preview p {
+  margin: 3px;
+}
+.taste-root .sm-panel button:is([aria-pressed="true"], .sm-primary) {
+  background: var(--td-ink);
+  color: var(--td-panel);
+}
+.sm-panel button:disabled {
+  opacity: 0.45;
+}
+.taste-root .sm-panel button.sm-remove,
+.sm-panel [role="alert"] {
+  color: #c54134;
+}
+.rd-live-score > span > b {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-live-score strong em {
+  font: 600 12px sans-serif;
+  color: white;
+  background: #20292b;
+  padding: 3px;
+  border-radius: 3px;
+  margin-right: 3px;
+}
+.rd-timeline button.sm-flag {
+  z-index: 7;
+  top: 0;
+}
+
+.sm-frame {
+  container-type: size;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+.sm-frame button {
+  pointer-events: auto;
+}
+.sm-swatch {
+  min-width: 0;
+  text-align: center;
+}
+.sm-swatch small {
+  font:
+    11px / 1.4 ui-monospace,
+    monospace;
+}
+.sm-warning {
+  grid-column: 1 / -1;
+}
+.sm-panel .sm-warning {
+  color: var(--td-ink);
+  font-weight: 600;
+}
+.sm-panel input[aria-invalid="true"] {
+  outline: 2px solid #c54134;
+}
+.rw-rally-list > button.sm-rally-change {
+  min-height: 36px;
+  padding: 6px 10px;
+  background: var(--td-panel-2);
+  font-size: 12px;
+  align-items: center;
+}
+
+.td-review-summary button.sm-next-review {
+  min-width: 0;
+  padding: 6px 3px;
+  border-radius: 0;
+  border-right: 1px solid var(--td-line);
+  background: var(--td-panel);
+  color: var(--td-ink);
+  white-space: normal;
+}
+.sm-sample {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  max-height: 110px;
+  width: 100%;
+  overflow: hidden;
+}
+.sm-sample [role="img"] {
+  position: absolute;
+  inset: 0 0 auto 0;
+  aspect-ratio: 16 / 9;
+}
+.sm-panel header strong:focus {
+  outline: none;
+}
+.taste-root .td-review-summary button.sm-next-review {
+  min-width: 0;
+  grid-column: auto;
+}
+.sm-panel select {
+  min-width: 0;
+  max-width: 70%;
+}
+
+.rd-ledger-column > .rd-events {
+  overflow-y: auto;
+}
+.rd-ledger-column .rd-event-list {
+  min-height: 76px;
+}
+.rd-ledger-column .rd-event-list button[data-kind="score"] {
+  font-size: 11px;
+}

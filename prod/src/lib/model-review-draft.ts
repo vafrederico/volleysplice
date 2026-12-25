@@ -20,7 +20,6 @@ export function withModelScoreMarkers(
 ): CutDraft {
   let scoreTracking = draft.scoreTracking;
   if (analysis.servingSide) {
-    const hadServeMarkers = scoreTracking.serveMarkers.length > 0;
     const generated = scoreTrackingWithServingSideOutput(
       scoreTracking,
       analysis.servingSide,
@@ -37,10 +36,8 @@ export function withModelScoreMarkers(
       (left, right) =>
         left.timestamp - right.timestamp || left.id.localeCompare(right.id),
     );
-    scoreTracking =
-      !hadServeMarkers && generated.serveMarkers.length > 0
-        ? { ...generated, serveMarkers, enabled: true }
-        : { ...generated, serveMarkers };
+    // The video switch belongs to the review, even before its first prediction.
+    scoreTracking = { ...generated, serveMarkers };
   }
   if (analysis.sideSwitch && analysis.sideSwitchEnabled !== false) {
     const generated = scoreTrackingWithSideSwitchOutput(

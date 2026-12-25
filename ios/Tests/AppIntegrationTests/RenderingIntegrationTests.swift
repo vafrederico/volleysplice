@@ -1,10 +1,30 @@
 import XCTest
 import AVFoundation
 import Photos
+import SwiftUI
 import UIKit
 @testable import VolleySplice
 
 final class RenderingIntegrationTests: XCTestCase {
+    @MainActor func testScoreboardMenuLabelDependsOnTrackingNotPreviewVisibility() {
+        func size(enabled: Bool, score: CGSize? = nil) -> CGSize {
+            let button = ScoreboardMenuButton(scoringEnabled: enabled, scoreSize: score) {}
+                .dynamicTypeSize(.medium).fixedSize()
+            return UIHostingController(rootView: button).sizeThatFits(in: CGSize(width: 500, height: 200))
+        }
+        let disabled = size(enabled: false)
+        let hidden = size(enabled: true)
+        let board = CGSize(width: 120, height: 30)
+        let shown = size(enabled: true, score: board)
+        XCTAssertGreaterThan(disabled.width, hidden.width + 30)
+        XCTAssertGreaterThan(shown.width, board.width)
+        XCTAssertLessThan(shown.width, board.width + disabled.width)
+        for target in [disabled, hidden, shown] {
+            XCTAssertGreaterThanOrEqual(target.width, 44)
+            XCTAssertGreaterThanOrEqual(target.height, 44)
+        }
+    }
+
     #if DEBUG
     @MainActor func testAndroidScoreAndPointPixelsAndYUVBlend() throws {
         try ScoreOverlayRenderer.checkPixels()
@@ -62,6 +82,119 @@ final class RenderingIntegrationTests: XCTestCase {
     }
 
     #if DEBUG
+    private func rgbaPixels(_ image: CGImage) throws -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let color = CGColorSpaceCreateDeviceRGB()
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: color,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+            // Drawing an existing CGImage preserves its scanline order.
+            // UIKit's text/path y-flip would move the encoded top strip to
+            // the bottom of this byte array and invalidate both ROIs.
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return bytes
+    }
+
+    @MainActor func testSavedScoreboardAppearanceInEncodedVideo() async throws {
+        let source = try XCTUnwrap(Bundle.main.url(forResource: "ios-export-fixture", withExtension: "mp4"))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let saved = directory.appendingPathComponent("scoreboard.volleyproject.json")
+        let cut = EditableCut(id: "rally", coreStartMs: 0, coreEndMs: 3_000)
+        var draft = EditorDraft(sourceRevision: "scoreboard-fixture", cuts: [cut])
+        draft.renderScoreOverlay = true
+        draft.renderScoreTimeline = false
+        draft.fadeScoreOverlay = false
+
+        var tracking = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor")
+        var opening = tracking.context(at: 0).match
+        opening.team1Score = 12
+        opening.team2Score = 11
+        opening.team1Sets = 1
+        opening.trackSets = true
+        tracking = tracking.replacing(opening)
+
+        var custom = BoardStyle()
+        custom.rows = 2
+        custom.colors = ["#16324F", "#FFE36B", "#FFD059", "#24163E", "#673AB7", "#FFFFFF", "#0F766E", "#FFF4C2"]
+        var large = custom
+        large.size = 150
+        var hidden = large
+        hidden.showSets = false
+        let cases = [("default", BoardStyle()), ("custom", custom), ("large", large),
+                     ("no-sets", hidden), ("off", hidden)]
+        for (name, style) in cases {
+            // Apply the match draft through the same replacement operation as the appearance form.
+            var match = tracking.context(at: 0).match
+            if name != "default" { match.team1Name = "Pine"; match.team2Name = "Tide" }
+            match.style = style
+            tracking = tracking.replacing(match)
+            tracking.enabled = name != "off"
+            draft.scoreTracking = try tracking.jsonValue()
+            let project = ProjectDocument(sourceName: source.lastPathComponent, durationMs: 3_000, draft: draft)
+            try project.save(to: saved)
+            let restored = try ProjectDocument.load(from: saved)
+            let persisted = try ScoreTracking.fromJSON(restored.draft.scoreTracking)
+            XCTAssertEqual(persisted, tracking)
+            let destination = directory.appendingPathComponent("ios-\(name).mp4")
+            let output = try await VideoExporter.export(source: source, project: restored,
+                destination: destination, managesBackgroundLease: false) { _, _ in }
+            XCTAssertEqual(output.durationMs, 3_000)
+            let attachment = XCTAttachment(contentsOfFile: destination)
+            attachment.name = destination.lastPathComponent
+            attachment.lifetime = .keepAlways
+            add(attachment)
+
+            let snapshot = PreparedScoreOverlay(still: persisted, at: 1_000).snapshot(at: 1_000)
+            XCTAssertEqual(snapshot.team1Name, name == "default" ? "Cedar" : "Pine")
+            XCTAssertEqual(snapshot.team2Name, name == "default" ? "Harbor" : "Tide")
+            XCTAssertEqual(snapshot.sets, style.showSets ? [1, 0] : nil)
+            XCTAssertEqual([snapshot.score.team1Score, snapshot.score.team2Score], [12, 11])
+            let decoded = try await decodedFrame(destination)
+            let original = try await decodedFrame(source)
+            XCTAssertEqual(decoded.width, original.width)
+            XCTAssertEqual(decoded.height, original.height)
+            let pixels = try rgbaPixels(decoded)
+            func sample(_ x: Int, _ y: Int, _ rgb: UInt32) {
+                let offset = (y * decoded.width + x) * 4
+                for channel in 0..<3 {
+                    let expected = Int(rgb >> ((2 - channel) * 8) & 255)
+                    XCTAssertLessThan(abs(Int(pixels[offset + channel]) - expected), 40, "\(name) cell at \(x),\(y)")
+                }
+            }
+            if tracking.enabled {
+                let layout = ScoreOverlay.layout(videoWidth: decoded.width, videoHeight: decoded.height, snapshot: snapshot) { text, size in
+                    Double((text as NSString).size(withAttributes: [.font: UIFont.boldSystemFont(ofSize: CGFloat(size))]).width)
+                }
+                let rowHeight = layout.height / style.rows
+                XCTAssertEqual(rowHeight, Int((Double(ScoreOverlay.height(videoWidth: decoded.width,
+                    videoHeight: decoded.height)) * Double(style.size) / 100).rounded()))
+                sample(6, 6, name == "default" ? 0xd9342b : 0x16324f)
+                let secondX = style.rows == 2 ? 6 : layout.team1Width + layout.setWidth + layout.scoreWidth + 6
+                sample(secondX, style.rows == 2 ? rowHeight + 6 : 6, name == "default" ? 0x2367c9 : 0xffd059)
+                if style.showSets { sample(layout.team1Width + 6, 6, name == "default" ? 0x20292b : 0x673ab7) }
+                sample(layout.team1Width + layout.setWidth + 6, 6, name == "default" ? 0xffffff : 0x0f766e)
+            } else {
+                let reference = try rgbaPixels(original)
+                var difference = 0
+                for y in 0..<60 { for x in 0..<120 {
+                    let offset = (decoded.width * y + x) * 4
+                    for c in 0..<3 { difference += abs(Int(pixels[offset + c]) - Int(reference[offset + c])) }
+                } }
+                XCTAssertLessThan(Double(difference) / (60 * 120 * 3), 8, "Disabled scoreboard must leave the court visible")
+            }
+        }
+    }
+
+    private func decodedFrame(_ url: URL) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        return try await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image
+    }
+
     @MainActor func testEncodedPointTimelineAppearsAndPreservesSourceOutsideOverlay() async throws {
         let fixture = try XCTUnwrap(Bundle.main.url(forResource: "ios-export-fixture", withExtension: "mp4"))
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -92,20 +225,6 @@ final class RenderingIntegrationTests: XCTestCase {
         let controlFrame = try await controlGenerator.image(at: requestedTime)
         let control = controlFrame.image
         XCTAssertEqual(controlFrame.actualTime.seconds, 8, accuracy: 0.001)
-        func pixels(_ image: CGImage) throws -> [UInt8] {
-            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-            let color = CGColorSpaceCreateDeviceRGB()
-            try bytes.withUnsafeMutableBytes { buffer in
-                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
-                    bytesPerRow: image.width * 4, space: color,
-                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
-                // Drawing an existing CGImage preserves its scanline order.
-                // UIKit's text/path y-flip would move the encoded top strip to
-                // the bottom of this byte array and invalidate both ROIs.
-                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            }
-            return bytes
-        }
         // Independent asymmetric image guards the test's top-row-first contract.
         let scanlines: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         let provider = try XCTUnwrap(CGDataProvider(data: Data(scanlines) as CFData))
@@ -113,8 +232,8 @@ final class RenderingIntegrationTests: XCTestCase {
             bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        XCTAssertEqual(try pixels(rowFixture), scanlines, "Pixel row zero must represent the top of the decoded image")
-        let on = try pixels(image), off = try pixels(control)
+        XCTAssertEqual(try rgbaPixels(rowFixture), scanlines, "Pixel row zero must represent the top of the decoded image")
+        let on = try rgbaPixels(image), off = try rgbaPixels(control)
         XCTAssertEqual(image.width, 320); XCTAssertEqual(image.height, 240)
         XCTAssertEqual(control.width, image.width); XCTAssertEqual(control.height, image.height)
         var pointDelta = 0, backgroundDelta = 0, backgroundCount = 0

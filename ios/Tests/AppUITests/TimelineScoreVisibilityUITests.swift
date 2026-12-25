@@ -27,16 +27,30 @@ final class TimelineScoreVisibilityUITests: XCTestCase {
         XCTAssertTrue(focus.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "timelineServe-")).firstMatch.exists,
                       "Fixture must exercise focused as well as overview markers")
 
+        let menu = app.buttons["scoreboardMenu"]
+        reveal(menu, in: app)
+        let video = app.descendants(matching: .any).matching(identifier: "editorVideo").firstMatch
+        XCTAssertTrue(video.exists)
+        let scoreOffset = CGPoint(x: menu.frame.minX - video.frame.minX, y: menu.frame.minY - video.frame.minY)
+        menu.tap()
         let toggle = app.switches["scoreTracking"]
         reveal(toggle, in: app)
         XCTAssertEqual(toggle.value as? String, "1")
         toggle.tap()
+        app.buttons["closeScoreboard"].tap()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in serves.count == 0 && switches.count == 0 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 15), .completed)
         XCTAssertTrue(focus.exists, "Disabling scores must retain the rally timeline")
 
+        reveal(menu, in: app)
+        XCTAssertEqual(menu.label, "Scoreboard menu")
+        XCTAssertGreaterThanOrEqual(menu.frame.height, 44)
+        XCTAssertEqual(menu.frame.minX - video.frame.minX, scoreOffset.x, accuracy: 1)
+        XCTAssertEqual(menu.frame.minY - video.frame.minY, scoreOffset.y, accuracy: 1)
+        menu.tap()
         reveal(toggle, in: app)
         toggle.tap()
+        app.buttons["closeScoreboard"].tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             Set(serves.allElementsBoundByIndex.map(\.identifier)) == originalServes &&
             Set(switches.allElementsBoundByIndex.map(\.identifier)) == originalSwitches

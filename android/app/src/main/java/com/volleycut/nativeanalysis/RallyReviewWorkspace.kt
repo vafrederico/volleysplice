@@ -26,6 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -161,6 +164,7 @@ internal fun RallyReviewWorkspace(
     seed: EditorSeed,
     rallies: List<EditableRallyGroup>,
     queue: List<RallyReviewItem>,
+    onEditChange: (ScoreChange) -> Unit = {},
     selectedId: String?,
     effectiveIds: Set<String>,
     scoreOverlay: PreparedScoreOverlay,
@@ -235,8 +239,8 @@ internal fun RallyReviewWorkspace(
         }
     }
     fun browse() { state.browsing = true; state.editingRally = false }
+    val next = remember(rallies, queue, rally, focus) { nextRallyReview(rallies, queue, rally, focus) }
     fun reviewNext() {
-        val next = nextRallyReview(rallies, queue, rally, focus)
         state.focus = next
         state.editingRally = false
         state.browsing = false
@@ -265,8 +269,18 @@ internal fun RallyReviewWorkspace(
         onSelectRally(rally)
     }
 
+    val keyboard = remember { FocusRequester() }
+    LaunchedEffect(Unit) { keyboard.requestFocus() }
     CourtsideTheme {
-        BoxWithConstraints(Modifier.fillMaxSize().background(CourtsideGround).testTag("rally-review-workspace")) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(CourtsideGround).testTag("rally-review-workspace")
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.R && event.type == KeyEventType.KeyDown && !state.browsing &&
+                    !state.addingMissing && pending == null && next != null) {
+                    reviewNext()
+                    true
+                } else false
+            }
+            .focusRequester(keyboard).focusable()) {
             val wide = maxWidth >= 720.dp || (maxWidth >= 560.dp && maxHeight < 480.dp)
             val stackedTransport = wide && maxWidth < 720.dp
             val compactLayout = wide && maxHeight < 480.dp
@@ -403,7 +417,9 @@ internal fun RallyReviewWorkspace(
                                     Button(onClick = ::reviewNext, enabled = pending == null,
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("rally-next-review"),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                        shape = RoundedCornerShape(6.dp)) { Text("Next review", fontSize = 12.sp) }
+                                        shape = RoundedCornerShape(6.dp)) {
+                                        Text(if (next == null) "All checked" else "Next review", fontSize = 12.sp)
+                                    }
                                     OutlinedButton(onClick = { neighbours?.next?.let(::editRally) },
                                         enabled = neighbours?.next != null,
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("next-rally"),
@@ -486,7 +502,7 @@ internal fun RallyReviewWorkspace(
                                 selected, positionMs, ::seekSource, onScrubbingChange, {
                                     state.following = true; onSelectRally(it)
                                 }, ::editRally,
-                                ::openAdd, Modifier.width(340.dp).fillMaxHeight(), compact = compactLayout,
+                                ::openAdd, Modifier.width(340.dp).fillMaxHeight(), compact = compactLayout, onEditChange = onEditChange,
                                 guidedTourTargets = guidedTourTargets)
                         } else Column(Modifier.width(350.dp).fillMaxHeight()) {
                             if (state.addingMissing) MissingRallyPicker(state, seed, rallies, queue, effectiveIds,
@@ -502,7 +518,7 @@ internal fun RallyReviewWorkspace(
                             selected, positionMs, ::seekSource, onScrubbingChange, {
                                 state.following = true; onSelectRally(it)
                             }, ::editRally,
-                            ::openAdd, Modifier.weight(1f).fillMaxWidth(), guidedTourTargets = guidedTourTargets)
+                            ::openAdd, Modifier.weight(1f).fillMaxWidth(), onEditChange = onEditChange, guidedTourTargets = guidedTourTargets)
                     } else if (state.addingMissing) MissingRallyPicker(state, seed, rallies, queue, effectiveIds,
                         ignored, occupied, positionMs, onSeek, onScrubbingChange, onAdd, guidedTourTargets, Modifier.weight(1f))
                     else controls()
@@ -995,6 +1011,7 @@ private fun RallyBrowser(
     selectedRally: EditableRallyGroup?, positionMs: Long,
     onSeek: (Long) -> Unit, onScrubbingChange: (Boolean) -> Unit, onSelect: (EditableRallyGroup) -> Unit,
     onEdit: (EditableRallyGroup) -> Unit, onAdd: () -> Unit, modifier: Modifier,
+    onEditChange: (ScoreChange) -> Unit,
     compact: Boolean = false,
     guidedTourTargets: GuidedTourTargets? = null,
 ) {
@@ -1124,6 +1141,11 @@ private fun RallyBrowser(
                                 }
                                 Text(compactTime(rally.coreStartMs), color = CourtsideMuted, fontSize = 12.sp,
                                     lineHeight = if (compact) 16.sp else TextUnit.Unspecified)
+                                scoreOverlay.tracking.changeAt(rally, index == 0)?.let { change ->
+                                    TextButton(onClick = { onEditChange(change) }, contentPadding = PaddingValues(0.dp)) {
+                                        Text("◆ " + change.label(), fontSize = 12.sp)
+                                    }
+                                }
                                 if (index > 0 && firstServes[rally.id]?.ignorePreviousPoint == true) {
                                     Text("Replay of rally $index", color = CourtsideMuted, fontSize = 12.sp,
                                         lineHeight = if (compact) 16.sp else TextUnit.Unspecified)

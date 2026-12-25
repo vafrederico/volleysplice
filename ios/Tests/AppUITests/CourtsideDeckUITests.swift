@@ -36,7 +36,10 @@ final class CourtsideDeckUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 10))
         remove.tap()
         XCTAssertTrue(remove.isSelected)
-        app.buttons["Next review"].tap()
+        let next = app.buttons["Next review"]
+        XCTAssertEqual(next.label, "Next review")
+        XCTAssertFalse((next.value as? String ?? "").contains("Rally"))
+        next.tap()
         XCTAssertTrue(app.staticTexts["Rally 3"].waitForExistence(timeout: 5))
         app.buttons["Previous rally"].tap()
         XCTAssertTrue(app.staticTexts["Rally 2"].waitForExistence(timeout: 5))
@@ -51,8 +54,19 @@ final class CourtsideDeckUITests: XCTestCase {
         let app = launch(); defer { app.terminate() }
         XCTAssertTrue(app.buttons["workspace-rallies-tab"].isSelected)
         XCTAssertFalse(app.buttons["Edit Synthetic A"].exists)
-        app.buttons["editorSettings"].tap()
-        let input = app.textFields["settingsTeam1Name"]
+        func checkScoreboardMenu() -> XCUIElement {
+            let menus = app.buttons.matching(identifier: "scoreboardMenu")
+            let menu = menus.firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            XCTAssertEqual(menus.count, 1)
+            XCTAssertTrue(menu.isHittable)
+            XCTAssertEqual(menu.label, "Scoreboard menu")
+            XCTAssertGreaterThanOrEqual(menu.frame.height, 44)
+            return menu
+        }
+        checkScoreboardMenu().tap()
+        app.buttons["Team names & appearance"].tap()
+        let input = app.textFields["scoreTeam1Name"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["projectOptions"].exists)
         input.tap(); input.press(forDuration: 1)
@@ -61,17 +75,25 @@ final class CourtsideDeckUITests: XCTestCase {
         if app.menuItems["Select All"].exists { app.menuItems["Select All"].tap() }
         else { input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (input.value as? String ?? "").count)) }
         input.typeText("Practice A")
-        app.buttons["settingsDone"].tap()
+        let apply = app.buttons["Apply to match"]
+        for _ in 0..<6 where !apply.isHittable { app.swipeUp() }
+        apply.tap()
         app.buttons["workspace-editor-tab"].tap()
-        let name = app.textFields["team1Name"]
+        _ = checkScoreboardMenu()
+        let name = app.staticTexts["team1Name"]
+        for _ in 0..<3 where !name.exists { app.swipeUp() }
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        XCTAssertEqual(name.value as? String, "Practice A")
+        XCTAssertEqual(name.label, "Practice A")
+        XCTAssertFalse(app.buttons["Edit score"].exists)
+        XCTAssertFalse(app.buttons["Fix score"].exists)
+        XCTAssertFalse(app.buttons["Score changes"].exists)
         app.buttons["workspace-export-tab"].tap()
         XCTAssertTrue(app.buttons["exportVideo"].waitForExistence(timeout: 10))
         app.buttons["workspace-rallies-tab"].tap()
         XCTAssertFalse(app.buttons["Edit Practice A"].exists)
-        app.buttons["editorSettings"].tap()
-        XCTAssertEqual(app.textFields["settingsTeam1Name"].value as? String, "Practice A")
+        app.buttons["scoreboardMenu"].tap()
+        app.buttons["Team names & appearance"].tap()
+        XCTAssertEqual(app.textFields["scoreTeam1Name"].value as? String, "Practice A")
     }
     @MainActor func testReplayToggleUpdatesAllRallies() {
         let previousOrientation = XCUIDevice.shared.orientation

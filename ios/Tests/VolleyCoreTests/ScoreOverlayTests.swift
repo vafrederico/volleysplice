@@ -90,3 +90,87 @@ final class ScoreOverlayTests: XCTestCase {
         XCTAssertEqual(snapshot.revealTimestampMs, 15000); XCTAssertEqual(snapshot.opacity, 0)
     }
 }
+
+extension ScoreOverlayTests {
+    func testImplicitOpeningShowsZeroWinsBeforeTrackedSetAndRespectsMatchVisibility() {
+        var next = ScoreChange(at: 10_000, kind: .set)
+        next.winner = 1
+        next.team2Score = 4
+        let game = ScoreTracking(serveMarkers: [
+            .init(id: "a", timestampMs: 1_000, side: .near),
+            .init(id: "b", timestampMs: 5_000, side: .far)
+        ]).replacing(next)
+        let playback = PreparedScoreOverlay(tracking: game, rallyRanges: [])
+        XCTAssertEqual(playback.snapshot(at: 0).sets, [0, 0])
+        let earlier = playback.snapshot(at: 9_999)
+        XCTAssertEqual(earlier.sets, [0, 0])
+        XCTAssertEqual(earlier.score.team2Score, 1)
+        XCTAssertEqual(playback.snapshot(at: 10_000).sets, [1, 0])
+        XCTAssertEqual(playback.snapshot(at: 10_000).score.team2Score, 4)
+        var opening = game.context(at: 0).match
+        opening.style = BoardStyle()
+        opening.style?.showSets = false
+        let hidden = game.replacing(opening)
+        XCTAssertTrue(hidden.context(at: 0).trackSets)
+        XCTAssertNil(PreparedScoreOverlay(still: hidden, at: 0).snapshot(at: 0).sets)
+        XCTAssertNil(PreparedScoreOverlay(tracking: hidden, rallyRanges: []).snapshot(at: 10_000).sets)
+    }
+
+    func testMatchStartsDuringJoinedPaddingWithoutLeakingIntoPreviousRally() {
+        var match = ScoreChange(at: 60_000, kind: .match, rallyId: "b")
+        match.team1Name = "Oak"; match.team2Name = "Elm"
+        match.team1Score = 4
+        match.style = BoardStyle(); match.style?.rows = 2
+        let game = ScoreTracking(team1Name: "Pine", serveMarkers: [
+            .init(id: "a", timestampMs: 50_000, side: .near),
+            .init(id: "b", timestampMs: 60_000, side: .far, rallyId: "b")
+        ]).replacing(match)
+        let ranges: [ScoreRallyRange] = [
+            .init(coreStartMs: 50_000, coreEndMs: 57_000, keepStartMs: 48_000, keepEndMs: 59_000),
+            .init(coreStartMs: 60_000, coreEndMs: 65_000, keepStartMs: 58_000, keepEndMs: 67_000)
+        ]
+        let prepared = PreparedScoreOverlay(tracking: game, rallyRanges: ranges,
+            mergedRanges: [.init(startMs: 48_000, endMs: 67_000)])
+        XCTAssertEqual(prepared.snapshot(at: 57_999).team1Name, "Pine")
+        XCTAssertEqual(prepared.snapshot(at: 58_000).team1Name, "Oak")
+        XCTAssertEqual(prepared.snapshot(at: 58_000).style.rows, 2)
+        let still = PreparedScoreOverlay(still: game, at: 60_000).snapshot(at: 60_000)
+        XCTAssertEqual(still.score, prepared.snapshot(at: 58_000).score)
+        XCTAssertEqual(still.style, prepared.snapshot(at: 58_000).style)
+        XCTAssertEqual(prepared.snapshot(at: 58_000).score.team1Score, 4)
+        XCTAssertEqual(prepared.snapshot(at: 58_000).score.servingTeamId, .team2)
+        XCTAssertEqual(prepared.snapshot(at: 56_000).team1Name, "Pine")
+        var overlapping = ranges
+        overlapping[1].keepStartMs = 56_000
+        let overlap = PreparedScoreOverlay(tracking: game, rallyRanges: overlapping)
+        XCTAssertEqual(overlap.snapshot(at: 56_500).team1Name, "Pine")
+        XCTAssertEqual(overlap.snapshot(at: 57_000).team1Name, "Oak")
+    }
+
+    func testSizeScalesAllCellsAndTypographyAndTwoRowsAlign() {
+        var snapshot = prepared().snapshot(at: 4_000)
+        snapshot.sets = [1, 0]
+        for rows in [1, 2] {
+            snapshot.style.rows = rows
+            let layouts = [75, 100, 125, 160].map { size in
+                snapshot.style.size = size
+                return ScoreOverlay.layout(videoWidth: 1920, videoHeight: 1080, snapshot: snapshot) { text, font in
+                    Double(text.count * font) * 0.55
+                }
+            }
+            for (a, b) in zip(layouts, layouts.dropFirst()) {
+                XCTAssertLessThan(a.width, b.width)
+                XCTAssertLessThan(a.height, b.height)
+                XCTAssertLessThan(a.fontSize, b.fontSize)
+                XCTAssertLessThan(a.scoreWidth, b.scoreWidth)
+                XCTAssertLessThan(a.setWidth, b.setWidth)
+                XCTAssertLessThan(a.team1Width, b.team1Width)
+                XCTAssertLessThan(a.horizontalPadding, b.horizontalPadding)
+                if rows == 2 { XCTAssertEqual(b.team1Width, b.team2Width) }
+            }
+            let narrow = ScoreOverlay.layout(videoWidth: 220, videoHeight: 400, snapshot: snapshot) { _, _ in 600 }
+            XCTAssertLessThanOrEqual(narrow.width, 220)
+            XCTAssertGreaterThan(narrow.scoreWidth, 0)
+        }
+    }
+}

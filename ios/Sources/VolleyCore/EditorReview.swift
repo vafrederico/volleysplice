@@ -75,7 +75,7 @@ public struct EditorPresentation: Sendable {
         let score = (try? ScoreTracking.fromJSON(draft.scoreTracking, durationMs: durationMs)) ?? ScoreTracking(enabled: false)
         self.score = score
         let groups = EditorMath.editableRallyGroups(cuts: cuts, intervals: intervals,
-            serveMarkers: score.enabled ? score.serveMarkers : [], hardBoundaryCutIds: pending)
+            serveMarkers: score.serveMarkers, hardBoundaryCutIds: pending.union(score.scoreChanges.compactMap(\.rallyId)))
         self.groups = groups
         firstServeByRally = RallyReview.firstServeByRally(groups, tracking: score)
         reviewCuts = groups.filter { !$0.cutIds.isDisjoint(with: pending.intersection(kept)) &&
@@ -93,6 +93,6 @@ public struct EditorPresentation: Sendable {
         visibleScore = visible
         scoreRallyRanges = cuts.filter { $0.included && ($0.origin == .manual || kept.contains($0.id)) }.map {
             .init(coreStartMs: $0.coreStartMs, coreEndMs: $0.coreEndMs, keepStartMs: $0.keepStartMs, keepEndMs: $0.keepEndMs) }
-        reviewServes = visible.serveMarkers.filter { $0.side == .review }.sorted { ($0.timestampMs, $0.id) < ($1.timestampMs, $1.id) }
+        reviewServes = visible.serveMarkers.filter { score.enabled && $0.side == .review }.sorted { ($0.timestampMs, $0.id) < ($1.timestampMs, $1.id) }
     }
 }

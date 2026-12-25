@@ -184,8 +184,8 @@ struct VideoExportResult: Sendable {
                 }
                 let chapterOptions = project.draft.chapterOptions ?? YouTubeChapters.defaultOptions(
                     hasScoreTracking: tracking.enabled, hasSideSwitches: !tracking.sideSwitchMarkers.isEmpty)
-                let chapters = YouTubeChapters.build(intervals: intervals, cuts: project.draft.cuts, scoreTracking: tracking,
-                    options: chapterOptions)
+                let chapters = YouTubeChapters.build(intervals: intervals, cuts: project.draft.cuts,
+                    scoreTracking: tracking.enabled ? tracking : nil, options: chapterOptions)
                 try Data(YouTubeChapters.text(chapters, includeCredit: chapterOptions.includeCredit).utf8).write(to: temporaryChapters, options: .withoutOverwriting)
                 guard let session = AVAssetExportSession(asset: composition, presetName: exportColor?.preset ?? AVAssetExportPresetHighestQuality),
                       session.supportedFileTypes.contains(.mp4) else { throw ProjectError.invalid("Source-color MP4 export is unavailable for this recording") }

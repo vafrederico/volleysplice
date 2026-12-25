@@ -2,6 +2,14 @@ import Foundation
 import SwiftUI
 import UIKit
 
+extension BoardStyle {
+    func uiColor(_ index: Int) -> UIColor {
+        let rgb = UInt32(colors[index].dropFirst(), radix: 16) ?? 0
+        return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
 /// Immutable, top-row-first premultiplied BGRA shared by SwiftUI and the YUV
 /// compositor. No UIKit, Core Animation or drawing occurs on an export frame.
 final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
@@ -28,9 +36,11 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
         let points = renderTimeline ? ScoreOverlay.visiblePoints(videoWidth: videoWidth, layout: layout, points: snapshot.points) : []
         let pointLayout = ScoreOverlay.pointLayout(videoWidth: videoWidth, videoHeight: videoHeight, score: layout, pointCount: points.count)
         // Use JSON escaping so arbitrary team labels cannot collide with delimiters.
-        let fields = [String(videoWidth), String(videoHeight), snapshot.team1Name, snapshot.team2Name,
+        var fields = [String(videoWidth), String(videoHeight), snapshot.team1Name, snapshot.team2Name,
                       String(snapshot.score.team1Score), String(snapshot.score.team2Score), snapshot.score.servingTeamId?.rawValue ?? ""] +
             points.flatMap { [$0.serveMarkerId, $0.winnerTeamId.rawValue, String($0.teamPointNumber)] }
+        fields += snapshot.style.colors + [String(snapshot.style.rows), String(snapshot.style.size)]
+        fields += (snapshot.sets ?? []).map { String($0) }
         let key = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self) as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let width = min(videoWidth, max(layout.width, layout.width + Int(ceil(pointLayout.columnSpacing * Float(points.count)))))
@@ -48,7 +58,7 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
             context.translateBy(x: 0, y: CGFloat(height)); context.scaleBy(x: 1, y: -1)
             UIGraphicsPushContext(context); defer { UIGraphicsPopContext() }
             drawScore(context, snapshot: snapshot, layout: layout)
-            drawPoints(context, points: points, layout: pointLayout)
+            drawPoints(context, points: points, layout: pointLayout, style: snapshot.style)
         }
         guard let provider = CGDataProvider(data: pixels as CFData), let image = CGImage(width: width, height: height,
             bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: colorSpace,
@@ -60,11 +70,6 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
         return result
     }
 
-    private static func teamColor(_ team: ScoreTeamId) -> UIColor {
-        let rgb = team == .team1 ? ScoreOverlay.team1RGB : ScoreOverlay.team2RGB
-        return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
-    }
     private static func drawScore(_ context: CGContext, snapshot: ScoreOverlaySnapshot, layout: ScoreOverlayLayout) {
         let border = CGFloat(layout.borderWidth), inset = border / 2
         let right = CGFloat(layout.width) - inset, bottom = CGFloat(layout.height) - inset, radius = CGFloat(layout.radius)
@@ -75,35 +80,66 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
         path.addQuadCurve(to: CGPoint(x: right - radius, y: bottom), controlPoint: CGPoint(x: right, y: bottom))
         path.addLine(to: CGPoint(x: inset, y: bottom)); path.close()
         context.saveGState(); path.addClip()
-        let widths = [layout.team1Width, layout.scoreWidth, layout.team2Width, layout.scoreWidth]
-        let labels = [ScoreOverlay.formatTeamLabel(snapshot.team1Name, serving: snapshot.score.servingTeamId == .team1),
-                      ScoreOverlay.formatScore(snapshot.score.team1Score),
-                      ScoreOverlay.formatTeamLabel(snapshot.team2Name, serving: snapshot.score.servingTeamId == .team2),
-                      ScoreOverlay.formatScore(snapshot.score.team2Score)]
+        let rows = snapshot.style.rows
+        let height = CGFloat(layout.height / rows)
         var left: CGFloat = 0
-        let font = UIFont.boldSystemFont(ofSize: CGFloat(layout.fontSize))
-        for index in 0..<4 {
-            let rect = CGRect(x: left, y: 0, width: CGFloat(widths[index]), height: CGFloat(layout.height))
-            context.setFillColor((index == 0 ? teamColor(.team1) : index == 2 ? teamColor(.team2) : .white).cgColor)
-            context.fill(rect)
-            text(labels[index], rect: rect.insetBy(dx: CGFloat(layout.horizontalPadding), dy: 0), font: font,
-                 color: index % 2 == 0 ? .white : .black)
-            left += CGFloat(widths[index])
+        for i in 0..<2 {
+            if rows == 2 { left = 0 }
+            func cell(_ label: String, _ width: Int, _ pair: Int, serving: Bool = false) {
+                let rect = CGRect(x:left, y:rows == 2 ? CGFloat(i) * height : 0, width:CGFloat(width), height:height)
+                context.setFillColor(snapshot.style.uiColor(pair).cgColor)
+                context.fill(rect)
+                let font = UIFont.boldSystemFont(ofSize: CGFloat(layout.fontSize) * (pair == 4 ? 0.82 : 1))
+                let ink = snapshot.style.uiColor(pair + 1)
+                let padding = pair < 4 ? min(CGFloat(layout.horizontalPadding), rect.width / 8) : 1
+                var content = rect.insetBy(dx: padding, dy: 0)
+                if serving {
+                    // Some simulator fonts lack the volleyball emoji. Draw the same
+                    // mark on screen and in exports, outside the truncating label.
+                    let diameter = min(font.pointSize, content.width * 0.45)
+                    let gap = diameter * 0.3
+                    let measured = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+                    let width = min(measured, max(0, content.width - diameter - gap))
+                    content.origin.x = rect.midX - (width + diameter + gap) / 2
+                    content.size.width = width
+                    drawBall(context, center: CGPoint(x: content.maxX + gap + diameter / 2, y: rect.midY),
+                             radius: diameter / 2, ink: ink)
+                }
+                text(label, rect: content, font: font, color: ink)
+                left += CGFloat(width)
+            }
+            let serving = snapshot.score.servingTeamId == (i == 0 ? ScoreTeamId.team1 : .team2)
+            cell(i == 0 ? snapshot.team1Name : snapshot.team2Name,
+                 i == 0 ? layout.team1Width : layout.team2Width, i * 2, serving: serving)
+            if let sets = snapshot.sets { cell(String(sets[i]),layout.setWidth,4) }
+            cell(ScoreOverlay.formatScore(i == 0 ? snapshot.score.team1Score : snapshot.score.team2Score),layout.scoreWidth,6)
         }
         context.restoreGState()
-        context.setStrokeColor(UIColor.black.cgColor); context.setLineWidth(border)
-        left = 0
-        for width in widths.dropLast() {
-            left += CGFloat(width); context.move(to: CGPoint(x: left, y: 0)); context.addLine(to: CGPoint(x: left, y: CGFloat(layout.height)))
-        }
         context.strokePath(); UIColor.black.setStroke(); path.lineWidth = border; path.stroke()
     }
-    private static func drawPoints(_ context: CGContext, points: [ScorePointTimelineEntry], layout: ScorePointTimelineLayout) {
+    private static func drawBall(_ context: CGContext, center: CGPoint, radius: CGFloat, ink: UIColor) {
+        guard radius > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: center.x, y: center.y)
+        context.scaleBy(x: radius, y: radius)
+        context.setStrokeColor(ink.cgColor)
+        context.setLineWidth(0.16)
+        context.strokeEllipse(in: CGRect(x: -0.92, y: -0.92, width: 1.84, height: 1.84))
+        for _ in 0..<3 {
+            context.move(to: .zero)
+            context.addQuadCurve(to: CGPoint(x: 0, y: -0.92), control: CGPoint(x: -0.35, y: -0.45))
+            context.strokePath()
+            context.rotate(by: .pi * 2 / 3)
+        }
+    }
+
+    private static func drawPoints(_ context: CGContext, points: [ScorePointTimelineEntry], layout: ScorePointTimelineLayout, style: BoardStyle) {
         guard !points.isEmpty, layout.columnSpacing > 0, layout.circleRadius > 0 else { return }
         func y(_ team: ScoreTeamId) -> CGFloat { CGFloat(team == .team1 ? layout.team1CenterY : layout.team2CenterY) }
         for team in [ScoreTeamId.team1, .team2] {
             guard let last = points.lastIndex(where: { $0.winnerTeamId == team }) else { continue }
-            context.setStrokeColor(teamColor(team).cgColor); context.setLineWidth(CGFloat(layout.lineWidth))
+            context.setStrokeColor(style.uiColor(team == .team1 ? 0 : 2).cgColor); context.setLineWidth(CGFloat(layout.lineWidth))
             context.move(to: CGPoint(x: CGFloat(layout.startX), y: y(team)))
             context.addLine(to: CGPoint(x: CGFloat(layout.startX + layout.columnSpacing * (Float(last) + 0.5)), y: y(team)))
             context.strokePath()
@@ -112,9 +148,10 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
         for (index, point) in points.enumerated() {
             let x = CGFloat(layout.startX + layout.columnSpacing * (Float(index) + 0.5))
             let circle = CGRect(x: x - radius, y: y(point.winnerTeamId) - radius, width: radius * 2, height: radius * 2)
-            context.setFillColor(teamColor(point.winnerTeamId).cgColor); context.fillEllipse(in: circle)
+            let pair = point.winnerTeamId == .team1 ? 0 : 2
+            context.setFillColor(style.uiColor(pair).cgColor); context.fillEllipse(in: circle)
             context.setStrokeColor(UIColor.black.cgColor); context.setLineWidth(CGFloat(layout.lineWidth)); context.strokeEllipse(in: circle)
-            text(String(point.teamPointNumber), rect: circle, font: font, color: .white)
+            text(String(point.teamPointNumber), rect: circle, font: font, color: style.uiColor(pair + 1))
         }
     }
     private static func text(_ value: String, rect: CGRect, font: UIFont, color: UIColor) {
@@ -141,10 +178,60 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
         let point = try raster(snapshot: prepared.snapshot(at: 4250), videoWidth: 640, videoHeight: 480, renderTimeline: true)
         let x = point.scoreWidth + Int(36 * 0.58 * 0.5 + 36 * 0.18 * 0.65), y = Int(36 * 0.28)
         guard rgb(point, x, y) == ScoreOverlay.team1RGB else { throw ProjectError.invalid("Point timeline pixel check failed") }
+        var customized = prepared.snapshot(at: 4250)
+        customized.style.colors[0] = "#008080"
+        let themed = try raster(snapshot: customized, videoWidth: 640, videoHeight: 480, renderTimeline: true)
+        guard rgb(themed, 10, 5) == 0x008080, rgb(themed, x, y) == 0x008080 else {
+            throw ProjectError.invalid("Point history must follow the active team's color")
+        }
         let off = try raster(snapshot: prepared.snapshot(at: 4250), videoWidth: 640, videoHeight: 480, renderTimeline: false)
         guard off.width == off.scoreWidth else { throw ProjectError.invalid("Disabled point timeline still has pixels") }
     }
     #endif
+}
+
+/// The score and its menu are a single hit target. Only the label is drawn here,
+/// so the menu stays visible when the score fades and never enters an export.
+struct ScoreboardMenuButton: View {
+    let scoringEnabled: Bool
+    var scoreSize: CGSize?
+    var historyVisible = false
+    var scoreDescription = ""
+    let onMenu: () -> Void
+    @Environment(\.interfaceScale) private var interfaceScale
+
+    private var label: some View {
+        HStack(spacing: 4) {
+            if !scoringEnabled { Text("Scoreboard").lineLimit(1) }
+            Image(systemName: "chevron.down")
+        }
+        .font(.caption.bold()).foregroundStyle(.white).padding(9)
+        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    var body: some View {
+        let minimumTarget = ceil(44 / interfaceScale)
+        Button(action: onMenu) {
+            ViewThatFits(in: .horizontal) {
+                if let scoreSize {
+                    if !historyVisible {
+                        label.padding(.leading, scoreSize.width + 4)
+                            .frame(minHeight: scoreSize.height, alignment: .topLeading)
+                    }
+                    label.padding(.top, scoreSize.height + 4)
+                        .frame(minWidth: scoreSize.width, alignment: .leading)
+                } else {
+                    label
+                }
+            }
+            .frame(minWidth: minimumTarget, minHeight: minimumTarget, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scoreboard menu").accessibilityValue(scoreDescription)
+        .accessibilityIdentifier("scoreboardMenu")
+        .guidedTourTarget("editor-score-toggle")
+    }
 }
 
 /// The caller supplies the aspect-fit video rectangle, excluding letterboxing.
@@ -154,8 +241,20 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
     let sourceTimestampMs: Int64
     let renderTimeline: Bool
     var fadeScoreOverlay = false
+    var scoringEnabled = true
+    var onMenu: (() -> Void)?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.interfaceScale) private var interfaceScale
+    private func description(_ snapshot: ScoreOverlaySnapshot) -> String {
+        func team(_ index: Int, _ name: String, _ score: Int, _ id: ScoreTeamId) -> String {
+            let sets = snapshot.sets.map { ", \($0[index]) sets" } ?? ""
+            let server = snapshot.score.servingTeamId == id ? ", serving" : ""
+            return "\(name)\(sets), \(score) points\(server)"
+        }
+        return team(0, snapshot.team1Name, snapshot.score.team1Score, .team1) + ". " +
+            team(1, snapshot.team2Name, snapshot.score.team2Score, .team2)
+    }
+
     var body: some View {
         let previewScale = displayScale * interfaceScale
         GeometryReader { geometry in
@@ -174,9 +273,18 @@ final class ScoreOverlayRaster: NSObject, @unchecked Sendable {
                             .opacity(Double(snapshot.opacity))
                     }
                 }
+                .allowsHitTesting(false)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(snapshot.team1Name) \(ScoreOverlay.formatScore(snapshot.score.team1Score)), \(snapshot.team2Name) \(ScoreOverlay.formatScore(snapshot.score.team2Score))")
+                .accessibilityLabel(description(snapshot))
+                .accessibilityHidden(onMenu != nil)
+                if let onMenu {
+                    ScoreboardMenuButton(
+                        scoringEnabled: scoringEnabled,
+                        scoreSize: CGSize(width: CGFloat(scoreWidth) / previewScale, height: CGFloat(raster.height) / previewScale),
+                        historyVisible: raster.width > scoreWidth && snapshot.opacity > 0,
+                        scoreDescription: description(snapshot), onMenu: onMenu)
+                }
             }
-        }.allowsHitTesting(false).accessibilityIdentifier("scoreOverlayPreview")
+        }.accessibilityIdentifier("scoreOverlayPreview")
     }
 }

@@ -4,10 +4,26 @@ import Foundation
 public enum PortableReviewPreferences {
     private static let booleans = ["cutPreviewEnabled", "renderScoreOnPreviewVideo", "renderScoreOnFinalVideo",
                                    "renderScoreTimeline", "fadeScoreOverlay"]
+    private static let sectionKeys = ["includeMatchStarts", "includeSetStarts", "includeMatchSet"]
     private static let chapterKeys = ["includeRallyNumber", "includeServeNumber", "includeScore",
-                                      "includeServingTeam", "includeSideSwitches", "includeCredit"]
+                                      "includeServingTeam", "includeSideSwitches", "includeCredit"] + sectionKeys
 
     public static func isFuture(_ ui: JSONValue) -> Bool { (ui["schemaVersion"]?.double ?? 1) > 1 }
+
+    public static func previewScore(_ draft: EditorDraft) -> Bool {
+        guard let ui = draft.portableUi, !isFuture(ui) else { return draft.renderScoreOverlay }
+        return ui["preferences"]?["renderScoreOnPreviewVideo"]?.bool ?? true
+    }
+
+    /// An explicit re-enable opts into both outputs without touching unrelated preferences.
+    public static func enableScores(_ draft: inout EditorDraft) {
+        draft.renderScoreOverlay = true
+        guard var ui = draft.portableUi, !isFuture(ui) else { return }
+        var prefs = ui["preferences"] ?? .object([:])
+        prefs["renderScoreOnPreviewVideo"] = .bool(true)
+        ui["preferences"] = prefs
+        draft.portableUi = ui
+    }
 
     public static func validate(_ ui: JSONValue, cuts: [EditableCut], checkIdentities: Bool = true) throws {
         var nodes = 0
@@ -134,7 +150,7 @@ public enum PortableReviewPreferences {
             Float($0) == draft.confidenceReviewThreshold ? $0 : nil
         } ?? Double(String(draft.confidenceReviewThreshold)) ?? Double(draft.confidenceReviewThreshold)
         prefs["cutPreviewEnabled"] = .bool(draft.finalPreviewEnabled)
-        // Native has no independent web preview score control.
+        // Preserve independent preview and export choices on import.
         if prefs["renderScoreOnPreviewVideo"] == nil { prefs["renderScoreOnPreviewVideo"] = .bool(true) }
         prefs["renderScoreOnFinalVideo"] = .bool(draft.renderScoreOverlay)
         prefs["renderScoreTimeline"] = .bool(draft.renderScoreTimeline)
@@ -146,7 +162,11 @@ public enum PortableReviewPreferences {
             let known = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(options))
             var chapters = prefs["chapterOptions"] ?? .object([:])
             if chapters == .null { chapters = .object([:]) }
-            for key in chapterKeys { chapters[key] = known[key] }
+            for key in chapterKeys {
+                // Leave omitted, default-off options absent in legacy project bundles.
+                if sectionKeys.contains(key), chapters[key] == nil, known[key]?.bool == false { continue }
+                chapters[key] = known[key]
+            }
             prefs["chapterOptions"] = chapters
         }
         ui["schemaVersion"] = .number(1); ui["preferences"] = prefs
