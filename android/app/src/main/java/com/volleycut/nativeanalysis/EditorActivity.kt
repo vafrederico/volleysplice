@@ -33,6 +33,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -105,6 +106,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -510,7 +512,7 @@ private fun setScoreTrackingPreference(
     val seed = project.editorSeed() ?: return
     val store = EditorDraftStore(context, seed)
     val draft = when (val restored = store.load()) {
-        EditorDraftLoadResult.Missing -> EditorMath.newDraft(seed)
+        EditorDraftLoadResult.Missing -> EditorMath.newDraft(seed, BoardStylePreferences.load(context))
         is EditorDraftLoadResult.Restored -> restored.draft
         EditorDraftLoadResult.Unreadable -> return
     }
@@ -520,7 +522,7 @@ private fun setScoreTrackingPreference(
     ))
 }
 
-private const val DISPLAY_SETTINGS_PREFERENCES = "volleycut-display-settings"
+internal const val DISPLAY_SETTINGS_PREFERENCES = "volleycut-display-settings"
 private const val SHOW_ANALYSIS_MEASUREMENTS = "show-analysis-measurements"
 private const val UI_SCALE = "ui-scale"
 internal const val UI_SCALE_MIN = 0.75f
@@ -1290,7 +1292,8 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
             suspend fun openReview(retry: Boolean = false) {
                 val session = withContext(Dispatchers.IO) {
                     if (retry) persistence?.retry()?.get()
-                    draftSessions.openProject(context, selectedProject, store, EditorMath.newDraft(currentSeed)) { draft ->
+                    val initial = EditorMath.newDraft(currentSeed, BoardStylePreferences.load(context))
+                    draftSessions.openProject(context, selectedProject, store, initial) { draft ->
                         PortableReviewPreferences.onOpen(draft,
                             context.getSharedPreferences("video-export-settings", Context.MODE_PRIVATE)
                                 .getBoolean("fadeScoreOverlay", draft.fadeScoreOverlay))
@@ -1942,8 +1945,6 @@ private fun cleanupLabel(policy: SuppressionPolicyEngine.Policy): String = when 
 
 @Composable
 private fun EditorSettingsDialog(
-    tracking: ScoreTracking,
-    onTeamNamesChange: (String, String) -> Unit,
     savingProject: Boolean,
     onSaveProject: () -> Unit,
     onResetProject: () -> Unit,
@@ -1968,8 +1969,6 @@ private fun EditorSettingsDialog(
 ) {
     val context = LocalContext.current
     var storeError by remember { mutableStateOf(false) }
-    var firstName by rememberSaveable { mutableStateOf(tracking.team1Name) }
-    var secondName by rememberSaveable { mutableStateOf(tracking.team2Name) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
@@ -1979,16 +1978,6 @@ private fun EditorSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text("PROJECT SETTINGS", color = Orange, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                OutlinedTextField(firstName, { value ->
-                    firstName = value
-                    if (value.isNotBlank()) onTeamNamesChange(value, secondName.ifBlank { tracking.team2Name })
-                }, label = { Text("Team 1") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("settings-team-1-input"))
-                OutlinedTextField(secondName, { value ->
-                    secondName = value
-                    if (value.isNotBlank()) onTeamNamesChange(firstName.ifBlank { tracking.team1Name }, value)
-                }, label = { Text("Team 2") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("settings-team-2-input"))
                 OutlinedButton(onClick = onSaveProject, enabled = !savingProject,
                     modifier = Modifier.fillMaxWidth().testTag("settings-save-project")) {
                     Text(if (savingProject) "Saving project…" else "Save project")
@@ -3370,10 +3359,10 @@ private fun EditorScreen(
     }
 
     fun setScoreTrackingEnabled(enabled: Boolean) {
-        updateDraft { it.copy(scoreTracking = it.scoreTracking.copy(enabled = enabled)) }
+        updateDraft { PortableReviewPreferences.toggleScoreboard(it, enabled) }
         val missingOutput = project.servingSide == null ||
             (project.sideSwitchEnabled && project.sideSwitch == null)
-        if (enabled && missingOutput &&
+        if (enabled && missingOutput && draft.scoreTracking.serveMarkers.isEmpty() &&
             project.servingSideStatus != ServingSideAnalysisStatus.QUEUED &&
             project.servingSideStatus != ServingSideAnalysisStatus.ANALYZING
         ) {
@@ -3411,6 +3400,44 @@ private fun EditorScreen(
             }
             seekTo(timeMs)
         }
+    }
+
+    var boardPreview by remember(project.id) { mutableStateOf<ScoreOverlaySnapshot?>(null) }
+    var boardRequest by remember(project.id) { mutableStateOf<ScoreRequest?>(null) }
+    var previousChanges by remember(project.id) { mutableStateOf<ScoreTracking?>(null) }
+    val scoreTarget = if (rallyLayout) selectedRally else editableRallies.firstOrNull { it.coreEndMs > playbackPositionMs }
+    val previewEnabled = remember(draft.portableUi, draft.renderScoreOverlay) { PortableReviewPreferences.previewEnabled(draft) }
+    fun seekChange(change: ScoreChange) {
+        val rally = change.anchorIn(editableRallies)
+        seekOverview(rally?.coreStartMs ?: change.timestampMs, rally?.id, null)
+    }
+    fun openBoard(request: ScoreRequest = ScoreRequest("menu")) {
+        player.pause()
+        request.change?.let(::seekChange)
+        boardRequest = request
+    }
+    fun editChange(change: ScoreChange) = openBoard(ScoreRequest(change.kind, change))
+    boardRequest?.let { request ->
+        ScoreMenu(
+            request = request, tracking = draft.scoreTracking, prepared = preparedScoreOverlay,
+            rendered = draft.renderScoreOverlay, previewEnabled = previewEnabled, rallies = editableRallies,
+            selected = scoreTarget, positionMs = playbackPositionMs,
+            onToggle = ::setScoreTrackingEnabled,
+            onChange = { tracking ->
+                previousChanges = draft.scoreTracking
+                updateDraft { it.copy(scoreTracking = tracking) }
+            },
+            onSeek = ::seekChange,
+            onPreview = { boardPreview = it },
+            onClose = { boardRequest = null },
+            undo = previousChanges?.let { prior -> {
+                updateDraft { it.copy(scoreTracking = it.scoreTracking.copy(
+                    scoreChanges = prior.scoreChanges, team1Name = prior.team1Name, team2Name = prior.team2Name,
+                )) }
+                previousChanges = null
+                boardRequest = null
+            } },
+        )
     }
 
     fun setKeepBoundary(side: String, valueMs: Long) {
@@ -3775,10 +3802,6 @@ private fun EditorScreen(
 
     if (showEditorSettings) {
         EditorSettingsDialog(
-            tracking = draft.scoreTracking,
-            onTeamNamesChange = { first, second ->
-                updateDraft { it.copy(scoreTracking = it.scoreTracking.copy(team1Name = first, team2Name = second)) }
-            },
             savingProject = feedbackExporting,
             onSaveProject = {
                 showEditorSettings = false
@@ -3868,29 +3891,6 @@ private fun EditorScreen(
     }
     val exportScoreOptions: @Composable () -> Unit = {
         if (draft.scoreTracking.enabled) {
-            Row(
-                modifier = Modifier.guidedTourTarget(
-                    "editor-score-overlay",
-                    guidedTourTargets,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Add scores to the final video", fontWeight = FontWeight.SemiBold)
-                    Text("Preview the scoreboard and include it when you save", fontSize = 12.sp, color = Muted)
-                }
-                Switch(
-                    modifier = Modifier.testTag("export-render-scores"),
-                    checked = draft.renderScoreOverlay,
-                    onCheckedChange = { enabled ->
-                        updateDraft {
-                            it.copy(
-                                renderScoreOverlay = enabled,
-                            )
-                        }
-                    },
-                )
-            }
             if (draft.renderScoreOverlay) {
                 ScoreVisibilityOptions(
                     fade = draft.fadeScoreOverlay,
@@ -4096,6 +4096,7 @@ private fun EditorScreen(
                         seed = seed,
                         rallies = editableRallies,
                         queue = rallyQueue,
+                        onEditChange = ::editChange,
                         selectedId = selectedRally?.id,
                         effectiveIds = effectiveIds,
                         scoreOverlay = preparedScoreOverlay,
@@ -4237,26 +4238,12 @@ private fun EditorScreen(
                         onExport = { player.pause(); desktopTab = DesktopEditorTab.EXPORT; showRallyExport = true },
                         guidedTourTargets = guidedTourTargets,
                         player = {
-                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                            BoxWithConstraints(Modifier.fillMaxSize().testTag("score-player")) {
                                 if (!BuildConfig.BLACK_VIDEO_PREVIEW && sourceAvailable != false) {
                                     ContentFrame(player = player, modifier = Modifier.fillMaxSize(), surfaceType = SURFACE_TYPE_TEXTURE_VIEW)
                                 }
-                                if (draft.renderScoreOverlay && draft.scoreTracking.enabled) {
-                                    val (displayWidth, displayHeight) = scoreOverlayDisplaySize(seed.width, seed.height, seed.rotation)
-                                    val aspect = displayWidth.toFloat() / displayHeight.coerceAtLeast(1)
-                                    val videoModifier = if (maxWidth.value / maxHeight.value.coerceAtLeast(.001f) > aspect) {
-                                        Modifier.height(maxHeight).width(maxHeight * aspect)
-                                    } else {
-                                        Modifier.width(maxWidth).height(maxWidth / aspect)
-                                    }
-                                    ScoreOverlayPreview(
-                                        snapshot = ScoreOverlay.snapshot(preparedScoreOverlay, playbackPositionMs),
-                                        timeline = ScoreOverlay.pointTimelineSnapshot(preparedScoreOverlay, playbackPositionMs),
-                                        renderTimeline = draft.renderScoreTimeline,
-                                        fadeScoreOverlay = draft.fadeScoreOverlay,
-                                        modifier = videoModifier.align(Alignment.Center).testTag("rally-score-overlay"),
-                                    )
-                                }
+                                VideoScoreControls(seed, draft, preparedScoreOverlay, previewEnabled, boardPreview,
+                                    playbackPositionMs, Modifier.testTag("rally-score-overlay")) { openBoard() }
                             }
                         },
                     )
@@ -4369,8 +4356,7 @@ private fun EditorScreen(
                                 sideSwitchEnabled = project.sideSwitchEnabled,
                                 desktop = true,
                                 modifier = Modifier.guidedTourTarget("editor-score-panel", guidedTourTargets),
-                                toggleModifier = Modifier.guidedTourTarget("editor-score-toggle", guidedTourTargets),
-                                onEnabledChange = ::setScoreTrackingEnabled,
+                                onBoard = { openBoard(it) },
                                 onTracking = { tracking -> updateDraft { it.copy(scoreTracking = tracking) } },
                                 onSelect = { markerId, timestampMs ->
                                     selectedScoreMarkerId = markerId
@@ -4423,7 +4409,7 @@ private fun EditorScreen(
                                         seed = seed,
                                         draft = draft,
                                         player = player,
-                                        preparedScoreOverlay = preparedScoreOverlay,
+                                        preparedScoreOverlay = preparedScoreOverlay, previewEnabled = previewEnabled, boardPreview = boardPreview, onBoard = { openBoard() },
                                         playbackPositionMs = playbackPositionMs,
                                         isPlaying = isPlaying,
                                         onTogglePlayback = ::togglePlayback,
@@ -4487,6 +4473,7 @@ private fun EditorScreen(
                                     playheadMs = playbackPositionMs,
                                     selectedScoreMarkerId = selectedScoreMarkerId,
                                     onMarkerSelect = ::selectScoreMarker,
+                                    onEditChange = ::editChange,
                                     onSeek = ::seekOverview,
                                     heightScale = 0.8f,
                                 )
@@ -4697,28 +4684,6 @@ private fun EditorScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "Render scores",
-                                        modifier = Modifier.weight(1f),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Switch(
-                                        checked = draft.renderScoreOverlay,
-                                        enabled = draft.scoreTracking.enabled,
-                                        onCheckedChange = { enabled ->
-                                            updateDraft {
-                                                it.copy(
-                                                    renderScoreOverlay = enabled,
-                                                )
-                                            }
-                                        },
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
                                         "Render point timeline",
                                         modifier = Modifier.weight(1f),
                                         fontSize = 11.sp,
@@ -4736,7 +4701,7 @@ private fun EditorScreen(
                                 }
                                 if (!draft.scoreTracking.enabled) {
                                     Text(
-                                        "Turn on Optional scoreboard to enable video overlays.",
+                                        "Open the scoreboard menu on the video to enable scores.",
                                         color = Muted,
                                         fontSize = 9.sp,
                                     )
@@ -4781,6 +4746,65 @@ private fun EditorScreen(
                 }
             }
 
+            Column {
+                Card(
+                    modifier = Modifier.guidedTourTarget("editor-video", guidedTourTargets),
+                    colors = CardDefaults.cardColors(containerColor = Color.Black),
+                ) {
+                    EditorVideoPreview(
+                        seed = seed,
+                        draft = draft,
+                        player = player,
+                        preparedScoreOverlay = preparedScoreOverlay, previewEnabled = previewEnabled, boardPreview = boardPreview, onBoard = { openBoard() },
+                        playbackPositionMs = playbackPositionMs,
+                        isPlaying = isPlaying,
+                        onTogglePlayback = ::togglePlayback,
+                        modifier = Modifier.fillMaxWidth().height(compactPlayerHeightDp.dp),
+                    )
+                }
+                VideoResizeHandle(description = "Resize phone video player height") { dragDeltaPx ->
+                    compactPlayerHeightDp = resizedPlayerHeight(
+                        currentHeightDp = compactPlayerHeightDp,
+                        dragDeltaPx = dragDeltaPx,
+                        density = displayDensity,
+                        minHeightDp = COMPACT_PLAYER_MIN_HEIGHT_DP,
+                        maxHeightDp = COMPACT_PLAYER_MAX_HEIGHT_DP,
+                    )
+                }
+            }
+            PlayerControls(
+                playing = isPlaying,
+                positionMs = playbackPositionMs,
+                durationMs = seed.gameEndMs,
+                playbackRate = draft.playbackRate,
+                onToggle = ::togglePlayback,
+                onRate = { rate -> updateDraft { it.copy(playbackRate = rate) } },
+                modifier = Modifier.guidedTourTarget("editor-transport", guidedTourTargets),
+            )
+
+            ScoreTrackingPanel(
+                    enabled = draft.scoreTracking.enabled,
+                    tracking = draft.scoreTracking,
+                    visibleTracking = preparedScoreOverlay.tracking,
+                    visibleScore = visibleScore,
+                    selectedMarkerId = selectedScoreMarkerId,
+                    currentTimestampMs = playbackPositionMs,
+                    scoreEffectiveTimestampMs = scoreEffectiveTimestampMs,
+                    servingSideStatus = project.servingSideStatus,
+                    servingSideError = project.servingSideError,
+                    servingSideProgress = servingSideProgress,
+                    servingSideProgressDetail = servingSideProgressDetail,
+                    servingSideStepMeasurements = servingSideStepMeasurements,
+                    sideSwitchEnabled = project.sideSwitchEnabled,
+                    modifier = Modifier.guidedTourTarget("editor-score-panel", guidedTourTargets),
+                    onBoard = { openBoard(it) },
+                    onTracking = { tracking -> updateDraft { it.copy(scoreTracking = tracking) } },
+                    onSelect = { markerId, timestampMs ->
+                        selectedScoreMarkerId = markerId
+                        seekTo(timestampMs)
+                    },
+                )
+
             SectionCard(
                 "YOUR FINAL VIDEO",
                 "${compactTime(totalFinalMs)} · ${effectiveRallies.size} clips included",
@@ -4818,65 +4842,6 @@ private fun EditorScreen(
                 }
             }
 
-            ScoreTrackingPanel(
-                    enabled = draft.scoreTracking.enabled,
-                    tracking = draft.scoreTracking,
-                    visibleTracking = preparedScoreOverlay.tracking,
-                    visibleScore = visibleScore,
-                    selectedMarkerId = selectedScoreMarkerId,
-                    currentTimestampMs = playbackPositionMs,
-                    scoreEffectiveTimestampMs = scoreEffectiveTimestampMs,
-                    servingSideStatus = project.servingSideStatus,
-                    servingSideError = project.servingSideError,
-                    servingSideProgress = servingSideProgress,
-                    servingSideProgressDetail = servingSideProgressDetail,
-                    servingSideStepMeasurements = servingSideStepMeasurements,
-                    sideSwitchEnabled = project.sideSwitchEnabled,
-                    modifier = Modifier.guidedTourTarget("editor-score-panel", guidedTourTargets),
-                    toggleModifier = Modifier.guidedTourTarget("editor-score-toggle", guidedTourTargets),
-                    onEnabledChange = ::setScoreTrackingEnabled,
-                    onTracking = { tracking -> updateDraft { it.copy(scoreTracking = tracking) } },
-                    onSelect = { markerId, timestampMs ->
-                        selectedScoreMarkerId = markerId
-                        seekTo(timestampMs)
-                    },
-                )
-
-            Column {
-                Card(
-                    modifier = Modifier.guidedTourTarget("editor-video", guidedTourTargets),
-                    colors = CardDefaults.cardColors(containerColor = Color.Black),
-                ) {
-                    EditorVideoPreview(
-                        seed = seed,
-                        draft = draft,
-                        player = player,
-                        preparedScoreOverlay = preparedScoreOverlay,
-                        playbackPositionMs = playbackPositionMs,
-                        isPlaying = isPlaying,
-                        onTogglePlayback = ::togglePlayback,
-                        modifier = Modifier.fillMaxWidth().height(compactPlayerHeightDp.dp),
-                    )
-                }
-                VideoResizeHandle(description = "Resize phone video player height") { dragDeltaPx ->
-                    compactPlayerHeightDp = resizedPlayerHeight(
-                        currentHeightDp = compactPlayerHeightDp,
-                        dragDeltaPx = dragDeltaPx,
-                        density = displayDensity,
-                        minHeightDp = COMPACT_PLAYER_MIN_HEIGHT_DP,
-                        maxHeightDp = COMPACT_PLAYER_MAX_HEIGHT_DP,
-                    )
-                }
-            }
-            PlayerControls(
-                playing = isPlaying,
-                positionMs = playbackPositionMs,
-                durationMs = seed.gameEndMs,
-                playbackRate = draft.playbackRate,
-                onToggle = ::togglePlayback,
-                onRate = { rate -> updateDraft { it.copy(playbackRate = rate) } },
-                modifier = Modifier.guidedTourTarget("editor-transport", guidedTourTargets),
-            )
             ReviewQueueControls(
                 cleanupCount = pendingCleanupReview.size,
                 clipCount = pendingReview.size,
@@ -4903,6 +4868,7 @@ private fun EditorScreen(
                     playheadMs = playbackPositionMs,
                     selectedScoreMarkerId = selectedScoreMarkerId,
                     onMarkerSelect = ::selectScoreMarker,
+                    onEditChange = ::editChange,
                     onSeek = ::seekOverview,
                 )
             }
@@ -5270,12 +5236,15 @@ private fun EditorVideoPreview(
     draft: EditorDraft,
     player: ExoPlayer,
     preparedScoreOverlay: PreparedScoreOverlay,
+    previewEnabled: Boolean,
+    boardPreview: ScoreOverlaySnapshot?,
+    onBoard: ()->Unit,
     playbackPositionMs: Long,
     isPlaying: Boolean,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.testTag("score-player")) {
         if (!BuildConfig.BLACK_VIDEO_PREVIEW) {
             ContentFrame(
                 player = player,
@@ -5283,27 +5252,8 @@ private fun EditorVideoPreview(
                 surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             )
         }
-        if (draft.renderScoreOverlay && draft.scoreTracking.enabled) {
-            val (displayWidth, displayHeight) = scoreOverlayDisplaySize(
-                seed.width,
-                seed.height,
-                seed.rotation,
-            )
-            val videoAspect = displayWidth.toFloat() / displayHeight.coerceAtLeast(1)
-            val containerAspect = maxWidth.value / maxHeight.value.coerceAtLeast(.001f)
-            val videoModifier = if (containerAspect > videoAspect) {
-                Modifier.height(maxHeight).width(maxHeight * videoAspect)
-            } else {
-                Modifier.width(maxWidth).height(maxWidth / videoAspect)
-            }
-            ScoreOverlayPreview(
-                snapshot = ScoreOverlay.snapshot(preparedScoreOverlay, playbackPositionMs),
-                timeline = ScoreOverlay.pointTimelineSnapshot(preparedScoreOverlay, playbackPositionMs),
-                renderTimeline = draft.renderScoreTimeline,
-                fadeScoreOverlay = draft.fadeScoreOverlay,
-                modifier = videoModifier.align(Alignment.Center),
-            )
-        }
+        VideoScoreControls(seed, draft, preparedScoreOverlay, previewEnabled, boardPreview,
+            playbackPositionMs, onBoard = onBoard)
         Box(
             Modifier
                 .fillMaxSize()
@@ -5325,6 +5275,7 @@ private fun EditorOverview(
     playheadMs: Long,
     selectedScoreMarkerId: String?,
     onMarkerSelect: (String, Long) -> Unit,
+    onEditChange: (ScoreChange) -> Unit,
     onSeek: (Long, String?, String?) -> Unit,
     heightScale: Float = 1f,
 ) {
@@ -5352,6 +5303,8 @@ private fun EditorOverview(
             sideSwitchMarkers = if (draft.scoreTracking.enabled) derived.preparedScoreOverlay.tracking.sideSwitchMarkers else emptyList(),
             selectedScoreMarkerId = selectedScoreMarkerId,
             onMarkerSelect = onMarkerSelect,
+            scoreChanges = draft.scoreTracking.scoreChanges,
+            onEditChange = onEditChange,
             onSeek = onSeek,
             heightScale = heightScale,
         )
@@ -5713,11 +5666,10 @@ internal fun ScoreTrackingPanel(
     servingSideStepMeasurements: List<InferenceStepMeasurement> = emptyList(),
     sideSwitchEnabled: Boolean = true,
     desktop: Boolean = false,
-    onEnabledChange: (Boolean) -> Unit,
+    onBoard: (ScoreRequest) -> Unit = {},
     onTracking: (ScoreTracking) -> Unit,
     onSelect: (String, Long) -> Unit,
     modifier: Modifier = Modifier,
-    toggleModifier: Modifier = Modifier,
 ) {
     val sortedServes = visibleTracking.serveMarkers.sortedWith(
         compareBy<ServeMarker> { it.timestampMs }.thenBy { it.id },
@@ -5730,122 +5682,38 @@ internal fun ScoreTrackingPanel(
         sortedServes.indexOfFirst { marker -> marker.id == it.id }
     } ?: -1
     val panelContent: @Composable ColumnScope.() -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "SCOREBOARD · BETA",
-                    Modifier.weight(1f),
-                    color = Orange,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = .8.sp,
-                )
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onEnabledChange,
-                    modifier = toggleModifier,
-                )
-            }
+            Text(
+                "SERVES & SIDES",
+                color = Orange,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = .8.sp,
+            )
             if (enabled) {
                 val reviewCount = reviewMarkers.size
+                val board = visibleTracking.contextAt(scoreEffectiveTimestampMs)
 
                 ScoreMarkerList(
                     tracking = tracking,
                     visibleTracking = visibleTracking,
                     currentTimestampMs = scoreEffectiveTimestampMs,
                     reviewMarkerIds = reviewMarkerIds,
+                    onBoard = onBoard,
                     onSelect = onSelect,
                     onTracking = onTracking,
                     flat = desktop,
                 )
                 ScorePointTimeline(
                     visibleScore = visibleScore,
-                    tracking = tracking,
+                    tracking = board.match,
                     onPointClick = { point -> onSelect(point.serveMarkerId, point.timestampMs) },
                     flat = desktop,
                 )
 
-                SidebarContentContainer(flat = desktop) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = if (desktop) 2.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (desktop) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DesktopTeamScoreEditor(
-                                    name = tracking.team1Name,
-                                    label = "Team 1",
-                                    score = visibleScore.team1Score,
-                                    scoreColor = Green,
-                                    serving = visibleScore.servingTeamId == ScoreTeamId.TEAM_1,
-                                    onNameChange = { name ->
-                                        onTracking(tracking.copy(team1Name = name.ifEmpty { "Team 1" }))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                DesktopTeamScoreEditor(
-                                    name = tracking.team2Name,
-                                    label = "Team 2",
-                                    score = visibleScore.team2Score,
-                                    scoreColor = Orange,
-                                    serving = visibleScore.servingTeamId == ScoreTeamId.TEAM_2,
-                                    onNameChange = { name ->
-                                        onTracking(tracking.copy(team2Name = name.ifEmpty { "Team 2" }))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = tracking.team1Name,
-                                onValueChange = { name ->
-                                    onTracking(tracking.copy(team1Name = name.ifEmpty { "Team 1" }))
-                                },
-                                label = { Text("Team 1") },
-                                leadingIcon = {
-                                    Text(if (visibleScore.servingTeamId == ScoreTeamId.TEAM_1) "🏐" else " ")
-                                },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                visibleScore.team1Score.toString(),
-                                Modifier.width(38.dp),
-                                color = Green,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 27.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                visibleScore.team2Score.toString(),
-                                Modifier.width(38.dp),
-                                color = Orange,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 27.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                            OutlinedTextField(
-                                value = tracking.team2Name,
-                                onValueChange = { name ->
-                                    onTracking(tracking.copy(team2Name = name.ifEmpty { "Team 2" }))
-                                },
-                                label = { Text("Team 2") },
-                                trailingIcon = {
-                                    Text(if (visibleScore.servingTeamId == ScoreTeamId.TEAM_2) "🏐" else " ")
-                                },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        }
-                    }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween) {
+                    Text(board.match.team1Name+"  "+(if(board.trackSets)"[${board.wins[0]}] " else "")+visibleScore.team1Score,Modifier.weight(1f))
+                    Text(board.match.team2Name+"  "+(if(board.trackSets)"[${board.wins[1]}] " else "")+visibleScore.team2Score,Modifier.weight(1f),textAlign=TextAlign.End)
                 }
-
                 val servingSideBusy = servingSideStatus == ServingSideAnalysisStatus.QUEUED ||
                     servingSideStatus == ServingSideAnalysisStatus.ANALYZING
                 val servingSideFailed = servingSideStatus == ServingSideAnalysisStatus.ERROR
@@ -6060,54 +5928,12 @@ internal fun ScoreTrackingPanel(
 }
 
 @Composable
-private fun DesktopTeamScoreEditor(
-    name: String,
-    label: String,
-    score: Int,
-    scoreColor: Color,
-    serving: Boolean,
-    onNameChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = name,
-            onValueChange = onNameChange,
-            label = { Text(label, maxLines = 1, fontSize = 10.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .border(1.dp, Rail, RoundedCornerShape(7.dp)),
-            color = Paper,
-            shape = RoundedCornerShape(7.dp),
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                Text(
-                    score.toString(),
-                    modifier = Modifier.align(Alignment.Center),
-                    color = scoreColor,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 29.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (serving) {
-                    Text("🏐", Modifier.align(Alignment.TopEnd).padding(5.dp), fontSize = 11.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ScoreMarkerList(
     tracking: ScoreTracking,
     visibleTracking: ScoreTracking,
     currentTimestampMs: Long,
     reviewMarkerIds: Set<String>,
+    onBoard: (ScoreRequest) -> Unit,
     onSelect: (String, Long) -> Unit,
     onTracking: (ScoreTracking) -> Unit,
     flat: Boolean = false,
@@ -6115,6 +5941,7 @@ private fun ScoreMarkerList(
     val sortedServes = visibleTracking.serveMarkers.sortedWith(
         compareBy<ServeMarker> { it.timestampMs }.thenBy { it.id },
     )
+    val changes = tracking.scoreChanges.associateBy { "score-change-" + it.id }
     val markerRows = buildList<Triple<String, Long, String>> {
         sortedServes.forEachIndexed { index, marker ->
             val side = when {
@@ -6124,6 +5951,7 @@ private fun ScoreMarkerList(
             }
             add(Triple(marker.id, marker.timestampMs, "$side · ${marker.origin.wireName}"))
         }
+        changes.forEach { (key, change) -> add(Triple(key, change.timestampMs, change.label())) }
         visibleTracking.sideSwitchMarkers.forEach { marker ->
             add(Triple(marker.id, marker.timestampMs, "Team side switch"))
         }
@@ -6165,6 +5993,7 @@ private fun ScoreMarkerList(
             }
         }
         items(markerRows, key = { it.first }) { (id, timestamp, label) ->
+            val change = changes[id]
             val selectedRow = id == timelineMarkerId
             val needsReview = id in reviewMarkerIds
             val rowModifier = if (flat) {
@@ -6206,12 +6035,14 @@ private fun ScoreMarkerList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(
-                    onClick = { onSelect(id, timestamp) },
+                    onClick = {
+                        if (change != null) onBoard(ScoreRequest(change.kind, change)) else onSelect(id, timestamp)
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(
-                            "${if (tracking.serveMarkers.any { it.id == id }) "🏐" else "⇄"} ${preciseTime(timestamp)}",
+                            "${if (change != null) "◆" else if (tracking.serveMarkers.any { it.id == id }) "🏐" else "⇄"} ${preciseTime(timestamp)}",
                             color = Ink,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.SemiBold,
@@ -6219,7 +6050,7 @@ private fun ScoreMarkerList(
                         Text(label, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                TextButton(
+                if (change == null) TextButton(
                     onClick = {
                         onTracking(
                             if (tracking.serveMarkers.any { it.id == id }) ScoreReducer.removeServe(tracking, id)
@@ -6258,7 +6089,7 @@ private fun SidebarContentContainer(
 @Composable
 private fun ScorePointTimeline(
     visibleScore: DerivedScore,
-    tracking: ScoreTracking,
+    tracking: ScoreChange,
     onPointClick: (DerivedScorePoint) -> Unit,
     flat: Boolean = false,
 ) {
@@ -6287,7 +6118,8 @@ private fun ScorePointTimeline(
                     ScoreTimelinePointRow(
                         tracking.team1Name,
                         awardedPoints.map { it.second },
-                        Green,
+                        Color(tracking.style.teamColor(ScoreTeamId.TEAM_1)),
+                        Color(tracking.style.teamText(ScoreTeamId.TEAM_1)),
                         scoreForPoint = { point ->
                             point.team1ScoreAfter.toString().takeIf { point.winnerTeamId == ScoreTeamId.TEAM_1 }
                         },
@@ -6296,7 +6128,8 @@ private fun ScorePointTimeline(
                     ScoreTimelinePointRow(
                         tracking.team2Name,
                         awardedPoints.map { it.second },
-                        Orange,
+                        Color(tracking.style.teamColor(ScoreTeamId.TEAM_2)),
+                        Color(tracking.style.teamText(ScoreTeamId.TEAM_2)),
                         scoreForPoint = { point ->
                             point.team2ScoreAfter.toString().takeIf { point.winnerTeamId == ScoreTeamId.TEAM_2 }
                         },
@@ -6330,6 +6163,7 @@ private fun ScoreTimelinePointRow(
     label: String,
     points: List<DerivedScorePoint>,
     accent: Color,
+    pointText: Color,
     scoreForPoint: (DerivedScorePoint) -> String?,
     onPointClick: (DerivedScorePoint) -> Unit,
 ) {
@@ -6351,15 +6185,14 @@ private fun ScoreTimelinePointRow(
                     Box(
                         Modifier
                             .size(24.dp)
-                            .background(accent.copy(alpha = .14f), RoundedCornerShape(50))
-                            .border(2.dp, accent, RoundedCornerShape(50))
+                            .background(accent, RoundedCornerShape(50))
                             .semantics {
                                 contentDescription = "Seek to point at ${preciseTime(point.timestampMs)}"
                             }
                             .clickable { onPointClick(point) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(value, color = Ink, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                        Text(value, color = pointText, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
                     }
                 }
             }
@@ -6368,12 +6201,50 @@ private fun ScoreTimelinePointRow(
 }
 
 @Composable
-private fun ScoreOverlayPreview(
+private fun BoxWithConstraintsScope.VideoScoreControls(
+    seed: EditorSeed,
+    draft: EditorDraft,
+    prepared: PreparedScoreOverlay,
+    previewEnabled: Boolean,
+    boardPreview: ScoreOverlaySnapshot?,
+    playbackPositionMs: Long,
+    overlayModifier: Modifier = Modifier,
+    onBoard: () -> Unit,
+) {
+    // Use the fitted picture for both states so the menu never jumps into a letterbox bar.
+    val (width, height) = scoreOverlayDisplaySize(seed.width, seed.height, seed.rotation)
+    val aspect = width.toFloat() / height.coerceAtLeast(1)
+    val frame = if (maxWidth > maxHeight * aspect) {
+        Modifier.height(maxHeight).width(maxHeight * aspect)
+    } else {
+        Modifier.width(maxWidth).height(maxWidth / aspect)
+    }.align(Alignment.Center).zIndex(1f)
+    val enabled = draft.scoreTracking.enabled
+    if (boardPreview != null || previewEnabled && enabled) {
+        ScoreOverlayPreview(
+            snapshot = boardPreview ?: ScoreOverlay.snapshot(prepared, playbackPositionMs),
+            timeline = ScoreOverlay.pointTimelineSnapshot(prepared, playbackPositionMs),
+            renderTimeline = boardPreview == null && draft.renderScoreTimeline,
+            fadeScoreOverlay = boardPreview == null && draft.fadeScoreOverlay,
+            modifier = frame.then(overlayModifier),
+            onBoard = onBoard,
+            showMenuLabel = !enabled,
+        )
+    } else {
+        Box(frame) { BoardButton(onBoard, showLabel = !enabled) }
+    }
+}
+
+@Composable
+internal fun ScoreOverlayPreview(
     snapshot: ScoreOverlaySnapshot,
     timeline: ScorePointTimelineSnapshot,
     renderTimeline: Boolean,
     fadeScoreOverlay: Boolean,
     modifier: Modifier = Modifier,
+    onBoard: (() -> Unit)? = null,
+    showMenuLabel: Boolean = false,
+    onTruncation: ((Boolean) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
@@ -6385,88 +6256,81 @@ private fun ScoreOverlayPreview(
         val overlayLayoutHeightPx = if (BuildConfig.BLACK_VIDEO_PREVIEW) {
             videoHeightPx * 2
         } else videoHeightPx
+        // Measure with the same typeface and tracking in both workspaces. Material
+        // text defaults vary between themes, especially at small overlay sizes.
+        fun cellStyle(sizePx: Float): TextStyle {
+            val size = with(density) { sizePx.toSp() }
+            return TextStyle(fontSize = size, lineHeight = size, letterSpacing = 0.sp, fontWeight = FontWeight.Bold)
+        }
         val layout = ScoreOverlay.layout(videoWidthPx, overlayLayoutHeightPx, snapshot) { text, fontSize ->
-            measurer.measure(
-                text,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = with(density) { fontSize.toSp() },
-                    fontWeight = FontWeight.Bold,
-                ),
-            ).size.width.toFloat()
+            val style = cellStyle(fontSize.toFloat())
+            val ball = " 🏐"
+            fun width(value: String) = measurer.measure(value, style = style, maxLines = 1).size.width
+            // Serving team and ball are separate Text nodes, each rounded to pixels.
+            if (text.endsWith(ball)) (width(text.removeSuffix(ball)) + width(ball)).toFloat()
+            else width(text).toFloat()
         }
         fun pxDp(value: Int) = with(density) { value.toDp() }
         val rowShape = RoundedCornerShape(bottomEnd = pxDp(layout.radius))
         Box(
             Modifier
+                .semantics(mergeDescendants = true) {
+                    contentDescription = listOf(snapshot.team1Name, snapshot.team2Name).mapIndexed { i, team ->
+                        val points = if (i == 0) snapshot.team1Score else snapshot.team2Score
+                        val wins = snapshot.sets?.let { ", ${it[i]} sets" }.orEmpty()
+                        val serving = if (snapshot.servingTeamId == (if (i == 0) ScoreTeamId.TEAM_1 else ScoreTeamId.TEAM_2)) ", serving" else ""
+                        "$team$wins, $points points$serving"
+                    }.joinToString(". ")
+                }
                 .alpha(if (fadeScoreOverlay) timeline.opacity else 1f)
                 .width(pxDp(layout.width))
                 .height(pxDp(layout.height))
                 .clip(rowShape)
                 .border(pxDp(layout.borderWidth), Color(ScoreOverlay.BORDER_COLOR), rowShape),
         ) {
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                fun Modifier.cell(widthPx: Int, color: Long) = width(pxDp(widthPx))
-                    .fillMaxHeight()
-                    .background(Color(color))
-                @Composable
-                fun Cell(text: String, widthPx: Int, background: Long, foreground: Color, padded: Boolean) {
-                    Box(
-                        Modifier.cell(widthPx, background).then(
-                            if (padded) Modifier.padding(horizontal = pxDp(layout.horizontalPadding)) else Modifier,
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text,
-                            color = foreground,
-                            textAlign = TextAlign.Center,
-                            fontSize = with(density) { layout.fontSize.toSp() },
-                            lineHeight = with(density) { layout.fontSize.toSp() },
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            Column {
+                repeat(snapshot.style.rows) { row ->
+                    Row(Modifier.height(pxDp(layout.height / snapshot.style.rows))) {
+                        @Composable
+                        fun Cell(text: String, width: Int, color: Int, serving: Boolean = false) {
+                            val style = cellStyle(layout.fontSize * (if (color == 4) .82f else 1f))
+                            Row(
+                                Modifier.width(pxDp(width)).fillMaxHeight().background(Color(snapshot.style.color(color)))
+                                    .padding(horizontal = if (color < 4) pxDp(layout.horizontalPadding) else 0.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(text, Modifier.weight(1f, fill = false), color = Color(snapshot.style.color(color + 1)),
+                                    style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (serving) Text(" 🏐", style = style, maxLines = 1)
+                            }
+                        }
+                        for (i in 0..1) {
+                            if (snapshot.style.rows == 2 && row != i) continue
+                            val team = if (i == 0) ScoreTeamId.TEAM_1 else ScoreTeamId.TEAM_2
+                            Cell(if (i == 0) snapshot.team1Name else snapshot.team2Name,
+                                if (i == 0) layout.team1Width else layout.team2Width, i * 2, snapshot.servingTeamId == team)
+                            snapshot.sets?.let { Cell(it[i].toString(), layout.setWidth, 4) }
+                            Cell(if (i == 0) snapshot.team1ScoreLabel else snapshot.team2ScoreLabel, layout.scoreWidth, 6)
+                        }
                     }
                 }
-                Cell(
-                    ScoreOverlay.formatTeamLabel(
-                        snapshot.team1Name,
-                        snapshot.servingTeamId == ScoreTeamId.TEAM_1,
-                    ),
-                    layout.team1Width,
-                    ScoreOverlay.TEAM_1_COLOR,
-                    Color.White,
-                    true,
-                )
-                Cell(snapshot.team1ScoreLabel, layout.scoreWidth, ScoreOverlay.SCORE_BACKGROUND_COLOR, Color.Black, false)
-                Cell(
-                    ScoreOverlay.formatTeamLabel(
-                        snapshot.team2Name,
-                        snapshot.servingTeamId == ScoreTeamId.TEAM_2,
-                    ),
-                    layout.team2Width,
-                    ScoreOverlay.TEAM_2_COLOR,
-                    Color.White,
-                    true,
-                )
-                Cell(snapshot.team2ScoreLabel, layout.scoreWidth, ScoreOverlay.SCORE_BACKGROUND_COLOR, Color.Black, false)
             }
-            Canvas(Modifier.fillMaxSize()) {
-                val stroke = layout.borderWidth.toFloat()
-                var divider = pxDp(layout.team1Width).toPx()
-                drawLine(Color.Black, Offset(divider, 0f), Offset(divider, size.height), stroke)
-                divider += pxDp(layout.scoreWidth).toPx()
-                drawLine(Color.Black, Offset(divider, 0f), Offset(divider, size.height), stroke)
-                divider += pxDp(layout.team2Width).toPx()
-                drawLine(Color.Black, Offset(divider, 0f), Offset(divider, size.height), stroke)
-            }
+        }
+        if (onTruncation != null) {
+            LaunchedEffect(layout.truncated) { onTruncation(layout.truncated) }
         }
         val visibleTimelinePoints = ScoreOverlay.visiblePointTimelineEntries(
             videoWidthPx,
             layout,
             timeline.points,
         )
-        if (renderTimeline && visibleTimelinePoints.isNotEmpty() && timeline.opacity > 0f) {
+        val showHistory = renderTimeline && visibleTimelinePoints.isNotEmpty() && timeline.opacity > 0f
+        if (onBoard != null) {
+            BoardButton(onBoard, showMenuLabel, Modifier.zIndex(1f), pxDp(layout.width), pxDp(layout.height),
+                hasHistory = showHistory)
+        }
+        if (showHistory) {
             val pointLayout = ScoreOverlay.pointTimelineLayout(
                 videoWidthPx,
                 overlayLayoutHeightPx,
@@ -6474,17 +6338,17 @@ private fun ScoreOverlayPreview(
                 visibleTimelinePoints.size,
             )
             val pointTextStyle = androidx.compose.ui.text.TextStyle(
-                color = Color(ScoreOverlay.POINT_TEXT_COLOR).copy(alpha = timeline.opacity),
                 fontSize = with(density) { pointLayout.fontSize.toSp() },
                 fontWeight = FontWeight.Black,
             )
             val pointTexts = visibleTimelinePoints.map { point ->
-                measurer.measure(point.teamPointNumber.toString(), style = pointTextStyle)
+                val ink = Color(snapshot.style.teamText(point.winnerTeamId)).copy(alpha = timeline.opacity)
+                measurer.measure(point.teamPointNumber.toString(), style = pointTextStyle.copy(color = ink))
             }
             Canvas(Modifier.fillMaxSize()) {
                 listOf(
-                    Triple(ScoreTeamId.TEAM_1, pointLayout.team1CenterY, Color(ScoreOverlay.TEAM_1_COLOR)),
-                    Triple(ScoreTeamId.TEAM_2, pointLayout.team2CenterY, Color(ScoreOverlay.TEAM_2_COLOR)),
+                    Triple(ScoreTeamId.TEAM_1, pointLayout.team1CenterY, Color(snapshot.style.teamColor(ScoreTeamId.TEAM_1))),
+                    Triple(ScoreTeamId.TEAM_2, pointLayout.team2CenterY, Color(snapshot.style.teamColor(ScoreTeamId.TEAM_2))),
                 ).forEach { (teamId, y, color) ->
                     val lastPointIndex = visibleTimelinePoints.indexOfLast { it.winnerTeamId == teamId }
                     if (lastPointIndex < 0) return@forEach
@@ -6501,9 +6365,7 @@ private fun ScoreOverlayPreview(
                     val y = if (point.winnerTeamId == ScoreTeamId.TEAM_1) {
                         pointLayout.team1CenterY
                     } else pointLayout.team2CenterY
-                    val fill = if (point.winnerTeamId == ScoreTeamId.TEAM_1) {
-                        Color(ScoreOverlay.TEAM_1_COLOR)
-                    } else Color(ScoreOverlay.TEAM_2_COLOR)
+                    val fill = Color(snapshot.style.teamColor(point.winnerTeamId))
                     drawCircle(
                         fill.copy(alpha = timeline.opacity),
                         pointLayout.circleRadius,
@@ -6862,10 +6724,13 @@ internal fun WholeTimeline(
     sideSwitchMarkers: List<SideSwitchMarker>,
     selectedScoreMarkerId: String?,
     onMarkerSelect: (String, Long) -> Unit,
+    scoreChanges: List<ScoreChange> = emptyList(),
+    onEditChange: (ScoreChange) -> Unit = {},
     onSeek: (Long, String?, String?) -> Unit,
     heightScale: Float = 1f,
     onScrubbingChange: (Boolean) -> Unit = {},
 ) {
+    val editScore by rememberUpdatedState(onEditChange)
     val scrub by rememberUpdatedState(onScrubbingChange)
     val resolvedHeightScale = heightScale.coerceIn(0.5f, 1f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -6917,11 +6782,19 @@ internal fun WholeTimeline(
                                 }
                         }
                 }
-                .pointerInput(windowStartMs, windowEndMs, cuts, suggestions, serveMarkers, sideSwitchMarkers) {
+                .pointerInput(windowStartMs, windowEndMs, cuts, suggestions, serveMarkers, sideSwitchMarkers, scoreChanges) {
                     detectTapGestures { offset ->
                         val time = timeAt(offset.x)
                         val markerHitRadius = with(density) { 14.dp.toPx() }
                         val markerIconHeight = with(density) { (20.dp * resolvedHeightScale).toPx() }
+                        if (offset.y >= size.height - markerIconHeight) {
+                            val change = scoreChanges.filter { it.timestampMs in windowStartMs..windowEndMs }
+                                .minByOrNull { kotlin.math.abs(xAt(it.timestampMs) - offset.x) }
+                            if (change != null && kotlin.math.abs(xAt(change.timestampMs) - offset.x) <= markerHitRadius) {
+                                editScore(change)
+                                return@detectTapGestures
+                            }
+                        }
                         val marker = if (offset.y <= markerIconHeight) {
                             buildList<Pair<String, Long>> {
                                 serveMarkers.forEach { add(it.id to it.timestampMs) }
@@ -7083,6 +6956,21 @@ internal fun WholeTimeline(
                         style = Stroke(1.5.dp.toPx()),
                     )
                 }
+            }
+            scoreChanges.filter { it.timestampMs in windowStartMs..windowEndMs }.forEach { change ->
+                val x = xAt(change.timestampMs)
+                val radius = (7.dp * resolvedHeightScale).toPx()
+                val y = size.height - radius - 1.dp.toPx()
+                drawLine(Ink, Offset(x, y), Offset(x, y - 2 * radius), 2.dp.toPx())
+                val diamond = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x - radius, y)
+                    lineTo(x, y - radius)
+                    lineTo(x + radius, y)
+                    lineTo(x, y + radius)
+                    close()
+                }
+                drawPath(diamond, Orange)
+                drawPath(diamond, Ink, style = Stroke(1.dp.toPx()))
             }
             if (playheadMs in windowStartMs..windowEndMs) {
                 val playheadX = xAt(playheadMs)

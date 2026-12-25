@@ -7,6 +7,8 @@ public struct ScorePointTimelineEntry: Equatable, Sendable {
 }
 
 public struct ScoreOverlaySnapshot: Equatable, Sendable {
+    public var style = BoardStyle()
+    public var sets: [Int]? = nil
     public let team1Name: String
     public let team2Name: String
     public let score: DerivedScore
@@ -32,10 +34,23 @@ public struct PreparedScoreOverlay: Sendable {
     public let changeTimestamps: [Int64]
     private let states: [State]
 
+    /// Score forms are paused. Moving a size slider only needs the selected frame,
+    /// not a new playback index for every rally in the video.
+    public init(still tracking: ScoreTracking, at timestampMs: Int64) {
+        self.tracking = tracking
+        let at = max(0, timestampMs)
+        changeTimestamps = [at]
+        states = [State(startMs: at, score: ScoreReducer.deriveAt(tracking, sourceTimestampMs: at),
+                        points: [], revealMs: nil, boundaryMs: at, currentServeId: nil)]
+    }
+
     public init(tracking: ScoreTracking, rallyRanges: [ScoreRallyRange], mergedRanges: [ScoreMergedRange] = []) {
         self.tracking = tracking
-        let changes = Set([Int64(0)] + tracking.serveMarkers.map(\.timestampMs) +
-            rallyRanges.flatMap { [$0.keepStartMs, $0.coreStartMs, $0.coreEndMs, $0.keepEndMs] }).filter { $0 >= 0 }.sorted()
+        var events = Set<Int64>([0])
+        events.formUnion(tracking.scoreChanges.map(\.timestampMs))
+        events.formUnion(tracking.serveMarkers.map(\.timestampMs))
+        events.formUnion(rallyRanges.flatMap { [$0.keepStartMs, $0.coreStartMs, $0.coreEndMs, $0.keepEndMs] })
+        let changes = events.filter { $0 >= 0 }.sorted()
         changeTimestamps = changes
         states = changes.map { timestamp in
             let boundary = ScoreReducer.scoreBoundaryTimestamp(timestamp, rallyRanges: rallyRanges, tracking: tracking, mergedRanges: mergedRanges)
@@ -59,7 +74,9 @@ public struct PreparedScoreOverlay: Sendable {
             if states[middle].startMs <= timestamp { lower = middle + 1 } else { upper = middle }
         }
         let state = states[max(0, lower - 1)]
-        return .init(team1Name: tracking.team1Name, team2Name: tracking.team2Name, score: state.score,
+        let context = tracking.context(at: state.boundaryMs)
+        return .init(style: context.style, sets: context.trackSets && context.style.showSets ? context.wins : nil,
+            team1Name: context.match.team1Name ?? tracking.team1Name, team2Name: context.match.team2Name ?? tracking.team2Name, score: state.score,
             points: state.points, revealTimestampMs: state.revealMs,
             opacity: state.revealMs.map { ExportTimeline.pointTimelineOpacity(sourceTimestampMs: sourceTimestampMs, revealTimestampMs: $0) } ?? 0,
             effectiveTimestampMs: state.boundaryMs > state.startMs ? state.boundaryMs : timestamp,
@@ -68,6 +85,7 @@ public struct PreparedScoreOverlay: Sendable {
 }
 
 public struct ScoreOverlayLayout: Equatable, Sendable {
+    public var setWidth = 0
     public let width: Int, height: Int, team1Width: Int, team2Width: Int, scoreWidth: Int
     public let borderWidth: Int, radius: Int, fontSize: Int, horizontalPadding: Int
 }
@@ -90,7 +108,12 @@ public enum ScoreOverlay {
     }
     public static func layout(videoWidth: Int, videoHeight: Int, snapshot: ScoreOverlaySnapshot,
                               measureText: (String, Int) -> Double) -> ScoreOverlayLayout {
-        let height = height(videoWidth: videoWidth, videoHeight: videoHeight)
+        let rows = snapshot.style.rows
+        let limit = Int(floor(Double(videoWidth) * 0.96))
+        let base = Double(height(videoWidth: videoWidth, videoHeight: videoHeight)) * Double(snapshot.style.size) / 100
+        let maximum = Double(limit * rows) / (snapshot.sets == nil ? 5.2 : 6.7)
+        let height = max(1, Int(min(base,maximum).rounded()))
+        let setWidth = snapshot.sets == nil ? 0 : Int((Double(height) * 0.74).rounded())
         let border = min(videoWidth, videoHeight) >= 720 ? 2 : 1
         let font = Int((Double(height) * 0.39).rounded()), padding = Int((Double(height) * 0.24).rounded())
         let scoreWidth = Int((Double(height) * 1.3).rounded()), minimum = Int((Double(height) * 2.25).rounded())
@@ -98,14 +121,18 @@ public enum ScoreOverlay {
             max(minimum, Int(ceil(measureText(formatTeamLabel(name, serving: snapshot.score.servingTeamId == team), font))) + padding * 2)
         }
         var first = measured(snapshot.team1Name, .team1), second = measured(snapshot.team2Name, .team2)
-        let available = max(minimum * 2 + scoreWidth * 2, Int(floor(Double(videoWidth) * 0.96))) - scoreWidth * 2
-        if first + second > available {
-            let flexible = first + second - minimum * 2
-            let scale = flexible > 0 ? min(1, Double(max(0, available - minimum * 2)) / Double(flexible)) : 0
-            first = Int((Double(minimum) + Double(first - minimum) * scale).rounded())
-            second = Int((Double(minimum) + Double(second - minimum) * scale).rounded())
+        let fixed = scoreWidth + setWidth
+        let available = max(2,limit - fixed * (3 - rows))
+        if rows == 2 {
+            first = min(max(first,second),available)
+            second = first
+        } else if first + second > available {
+            let ratio = min(0.7,max(0.3,Double(first)/Double(first+second)))
+            first = Int(Double(available) * ratio)
+            second = available - first
         }
-        return .init(width: first + second + scoreWidth * 2, height: height, team1Width: first, team2Width: second,
+        return .init(setWidth: setWidth, width: first + fixed + (rows == 2 ? 0 : second + fixed),
+                     height: height * rows, team1Width: first, team2Width: second,
                      scoreWidth: scoreWidth, borderWidth: border, radius: padding, fontSize: font, horizontalPadding: padding)
     }
     public static func visiblePoints(videoWidth: Int, layout: ScoreOverlayLayout, points: [ScorePointTimelineEntry]) -> [ScorePointTimelineEntry] {

@@ -97,6 +97,26 @@ internal object PortableReviewPreferences {
         )
     }
 
+    // Older local drafts had one flag for both outputs. Honor a portable preview
+    // preference independently until the user explicitly enables both outputs.
+    fun previewEnabled(draft: EditorDraft): Boolean {
+        val ui = draft.portableUi?.let(::JSONObject) ?: return draft.renderScoreOverlay
+        if (isFuture(ui)) return draft.renderScoreOverlay
+        return ui.optJSONObject("preferences")?.optBoolean("renderScoreOnPreviewVideo", true) ?: true
+    }
+
+    fun toggleScoreboard(draft: EditorDraft, enabled: Boolean): EditorDraft {
+        val ui = draft.portableUi?.let(::JSONObject)
+        if (enabled && ui != null && !isFuture(ui)) {
+            ui.optJSONObject("preferences")?.put("renderScoreOnPreviewVideo", true)
+        }
+        return draft.copy(
+            scoreTracking = draft.scoreTracking.copy(enabled = enabled),
+            renderScoreOverlay = enabled || draft.renderScoreOverlay,
+            portableUi = ui?.toString(),
+        )
+    }
+
     fun export(draft: EditorDraft): JSONObject {
         val ui = draft.portableUi?.let { validate(JSONObject(it), draft.cuts, false) } ?: JSONObject()
         if (isFuture(ui)) {
@@ -111,8 +131,7 @@ internal object PortableReviewPreferences {
             (prefs.opt(key) as? Number)?.toDouble()?.takeIf { it.toFloat() == active } ?: active.toString().toDouble()
         val threshold = wireNumber("confidenceReviewThreshold", draft.confidenceReviewThreshold)
         prefs.put("cutPreviewEnabled", draft.finalPreviewEnabled)
-        // Android has no independent web preview control. Its wire value stays opaque.
-        if (!prefs.has("renderScoreOnPreviewVideo")) prefs.put("renderScoreOnPreviewVideo", true)
+        prefs.put("renderScoreOnPreviewVideo", previewEnabled(draft))
         prefs.put("renderScoreOnFinalVideo", draft.renderScoreOverlay)
         prefs.put("renderScoreTimeline", draft.renderScoreTimeline)
         prefs.put("fadeScoreOverlay", draft.fadeScoreOverlay)

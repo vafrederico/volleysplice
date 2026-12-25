@@ -41,6 +41,9 @@ internal data class YouTubeChapterOptions(
     val includeServingTeam: Boolean,
     val includeSideSwitches: Boolean,
     val includeCredit: Boolean = true,
+    val includeMatchStarts: Boolean = false,
+    val includeSetStarts: Boolean = false,
+    val includeMatchSet: Boolean = false,
 )
 
 internal data class YouTubeChapter(
@@ -49,7 +52,31 @@ internal data class YouTubeChapter(
     val sourceTimestampMs: Long,
     val title: String,
 ) {
-    enum class Kind { RALLY, SIDE_SWITCH }
+    enum class Kind { MATCH, SET, RALLY, SIDE_SWITCH }
+}
+
+/** Use the source numbering even if an entire match or set was trimmed out. */
+private class ChapterSections(scoreTracking: ScoreTracking?) {
+    private val tracking = scoreTracking?.takeIf { it.enabled }
+    private val changes = tracking?.scoreChanges.orEmpty()
+    private val matchStarts = changes.filter { it.kind == "match" && it.timestampMs > 0 }
+    // A later set start means the preceding rallies were in this match's first set.
+    private val matchesWithSets = changes.filter { it.kind == "set" || it.trackSets }
+        .mapTo(mutableSetOf()) { requireNotNull(tracking).contextAt(it.timestampMs).match.timestampMs }
+
+    val hasMatches = matchStarts.isNotEmpty()
+    val hasSets = matchesWithSets.isNotEmpty()
+
+    data class Section(val match: ScoreChange, val matchNumber: Int?, val setNumber: Int?)
+
+    fun at(time: Long): Section {
+        val context = requireNotNull(tracking).contextAt(time)
+        return Section(
+            context.match,
+            if (hasMatches) 1 + matchStarts.count { it.timestampMs <= time } else null,
+            context.set.takeIf { context.match.timestampMs in matchesWithSets },
+        )
+    }
 }
 
 internal object YouTubeChapters {
@@ -92,6 +119,43 @@ internal object YouTubeChapters {
                 .thenBy { it.rally.coreStartMs }
                 .thenBy { it.rally.id },
         )
+        val sections = ChapterSections(scoreTracking)
+        val showMatches = sections.hasMatches && options.includeMatchStarts
+        val showSets = sections.hasSets && options.includeSetStarts
+        val showContext = (sections.hasMatches || sections.hasSets) && options.includeMatchSet
+        val matchSeconds = mutableMapOf<Long, Long>()
+        val setSeconds = mutableMapOf<ChapterSections.Section, Long>()
+        val starts = buildList {
+            if (!showMatches && !showSets) return@buildList
+            // Joined intervals can contain several unserved cuts, including the start of a set.
+            for (cut in cuts.sortedBy { it.keepStartMs }) {
+                val output = outputIntervals.firstOrNull { cut.id in it.interval.cutIds } ?: continue
+                val source = cut.keepStartMs.coerceIn(output.interval.startMs, output.interval.endMs)
+                val time = output.outputStartMs + source - output.interval.startMs
+                val section = sections.at(cut.coreStartMs)
+                val match = section.match
+                if (showMatches && match.timestampMs !in matchSeconds) {
+                    matchSeconds[match.timestampMs] = time / 1_000
+                    add(YouTubeChapter(YouTubeChapter.Kind.MATCH, time, source,
+                        "Match ${section.matchNumber} · ${match.team1Name} vs ${match.team2Name}"))
+                }
+                if (showSets && section.setNumber != null && section !in setSeconds) {
+                    setSeconds[section] = time / 1_000
+                    add(YouTubeChapter(YouTubeChapter.Kind.SET, time, source, "Set ${section.setNumber}"))
+                }
+            }
+        }
+        fun pointContext(marker: ServeMarker?, outputMs: Long): String? {
+            if (!showContext || marker == null) return null
+            val section = sections.at(marker.timestampMs)
+            val second = outputMs / 1_000
+            return buildList {
+                if (section.matchNumber != null && matchSeconds[section.match.timestampMs] != second) {
+                    add("Match ${section.matchNumber}")
+                }
+                if (section.setNumber != null && setSeconds[section] != second) add("Set ${section.setNumber}")
+            }.joinToString(" · ").ifEmpty { null }
+        }
         val serveNumbers = markers.mapIndexed { index, marker -> marker.id to index + 1 }.toMap()
         val redoMarkerIds = markers.mapIndexedNotNull { index, marker ->
             marker.id.takeIf { markers.getOrNull(index + 1)?.ignorePreviousPoint == true }
@@ -101,19 +165,11 @@ internal object YouTubeChapters {
             val marker = markerForRally(visible.rally, markers, claimedMarkerIds)
             if (scoreTracking?.enabled == true && marker == null) return@mapIndexedNotNull null
             if (marker != null) claimedMarkerIds += marker.id
-            YouTubeChapter(
-                YouTubeChapter.Kind.RALLY,
-                visible.outputMs,
-                visible.sourceTimestampMs,
-                rallyTitle(
-                    index + 1,
-                    marker,
-                    marker?.id in redoMarkerIds,
-                    serveNumbers,
-                    scoreTracking,
-                    options,
-                ),
-            )
+            val title = rallyTitle(
+                index + 1, marker, marker?.id in redoMarkerIds, serveNumbers, scoreTracking, options,
+                pointContext(marker, visible.outputMs), allowFallback = !showMatches && !showSets && !showContext,
+            ) ?: return@mapIndexedNotNull null
+            YouTubeChapter(YouTubeChapter.Kind.RALLY, visible.outputMs, visible.sourceTimestampMs, title)
         }
         val switchChapters = if (options.includeSideSwitches && scoreTracking != null) {
             scoreTracking.sideSwitchMarkers.mapNotNull { marker ->
@@ -128,11 +184,8 @@ internal object YouTubeChapters {
             }
         } else emptyList()
 
-        return (rallyChapters + switchChapters)
-            .sortedWith(
-                compareBy<YouTubeChapter> { it.outputMs }
-                    .thenBy { if (it.kind == YouTubeChapter.Kind.RALLY) 0 else 1 },
-            )
+        return (starts + rallyChapters + switchChapters)
+            .sortedWith(compareBy<YouTubeChapter> { it.outputMs / 1_000 }.thenBy { it.kind }.thenBy { it.outputMs })
             .fold(mutableListOf()) { merged, chapter ->
                 val wholeSecondMs = (chapter.outputMs / 1_000L).coerceAtLeast(0) * 1_000L
                 val previous = merged.lastOrNull()
@@ -220,20 +273,25 @@ internal object YouTubeChapters {
         serveNumbers: Map<String, Int>,
         scoreTracking: ScoreTracking?,
         options: YouTubeChapterOptions,
-    ): String = buildList {
+        pointContext: String?,
+        allowFallback: Boolean,
+    ): String? = buildList {
+        if (pointContext != null) add(pointContext)
         if (options.includeRallyNumber) add("Rally $rallyNumber")
         if (options.includeServeNumber && marker != null) serveNumbers[marker.id]?.let { add("Serve $it") }
         if (marker != null && scoreTracking != null && (options.includeScore || options.includeServingTeam)) {
             val score = ScoreReducer.deriveAt(scoreTracking, marker.timestampMs)
             if (options.includeScore) add("${score.team1Score}–${score.team2Score}")
             if (options.includeServingTeam) {
+                val match = scoreTracking.contextAt(marker.timestampMs).match
                 when (score.servingTeamId) {
-                    ScoreTeamId.TEAM_1 -> scoreTracking.team1Name
-                    ScoreTeamId.TEAM_2 -> scoreTracking.team2Name
+                    ScoreTeamId.TEAM_1 -> match.team1Name
+                    ScoreTeamId.TEAM_2 -> match.team2Name
                     null -> null
                 }?.let { add("$it serving") }
             }
         }
+        if (isEmpty() && !allowFallback) return null
         if (isRedo) add("Re-do")
     }.ifEmpty { listOf("Rally $rallyNumber") }.joinToString(" - ")
 }
@@ -251,8 +309,9 @@ internal fun YouTubeChaptersDialog(
     onSaveTextFile: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val hasScoreTracking = !scoreTracking?.serveMarkers.isNullOrEmpty()
-    var options by remember(hasScoreTracking, hasSideSwitches) {
+    val hasScoreTracking = scoreTracking?.enabled == true && scoreTracking.serveMarkers.isNotEmpty()
+    val sections = remember(scoreTracking) { ChapterSections(scoreTracking) }
+    var options by remember(hasScoreTracking, hasSideSwitches, sections.hasMatches, sections.hasSets) {
         mutableStateOf(YouTubeChapters.defaultOptions(hasScoreTracking, hasSideSwitches))
     }
     val chapters = YouTubeChapters.build(intervals, cuts, scoreTracking, options)
@@ -288,6 +347,21 @@ internal fun YouTubeChaptersDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("Chapter title format", fontWeight = FontWeight.Bold)
+                    if (sections.hasMatches) {
+                        ChapterCheckbox("Match starts", "Mark each match with its team names.", options.includeMatchStarts) {
+                            updateOptions(options.copy(includeMatchStarts = it))
+                        }
+                    }
+                    if (sections.hasSets) {
+                        ChapterCheckbox("Set starts", "Mark the first retained rally of each set.", options.includeSetStarts) {
+                            updateOptions(options.copy(includeSetStarts = it))
+                        }
+                    }
+                    if (sections.hasMatches || sections.hasSets) {
+                        ChapterCheckbox("Match/set on each point", "Add match and set numbers at the serve.", options.includeMatchSet) {
+                            updateOptions(options.copy(includeMatchSet = it))
+                        }
+                    }
                     ChapterCheckbox("Rally number", "Rally 1, Rally 2, …", options.includeRallyNumber) {
                         updateOptions(options.copy(includeRallyNumber = it))
                     }

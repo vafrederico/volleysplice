@@ -1,4 +1,9 @@
 import {
+  defaultBoardStyle,
+  scoreContext,
+  type BoardStyle,
+} from "./score-changes.ts";
+import {
   deriveScoreAt,
   type ScoreIgnoredInterval,
   type ScoreMergedRange,
@@ -43,6 +48,8 @@ export type PreparedScoreOverlay = {
 };
 
 export type ScoreOverlaySnapshot = {
+  style?: BoardStyle;
+  sets?: number[];
   team1Name: string;
   team1Score: number;
   team1ScoreLabel: string;
@@ -53,6 +60,8 @@ export type ScoreOverlaySnapshot = {
 };
 
 export type ScoreOverlayLayout = {
+  setWidth: number;
+  rowHeight: number;
   width: number;
   height: number;
   team1Width: number;
@@ -127,11 +136,17 @@ export function scoreOverlaySnapshot(
     prepared.mergedRanges,
   );
   const score = deriveScoreAt(prepared.scoreTracking, boundaryTimestamp);
+  const { match, sets, trackSets, style } = scoreContext(
+    prepared.scoreTracking,
+    boundaryTimestamp,
+  );
   return {
-    team1Name: prepared.scoreTracking.team1Name,
+    ...(match.style && { style }),
+    ...(trackSets && style.showSets && { sets }),
+    team1Name: match.team1Name!,
     team1Score: score.team1Score,
     team1ScoreLabel: formatOverlayScore(score.team1Score),
-    team2Name: prepared.scoreTracking.team2Name,
+    team2Name: match.team2Name!,
     team2Score: score.team2Score,
     team2ScoreLabel: formatOverlayScore(score.team2Score),
     servingTeamId: score.servingTeamId,
@@ -238,12 +253,22 @@ export function scoreOverlayLayout(
   snapshot: ScoreOverlaySnapshot,
 ): ScoreOverlayLayout {
   const shortestEdge = Math.max(1, Math.min(videoWidth, videoHeight));
-  const height = Math.round(Math.min(76, Math.max(36, shortestEdge * 0.064)));
+  const style = snapshot.style ?? defaultBoardStyle;
+  const stacked = style.rows === 2;
+  const maxWidth = Math.floor(videoWidth * 0.96);
+  const unit = Math.min(
+    (Math.min(76, Math.max(36, shortestEdge * 0.064)) * style.size) / 100,
+    maxWidth / ((stacked ? 1 : 2) * (snapshot.sets ? 3.35 : 2.6)),
+  );
+  const rowHeight = Math.max(1, Math.round(unit));
+  const height = rowHeight * style.rows;
   const borderWidth = shortestEdge >= 720 ? 2 : 1;
-  const fontSize = Math.round(height * 0.39);
-  const horizontalPadding = Math.round(height * 0.24);
-  const scoreWidth = Math.round(height * 1.3);
-  const minimumTeamWidth = Math.round(height * 2.25);
+  const fontSize = Math.max(1, Math.round(unit * 0.39));
+  if ("font" in context) context.font = `700 ${fontSize}px sans-serif`;
+  const horizontalPadding = Math.round(unit * 0.24);
+  const scoreWidth = Math.round(rowHeight * 1.3);
+  const setWidth = snapshot.sets ? Math.round(rowHeight * 0.74) : 0;
+  const minimumTeamWidth = Math.round(unit * 2.25);
   const measuredTeamWidth = (name: string, teamId: ScoreTeamId) =>
     Math.max(
       minimumTeamWidth,
@@ -256,38 +281,34 @@ export function scoreOverlayLayout(
     );
   const desiredTeam1Width = measuredTeamWidth(snapshot.team1Name, "team-1");
   const desiredTeam2Width = measuredTeamWidth(snapshot.team2Name, "team-2");
-  const maximumOverlayWidth = Math.max(
-    minimumTeamWidth * 2 + scoreWidth * 2,
-    Math.floor(videoWidth * 0.96),
+  const fixed = scoreWidth + setWidth;
+  const available = Math.max(2, maxWidth - fixed * (stacked ? 1 : 2));
+  const desired = desiredTeam1Width + desiredTeam2Width;
+  const common = Math.min(
+    available,
+    Math.max(desiredTeam1Width, desiredTeam2Width),
   );
-  const availableTeamWidth = maximumOverlayWidth - scoreWidth * 2;
-  const desiredTeamWidth = desiredTeam1Width + desiredTeam2Width;
-  let team1Width = desiredTeam1Width;
-  let team2Width = desiredTeam2Width;
-  if (desiredTeamWidth > availableTeamWidth) {
-    const flexibleTeam1Width = desiredTeam1Width - minimumTeamWidth;
-    const flexibleTeam2Width = desiredTeam2Width - minimumTeamWidth;
-    const flexibleWidth = flexibleTeam1Width + flexibleTeam2Width;
-    const availableFlexibleWidth = Math.max(
-      0,
-      availableTeamWidth - minimumTeamWidth * 2,
-    );
-    const scale =
-      flexibleWidth > 0
-        ? Math.min(1, availableFlexibleWidth / flexibleWidth)
-        : 0;
-    team1Width = Math.round(minimumTeamWidth + flexibleTeam1Width * scale);
-    team2Width = Math.round(minimumTeamWidth + flexibleTeam2Width * scale);
-  }
-
+  const ratio = Math.max(0.3, Math.min(0.7, desiredTeam1Width / desired));
+  const team1Width = stacked
+    ? common
+    : desired <= available
+      ? desiredTeam1Width
+      : Math.floor(available * ratio);
+  const team2Width = stacked
+    ? common
+    : desired <= available
+      ? desiredTeam2Width
+      : available - team1Width;
   return {
-    width: team1Width + scoreWidth + team2Width + scoreWidth,
+    width: team1Width + fixed + (stacked ? 0 : team2Width + fixed),
     height,
+    rowHeight,
+    setWidth,
     team1Width,
     team2Width,
     scoreWidth,
     borderWidth,
-    radius: Math.round(height * 0.24),
+    radius: Math.round(rowHeight * 0.24),
     fontSize,
     horizontalPadding,
   };
@@ -369,17 +390,11 @@ export function drawScoreOverlayScoreboard(
   videoHeight: number,
   snapshot: ScoreOverlaySnapshot,
 ): ScoreOverlayLayout {
-  const shortestEdge = Math.max(1, Math.min(videoWidth, videoHeight));
-  const provisionalHeight = Math.round(
-    Math.min(76, Math.max(36, shortestEdge * 0.064)),
-  );
-  context.font = `700 ${Math.round(provisionalHeight * 0.39)}px sans-serif`;
-  const layout = scoreOverlayLayout(context, videoWidth, videoHeight, snapshot);
-  const firstScoreX = layout.team1Width;
-  const team2X = firstScoreX + layout.scoreWidth;
-  const secondScoreX = team2X + layout.team2Width;
-
   context.save();
+  const layout = scoreOverlayLayout(context, videoWidth, videoHeight, snapshot);
+  const { colors, rows } = snapshot.style ?? defaultBoardStyle;
+  const { rowHeight, scoreWidth, setWidth, fontSize, horizontalPadding } =
+    layout;
   scoreOverlayPath(
     context,
     layout.width,
@@ -388,55 +403,60 @@ export function drawScoreOverlayScoreboard(
     layout.radius,
   );
   context.clip();
-  context.fillStyle = SCORE_OVERLAY_COLORS.team1;
-  context.fillRect(0, 0, layout.team1Width, layout.height);
-  context.fillStyle = SCORE_OVERLAY_COLORS.scoreBackground;
-  context.fillRect(firstScoreX, 0, layout.scoreWidth, layout.height);
-  context.fillStyle = SCORE_OVERLAY_COLORS.team2;
-  context.fillRect(team2X, 0, layout.team2Width, layout.height);
-  context.fillStyle = SCORE_OVERLAY_COLORS.scoreBackground;
-  context.fillRect(secondScoreX, 0, layout.scoreWidth, layout.height);
-
-  context.font = `700 ${layout.fontSize}px sans-serif`;
   context.textBaseline = "middle";
-  context.fillStyle = SCORE_OVERLAY_COLORS.teamText;
   context.textAlign = "center";
-  context.fillText(
-    formatOverlayTeamLabel(
-      snapshot.team1Name,
-      snapshot.servingTeamId === "team-1",
-    ),
-    layout.team1Width / 2,
-    layout.height / 2,
-    layout.team1Width - layout.horizontalPadding * 2,
-  );
-  context.fillText(
-    formatOverlayTeamLabel(
-      snapshot.team2Name,
-      snapshot.servingTeamId === "team-2",
-    ),
-    team2X + layout.team2Width / 2,
-    layout.height / 2,
-    layout.team2Width - layout.horizontalPadding * 2,
-  );
-  context.fillStyle = SCORE_OVERLAY_COLORS.scoreText;
-  context.fillText(
-    snapshot.team1ScoreLabel,
-    firstScoreX + layout.scoreWidth / 2,
-    layout.height / 2,
-  );
-  context.fillText(
-    snapshot.team2ScoreLabel,
-    secondScoreX + layout.scoreWidth / 2,
-    layout.height / 2,
-  );
+  for (const i of [0, 1]) {
+    const y = rows === 2 ? i * rowHeight : 0;
+    let x = rows === 2 || !i ? 0 : layout.team1Width + setWidth + scoreWidth;
+    const nameWidth = i ? layout.team2Width : layout.team1Width;
+    function cell(
+      value: string,
+      width: number,
+      color: number,
+      size: number,
+      padding = 1,
+    ) {
+      context.fillStyle = colors[color];
+      context.fillRect(x, y, width, rowHeight);
+      context.font = `700 ${size}px sans-serif`;
+      context.fillStyle = colors[color + 1];
+      context.fillText(
+        value,
+        x + width / 2,
+        y + rowHeight / 2,
+        Math.max(1, width - padding * 2),
+      );
+      x += width;
+    }
+    const serving = snapshot.servingTeamId === (i ? "team-2" : "team-1");
+    const name = i ? snapshot.team2Name : snapshot.team1Name;
+    const chars = Array.from(name);
+    let label = formatOverlayTeamLabel(name, serving);
+    context.font = `700 ${fontSize}px sans-serif`;
+    while (
+      chars.length > 1 &&
+      context.measureText(label).width > nameWidth - horizontalPadding * 2
+    ) {
+      chars.pop();
+      label = formatOverlayTeamLabel(chars.join("") + "…", serving);
+    }
+    cell(label, nameWidth, i * 2, fontSize, horizontalPadding);
+    if (snapshot.sets)
+      cell(String(snapshot.sets[i]), setWidth, 4, Math.round(fontSize * 0.82));
+    cell(
+      i ? snapshot.team2ScoreLabel : snapshot.team1ScoreLabel,
+      scoreWidth,
+      6,
+      fontSize,
+    );
+  }
 
   context.strokeStyle = SCORE_OVERLAY_COLORS.border;
   context.lineWidth = layout.borderWidth;
-  for (const x of [firstScoreX, team2X, secondScoreX]) {
+  if (rows === 2) {
     context.beginPath();
-    context.moveTo(x, 0);
-    context.lineTo(x, layout.height);
+    context.moveTo(0, rowHeight);
+    context.lineTo(layout.width, rowHeight);
     context.stroke();
   }
   scoreOverlayPath(
@@ -458,6 +478,7 @@ export function drawScorePointTimeline(
   scoreLayout: ScoreOverlayLayout,
   timeline: ScorePointTimelineSnapshot,
   opacity = timeline.opacity,
+  style = defaultBoardStyle,
 ): void {
   if (timeline.points.length === 0 || opacity <= 0) return;
   const visiblePoints = visibleScorePointTimelineEntries(
@@ -477,8 +498,8 @@ export function drawScorePointTimeline(
   context.globalAlpha *= Math.max(0, Math.min(1, opacity));
   context.lineWidth = layout.lineWidth;
   for (const [teamId, y, color] of [
-    ["team-1", layout.team1CenterY, SCORE_OVERLAY_COLORS.team1],
-    ["team-2", layout.team2CenterY, SCORE_OVERLAY_COLORS.team2],
+    ["team-1", layout.team1CenterY, style.colors[0]],
+    ["team-2", layout.team2CenterY, style.colors[2]],
   ] as const) {
     let lastPointIndex = -1;
     visiblePoints.forEach((point, index) => {
@@ -503,15 +524,13 @@ export function drawScorePointTimeline(
         : layout.team2CenterY;
     context.beginPath();
     context.arc(x, y, layout.circleRadius, 0, Math.PI * 2);
-    context.fillStyle =
-      point.winnerTeamId === "team-1"
-        ? SCORE_OVERLAY_COLORS.team1
-        : SCORE_OVERLAY_COLORS.team2;
+    const pair = point.winnerTeamId === "team-1" ? 0 : 2;
+    context.fillStyle = style.colors[pair];
     context.fill();
     context.strokeStyle = SCORE_OVERLAY_COLORS.border;
     context.lineWidth = layout.lineWidth;
     context.stroke();
-    context.fillStyle = SCORE_OVERLAY_COLORS.pointText;
+    context.fillStyle = style.colors[pair + 1];
     context.fillText(String(point.teamPointNumber), x, y);
   });
   context.restore();
@@ -536,6 +555,14 @@ export function drawScoreOverlay(
   );
   context.restore();
   if (renderPointTimeline) {
-    drawScorePointTimeline(context, videoWidth, videoHeight, layout, timeline);
+    drawScorePointTimeline(
+      context,
+      videoWidth,
+      videoHeight,
+      layout,
+      timeline,
+      timeline.opacity,
+      snapshot.style,
+    );
   }
 }

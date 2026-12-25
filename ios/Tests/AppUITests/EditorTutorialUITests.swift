@@ -13,6 +13,9 @@ final class EditorTutorialUITests: XCTestCase {
         XCTAssertTrue(app.buttons["editorSettings"].waitForExistence(timeout: 30), app.debugDescription)
         if app.buttons["tutorialSkip"].exists { app.buttons["tutorialSkip"].tap() }
         app.buttons["workspace-editor-tab"].tap()
+        let menu = app.buttons["scoreboardMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        menu.tap()
         let toggle = app.switches["scoreTracking"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15), app.debugDescription)
         // This test targets score queueing, so normal scrolling to the scoreboard
@@ -27,6 +30,7 @@ final class EditorTutorialUITests: XCTestCase {
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 15), .completed)
         toggle.tap(); toggle.tap()
+        app.buttons["closeScoreboard"].tap()
         XCTAssertFalse(app.alerts["Unable to complete"].exists)
         app.buttons["editorSettings"].tap()
         app.buttons["editorProcessingQueue"].tap()

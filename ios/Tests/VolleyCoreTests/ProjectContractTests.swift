@@ -367,6 +367,119 @@ final class ProjectContractTests: XCTestCase {
         original["features"] = features; original["initialInference"] = inference
         XCTAssertThrowsError(try ProjectArchive.retainedAnalysis(original))
     }
+    func testScoreboardProjectExportRestoresEachMatchAndEffectiveScores() throws {
+        let cuts = (0..<6).map { index -> EditableCut in
+            let start = Int64(1_000 + 4_000 * index)
+            return EditableCut(id: String(format: "R%03d", index + 1), coreStartMs: start,
+                               coreEndMs: start + 2_000, agreement: "both-models")
+        }
+        var draft = EditorDraft(sourceRevision: "synthetic", cuts: cuts)
+        draft.beforePaddingMs = 0
+        draft.afterPaddingMs = 0
+        let samples = [Float](repeating: 0, count: 96)
+        let analysis = FeedbackAnalysis(timestamps: (0..<96).map { Double($0) / 4 },
+            baseFeatures: .init(repeating: 0, count: samples.count * FeatureSchema.base.count), featureNames: FeatureSchema.base,
+            rallyProbabilities: samples, serveProbabilities: samples, deadStateProbabilities: samples)
+        let initial = try ProjectArchive.create(source: ProjectArchive.source(projectId: "scoreboard-example",
+            name: "practice.mp4", sizeBytes: 1, lastModifiedMs: 0, duration: 24, width: 1280, height: 720),
+            initialInference: ProjectArchive.initialInference(ranges: cuts), draft: draft, analysis: analysis)
+        var project = try ProjectArchive.importBundle(initial, expectedFeatureNames: FeatureSchema.base)
+        let serves = cuts.map { ServeMarker(id: "serve-" + $0.id, timestampMs: $0.coreStartMs, side: .near, rallyId: $0.id) }
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor", serveMarkers: serves,
+            sideSwitchMarkers: [.init(id: "swap", timestampMs: 20_000, rallyIds: ["R006"])],
+            removedModelMarkerIds: ["removed-serve"])
+        var first = game.context(at: 0).match
+        first.team1Score = 12
+        first.team2Score = 11
+        var large = BoardStyle()
+        large.rows = 2
+        large.size = 150
+        large.colors = ["#16324F", "#FFE36B", "#FFD059", "#24163E", "#673AB7", "#FFFFFF", "#0F766E", "#FFF4C2"]
+        first.style = large
+        var correction = ScoreChange(id: "fix", at: 5_000, kind: .correction, rallyId: "R002")
+        correction.team1Score = 17
+        correction.team2Score = 16
+        var secondSet = ScoreChange(id: "set-two", at: 13_000, kind: .set, rallyId: "R004")
+        secondSet.winner = 1
+        secondSet.nearTeam = 2
+        secondSet.trackSets = true
+        var second = ScoreChange(id: "match-two", at: 17_000, kind: .match, rallyId: "R005")
+        second.team1Name = "Pine"
+        second.team2Name = "Tide"
+        second.team1Score = 5
+        second.team2Score = 3
+        second.team2Sets = 1
+        second.trackSets = true
+        var small = BoardStyle()
+        small.size = 85
+        small.showSets = false
+        small.colors = ["#254E35", "#FDF4CB", "#3A1D62", "#FED7AA", "#FFE87A", "#273044", "#FEF2F2", "#991B1B"]
+        second.style = small
+        game = game.replacing(first).replacing(correction).replacing(secondSet).replacing(second)
+        project.draft.scoreTracking = try game.jsonValue()
+        project.draft.renderScoreTimeline = false
+        project.draft.fadeScoreOverlay = true
+        project.draft.chapterOptions = .init(includeRallyNumber: false, includeServeNumber: false, includeScore: true,
+            includeServingTeam: true, includeSideSwitches: true, includeCredit: false,
+            includeMatchStarts: true, includeSetStarts: true, includeMatchSet: true)
+
+        // Start with stale retained feedback, as the app does when exporting new edits.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let local = folder.appendingPathComponent("practice.volleyproject.json")
+        try project.save(to: local)
+        let saved = try ProjectDocument.load(from: local)
+        var feedback = try XCTUnwrap(saved.feedback)
+        try ProjectArchive.updateCorrections(&feedback, draft: saved.draft)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let exported = folder.appendingPathComponent("practice.model-feedback.json")
+        try encoder.encode(feedback).write(to: exported, options: .atomic)
+        let bytes = try Data(contentsOf: exported)
+        let raw = try JSONDecoder().decode(JSONValue.self, from: bytes)
+        XCTAssertEqual(raw["corrections"]?["scoreTracking"]?["state"], project.draft.scoreTracking)
+        XCTAssertEqual(raw["corrections"]?["scoreTracking"]?["derivedFinalScore"], ScoreReducer.deriveAt(game).jsonValue())
+        XCTAssertEqual(raw["features"], initial["features"])
+        XCTAssertEqual(raw["initialInference"], initial["initialInference"])
+        let restored = try ProjectArchive.importData(bytes, expectedFeatureNames: FeatureSchema.base)
+        XCTAssertEqual(try ScoreTracking.fromJSON(restored.draft.scoreTracking), game)
+        XCTAssertEqual(restored.draft.cuts, cuts)
+        XCTAssertEqual(restored.draft.chapterOptions, project.draft.chapterOptions)
+        XCTAssertTrue(restored.draft.renderScoreOverlay)
+        XCTAssertFalse(restored.draft.renderScoreTimeline)
+        XCTAssertEqual(restored.draft.fadeScoreOverlay, true)
+
+        let editor = EditorPresentation(draft: restored.draft, suggestions: [], bounds: restored.gameWindow,
+                                        durationMs: restored.durationMs)
+        let overlay = PreparedScoreOverlay(tracking: editor.visibleScore, rallyRanges: editor.scoreRallyRanges)
+        let expected = [[12, 11], [17, 16], [18, 16], [0, 0], [5, 3], [5, 4]]
+        for (i, cut) in cuts.enumerated() {
+            let snapshot = overlay.snapshot(at: cut.coreStartMs)
+            XCTAssertEqual([snapshot.score.team1Score, snapshot.score.team2Score], expected[i])
+            XCTAssertEqual(snapshot.sets, i < 3 ? [0, 0] : i == 3 ? [1, 0] : nil)
+            XCTAssertEqual(snapshot.style, i < 4 ? large : small)
+            XCTAssertEqual([snapshot.team1Name, snapshot.team2Name], i < 4 ? ["Cedar", "Harbor"] : ["Pine", "Tide"])
+        }
+        XCTAssertEqual(overlay.snapshot(at: 13_000).score.servingTeamId, .team2)
+        XCTAssertEqual(editor.visibleScore.context(at: 17_000).wins, [0, 1])
+
+        // Turning the scoreboard off must not erase a previously saved match or its appearance.
+        var disabled = game
+        disabled.enabled = false
+        var hiddenDraft = restored.draft
+        hiddenDraft.scoreTracking = try disabled.jsonValue()
+        var hiddenArchive = try XCTUnwrap(restored.feedback)
+        try ProjectArchive.updateCorrections(&hiddenArchive, draft: hiddenDraft)
+        let hidden = try ProjectArchive.importData(encoder.encode(hiddenArchive), expectedFeatureNames: FeatureSchema.base)
+        XCTAssertEqual(try ScoreTracking.fromJSON(hidden.draft.scoreTracking), disabled)
+
+        // The interoperability runner can collect the same bytes for the other clients.
+        if let path = ProcessInfo.processInfo.environment["VOLLEYSPLICE_SCOREBOARD_FIXTURE"] {
+            try bytes.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
     func testFeedbackRecomputesScoreAfterIgnoredServe() throws {
         var original = try bundle()
         var project = try ProjectArchive.importBundle(original)

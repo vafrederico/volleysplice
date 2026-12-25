@@ -7,6 +7,8 @@ import {
   type CutDraftSeed,
 } from "./cut-draft.ts";
 import { withModelScoreMarkers } from "./model-review-draft.ts";
+import { preferredBoardStyle } from "./board-preferences.ts";
+import { initialMatch } from "./score-changes.ts";
 import {
   putProjectReviewDraft,
   ProjectSourceConflictError,
@@ -101,7 +103,10 @@ export function restoreProjectReviewDraft(
       );
     return withModelScoreMarkers(imported, modelResults);
   }
-  return withModelScoreMarkers(createCutDraft(seed), modelResults);
+  const draft = createCutDraft(seed);
+  const style = preferredBoardStyle(storage);
+  if (style) draft.scoreTracking.scoreChanges = [{ ...initialMatch(draft.scoreTracking), style }];
+  return withModelScoreMarkers(draft, modelResults);
 }
 
 export async function saveProjectReviewDraft(

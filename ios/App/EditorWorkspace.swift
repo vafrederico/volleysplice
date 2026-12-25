@@ -87,6 +87,9 @@ struct EditorWorkspace: View {
     @State private var selectedSuggestionId: String?
     @State private var selectedRallyId: String?
     @State private var presentation = EditorPresentation(draft: .init(sourceRevision: ""), suggestions: [], bounds: .init(startMs: 0, endMs: 1), durationMs: 1)
+    @State private var boardRequest: BoardRequest?
+    @State private var previousScore: ScoreTracking?
+    @State private var boardPreview: PreparedScoreOverlay?
     @State private var preparedOverlay = PreparedScoreOverlay(tracking: ScoreTracking(enabled: false), rallyRanges: [])
     @State private var preparedInput: EditorDraft?
     @State private var message: String?
@@ -267,6 +270,25 @@ struct EditorWorkspace: View {
             deviceOrientation = UIDevice.current.orientation
         }
         .onDisappear { player.pause(); setPlaybackEnd(nil); onSave() }
+        .sheet(item: $boardRequest, onDismiss: { boardPreview = nil }) { request in
+            BoardSheet(request:request, tracking:score, visible:visibleScore, rallies:rallyGroups,
+                rendered: draft.renderScoreOverlay, previewEnabled: previewEnabled, canUndo: previousScore != nil,
+                onToggle: toggleBoard, onPreview: { boardPreview = $0 }, onSeek: { ms in
+                    seekBoard(ms)
+                }, onSave:{ updated in
+                    previousScore = score
+                    return editScore { $0 = updated }
+                }, onUndo:{
+                    if let previousScore {
+                        editScore {
+                            $0.scoreChanges = previousScore.scoreChanges
+                            $0.team1Name = previousScore.team1Name
+                            $0.team2Name = previousScore.team2Name
+                        }
+                    }
+                    previousScore = nil
+                })
+        }
         .sheet(isPresented: $settings, onDismiss: {
             let action = settingsAction; settingsAction = nil
             switch action {
@@ -317,7 +339,7 @@ struct EditorWorkspace: View {
             }, onRemoveSideSwitch: { id in
                 editScore { $0 = ScoreReducer.removeSideSwitch($0, markerId: id) }
             },
-            onNeighbor: deckNeighbor, onReview: deckNextReview,
+            onNeighbor: deckNeighbor, onReview: deckNextReview, onEditChange: editBoardChange,
             onResumeReview: deckResumeReview,
             onSelect: { rally in
                 navigateDeck(to: rally.keepStartMs, end: deck.browsing ? bounds.endMs : rally.keepEndMs)
@@ -524,8 +546,10 @@ struct EditorWorkspace: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     compactSourceCard
-                    compactCard { scoreSection(desktop: false).guidedTourTarget("editor-score-panel") }.id("compact-review")
                     videoSection(desktop: false)
+                    if score.enabled || !score.scoreChanges.isEmpty {
+                        compactCard { scoreSection(desktop: false).guidedTourTarget("editor-score-panel") }.id("compact-review")
+                    }
                     compactCard { gameTimeline(twoRows: true) }
                     compactCard { currentClipControls(desktop: false) }.id("compact-current-rally")
                     compactCard { rangeTools.guidedTourTarget("editor-marking") }
@@ -692,7 +716,8 @@ struct EditorWorkspace: View {
                 suggestions: suggestions, appliedSuggestionIds: presentation.appliedSuggestionIds,
                 removedSuggestionIds: presentation.userRemovedSuggestionIds, removedCutIds: presentation.userRemovedCleanupCutIds,
                 keptIds: keptIds, selectedCutIds: currentGroup?.cutIds ?? [], selectedSuggestionId: selectedSuggestionId, selectedServeId: currentServe?.id,
-                range: range, playheadMs: playheadMs, onSeek: seek, onSelectCleanup: selectCleanup)
+                range: range, playheadMs: playheadMs, onSeek: seek, onSelectCleanup: selectCleanup,
+                scoreChanges: score.scoreChanges, onChangeSelected: editBoardChange)
                 .frame(height: trackHeight).accessibilityIdentifier(identifier)
             HStack { Text(time(range.startMs)); Spacer(); Text(time(range.endMs)) }.font(.system(.caption2, design: .monospaced))
         }
@@ -874,16 +899,64 @@ struct EditorWorkspace: View {
         onSave()
         onExportVideo()
     }
+    private var previewEnabled: Bool { PortableReviewPreferences.previewScore(draft) }
+    private var boardTarget: EditableRallyGroup? {
+        stage == .rallies ? currentGroup : rallyGroups.first { $0.coreEndMs > playheadMs }
+    }
+    private var boardTime: Int64 {
+        guard let target = boardTarget else { return -1 }
+        return target.id == rallyGroups.first?.id ? 0 : target.coreStartMs
+    }
+    private func seekBoard(_ ms: Int64) {
+        seek(ms)
+        if stage == .rallies, let group = rallyGroups.first(where: { $0.coreStartMs == ms }) {
+            deck.selectedId = group.id
+            deck.focus = RallyReview.pending(for: group, queue: deckQueue)
+            deck.follow(time: ms, rallies: rallyGroups)
+        }
+    }
+    private func editBoardChange(_ event: ScoreChange) {
+        openBoard(event.kind.rawValue, change: event)
+    }
+    private func openBoard(_ page: String = "menu", change: ScoreChange? = nil) {
+        player.pause()
+        playing = false
+        if let change { seekBoard(change.timestampMs == 0 ? rallyGroups.first?.coreStartMs ?? 0 : change.timestampMs) }
+        boardRequest = BoardRequest(page: page, at: change?.timestampMs ?? boardTime, source: playheadMs)
+    }
+    private func toggleBoard(_ enabled: Bool) {
+        var value = score
+        value.enabled = enabled
+        do {
+            let json = try value.jsonValue()
+            edit {
+                $0.scoreTracking = json
+                if enabled { PortableReviewPreferences.enableScores(&$0) }
+            }
+            refreshPresentation()
+            if enabled && scorePreparationNeeded {
+                if player.currentItem == nil { message = "Re-link the source video to prepare score tracking" }
+                else { onPrepareScore?() }
+            }
+        } catch { message = error.localizedDescription }
+    }
     @ViewBuilder private var videoScoreOverlay: some View {
-        if score.enabled && draft.renderScoreOverlay {
-            GeometryReader { geometry in
-                let sourceSize = player.currentItem?.presentationSize ?? .zero
-                let aspect = sourceSize.width > 0 && sourceSize.height > 0 ? sourceSize.width / sourceSize.height : 16.0 / 9.0
-                let width = min(geometry.size.width, geometry.size.height * aspect)
-                ScoreOverlayPreview(prepared: preparedOverlay, sourceTimestampMs: playheadMs, renderTimeline: draft.renderScoreTimeline, fadeScoreOverlay: fadeScoreOverlay)
-                    .frame(width: width, height: width / aspect)
-                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-            }.allowsHitTesting(false).accessibilityIdentifier("videoScoreOverlay")
+        GeometryReader { geometry in
+            let size = player.currentItem?.presentationSize ?? .zero
+            let aspect = size.width > 0 && size.height > 0 ? size.width / size.height : 16.0 / 9.0
+            let width = min(geometry.size.width, geometry.size.height * aspect)
+            ZStack(alignment: .topLeading) {
+                if score.enabled && previewEnabled || boardPreview != nil {
+                    ScoreOverlayPreview(prepared: boardPreview ?? preparedOverlay, sourceTimestampMs: playheadMs,
+                        renderTimeline: boardPreview == nil && draft.renderScoreTimeline,
+                        fadeScoreOverlay: boardPreview == nil && fadeScoreOverlay,
+                        scoringEnabled: score.enabled, onMenu: { openBoard() })
+                        .accessibilityIdentifier("videoScoreOverlay")
+                } else {
+                    ScoreboardMenuButton(scoringEnabled: score.enabled) { openBoard() }
+                }
+            }.frame(width: width, height: width / aspect, alignment: .topLeading)
+                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
     }
     private var finalCutPreview: some View {
@@ -897,11 +970,9 @@ struct EditorWorkspace: View {
             finalCutPreview
             Divider().padding(.vertical, 6)
             sectionHeading("VIDEO OVERLAY")
-            Toggle("Render scores", isOn: Binding(get: { draft.renderScoreOverlay }, set: { value in edit { $0.renderScoreOverlay = value } }))
-                .accessibilityIdentifier("renderScores")
-            if draft.renderScoreOverlay && score.enabled { scoreVisibilityPicker }
+            if score.enabled && (previewEnabled || draft.renderScoreOverlay) { scoreVisibilityPicker }
             Toggle("Render point timeline", isOn: Binding(get: { draft.renderScoreTimeline }, set: { value in edit { $0.renderScoreTimeline = value } }))
-                .disabled(!draft.renderScoreOverlay).accessibilityIdentifier("renderPointTimeline")
+                .disabled(!score.enabled || (!draft.renderScoreOverlay && !previewEnabled)).accessibilityIdentifier("renderPointTimeline")
         }.font(.system(size: 11, weight: .semibold))
     }
     private func clipRegister(maximumHeight: Double?, desktop: Bool = false) -> some View {
@@ -978,14 +1049,11 @@ struct EditorWorkspace: View {
 
     private func scoreSection(desktop: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("SCOREBOARD · BETA", isOn: Binding(get: { score.enabled }, set: { value in
-                editScore { $0.enabled = value }
-                if value && scorePreparationNeeded {
-                    if player.currentItem == nil { message = "Re-link the source video to prepare score tracking" }
-                    else { onPrepareScore?() }
-                }
-            }))
-                .font(.system(size: 11, weight: .bold)).foregroundStyle(EditorPalette.orange).accessibilityIdentifier("scoreTracking").guidedTourTarget("editor-score-toggle")
+            ForEach(score.scoreChanges) { event in
+                Button(time(event.timestampMs == 0 ? rallyGroups.first?.coreStartMs ?? 0 : event.timestampMs, precise: true) + " · " + event.label) {
+                    openBoard(event.kind.rawValue, change:event)
+                }.font(.caption)
+            }
             if score.enabled {
                 if let error = project.feedback?["scorePreparationError"]?.string {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1010,9 +1078,10 @@ struct EditorWorkspace: View {
     }
     private func teamField(first: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            EditableTeamName(name: first ? score.team1Name : score.team2Name, label: first ? "Team 1" : "Team 2", identifier: first ? "team1Name" : "team2Name") { value in
-                editScore { if first { $0.team1Name = value } else { $0.team2Name = value } }
-            }
+            let context = score.context(at: scoreTimestampMs)
+            Text((first ? context.match.team1Name : context.match.team2Name) ?? "").lineLimit(1)
+                .accessibilityIdentifier(first ? "team1Name" : "team2Name")
+            if context.trackSets { Text("Sets won · " + String(context.wins[first ? 0 : 1])).font(.caption) }
             Text("\(first ? derivedScore.team1Score : derivedScore.team2Score)")
                 .font(.system(size: isPhone ? 22 : 27, weight: .bold, design: .monospaced)).foregroundStyle(first ? EditorPalette.green : EditorPalette.orange)
                 .frame(maxWidth: .infinity, minHeight: isPhone ? 40 : 60)
@@ -1084,8 +1153,6 @@ struct EditorWorkspace: View {
         NavigationStack {
             Form {
                 Section("Project settings") {
-                    settingsTeamField(first: true)
-                    settingsTeamField(first: false)
                     Button("Save project") { settingsAction = .projectExport; settings = false }.accessibilityIdentifier("settingsSaveProject")
                     Button("Change model or analyze again") { settingsAction = .analysis; settings = false }.accessibilityIdentifier("changeRallyModel")
                 }
@@ -1129,15 +1196,6 @@ struct EditorWorkspace: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false }.accessibilityIdentifier("settingsDone") } }
         }
     }
-    private func settingsTeamField(first: Bool) -> some View {
-        HStack {
-            Text(first ? "Team 1" : "Team 2")
-            EditableTeamName(name: first ? score.team1Name : score.team2Name,
-                label: first ? "Team 1" : "Team 2", identifier: first ? "settingsTeam1Name" : "settingsTeam2Name") { value in
-                editScore { if first { $0.team1Name = value } else { $0.team2Name = value } }
-            }.multilineTextAlignment(.trailing)
-        }
-    }
     private func settingSlider(_ label: String, value: Int64, identifier: String, update: @escaping (Int64) -> Void) -> some View {
         VStack(alignment: .leading) {
             HStack {
@@ -1165,9 +1223,7 @@ struct EditorWorkspace: View {
     private var videoExportPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
                 sectionHeading("FINAL VIDEO")
-                Toggle("Render scores", isOn: Binding(get: { draft.renderScoreOverlay }, set: { value in edit { $0.renderScoreOverlay = value } })).disabled(!score.enabled)
-                    .accessibilityIdentifier("renderScoreOverlay")
-                scoreVisibilityPicker
+                if score.enabled { scoreVisibilityPicker }
                 Toggle("Show point history", isOn: Binding(get: { draft.renderScoreTimeline }, set: { value in edit { $0.renderScoreTimeline = value } }))
                     .disabled(!score.enabled || !draft.renderScoreOverlay).accessibilityIdentifier("renderPointTimeline")
                 Button("Save final video") { saveVideoWithOverlaySettings() }.buttonStyle(EditorActionButtonStyle(background: EditorPalette.green, foreground: .white)).disabled(intervals.isEmpty || player.currentItem == nil).accessibilityIdentifier("exportVideo")
@@ -1193,10 +1249,23 @@ struct EditorWorkspace: View {
             edit { $0.chapterOptions = options }
         })
     }
+    @ViewBuilder private var chapterSectionOptions: some View {
+        let sections = ChapterSections(score)
+        if sections.hasMatches {
+            Toggle("Match starts", isOn: chapterBinding(\.includeMatchStarts)).accessibilityIdentifier("chapterMatchStarts")
+        }
+        if sections.hasSets {
+            Toggle("Set starts", isOn: chapterBinding(\.includeSetStarts)).accessibilityIdentifier("chapterSetStarts")
+        }
+        if sections.hasMatches || sections.hasSets {
+            Toggle("Match/set on each point", isOn: chapterBinding(\.includeMatchSet)).accessibilityIdentifier("chapterMatchSet")
+        }
+    }
     private var chapterExport: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("YouTube chapters").font(.headline)
             Text("\(chapters.count) chapters on the exported timeline").font(.caption.monospaced())
+            chapterSectionOptions
             Toggle("Rally numbers", isOn: chapterBinding(\.includeRallyNumber)).accessibilityIdentifier("chapterRallyNumbers")
             Toggle("Serve numbers", isOn: chapterBinding(\.includeServeNumber)).accessibilityIdentifier("chapterServeNumbers")
             Toggle("Scores", isOn: chapterBinding(\.includeScore)).disabled(!score.enabled).accessibilityIdentifier("chapterScores")
@@ -1213,7 +1282,7 @@ struct EditorWorkspace: View {
         }
     }
     private var pointTimeline: some View {
-        SidebarPointTimeline(score: derivedScore, tracking: visibleScore, onSeek: seek)
+        SidebarPointTimeline(score: derivedScore, match: visibleScore.context(at: scoreTimestampMs).match, onSeek: seek)
     }
     private var markerList: some View {
         SidebarMarkerList(tracking: visibleScore, effectiveTimestampMs: scoreTimestampMs, onSeek: seek) { id, isServe in
@@ -1229,7 +1298,19 @@ struct EditorWorkspace: View {
     }
     @discardableResult private func replaceDraft(_ value: EditorDraft) -> Bool {
         var value = value; value.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        do { try value.validate(durationMs: project.durationMs); project.draft = value; onSave(); return true }
+        do {
+            if value.cuts != draft.cuts && !score.scoreChanges.isEmpty {
+                var tracking = try ScoreTracking.fromJSON(value.scoreTracking,durationMs:project.durationMs)
+                for index in tracking.scoreChanges.indices {
+                    let event = tracking.scoreChanges[index]
+                    if event.timestampMs > 0, let cut = value.cuts.first(where: { $0.id == event.rallyId }) {
+                        tracking.scoreChanges[index].timestamp = Double(cut.coreStartMs) / 1000
+                    }
+                }
+                value.scoreTracking = try tracking.jsonValue()
+            }
+            try value.validate(durationMs: project.durationMs); project.draft = value; onSave(); return true
+        }
         catch { message = error.localizedDescription; return false }
     }
     private func refreshPresentation(from source: EditorDraft? = nil, reconciled: EditorPresentation? = nil) {
@@ -1256,9 +1337,16 @@ struct EditorWorkspace: View {
         preparedOverlay = PreparedScoreOverlay(tracking: updated.visibleScore, rallyRanges: updated.scoreRallyRanges,
             mergedRanges: updated.intervals.map { .init(startMs: $0.startMs, endMs: $0.endMs) })
     }
-    private func editScore(_ operation: (inout ScoreTracking) -> Void) {
+    @discardableResult private func editScore(_ operation: (inout ScoreTracking) -> Void) -> Bool {
         var value = score; operation(&value)
-        do { let json = try value.jsonValue(); edit { $0.scoreTracking = json } } catch { message = error.localizedDescription }
+        do {
+            var updated = draft
+            updated.scoreTracking = try value.jsonValue()
+            return replaceDraft(updated)
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
     }
     private func include(_ cut: EditableCut, _ keep: Bool) {
         let members = rallyGroups.first { $0.cutIds.contains(cut.id) }?.cuts ?? [cut]
@@ -1403,7 +1491,7 @@ struct EditorWorkspace: View {
 private struct SidebarPointTimeline: View {
     @Environment(\.compactPhoneEditor) private var phone
     let score: DerivedScore
-    let tracking: ScoreTracking
+    let match: ScoreChange
     let onSeek: (Int64) -> Void
     var body: some View {
         let awarded = score.points.enumerated().filter { $0.element.status == .counted && $0.element.winnerTeamId != nil }
@@ -1422,23 +1510,27 @@ private struct SidebarPointTimeline: View {
                                 Text("\(entry.offset + 1)").font(.system(size: 9, design: .monospaced)).frame(width: 32)
                             }
                         }.foregroundStyle(EditorPalette.muted)
-                        pointRow(name: tracking.team1Name, team: .team1, points: awarded.map(\.element), color: EditorPalette.green)
-                        pointRow(name: tracking.team2Name, team: .team2, points: awarded.map(\.element), color: EditorPalette.orange)
+                        pointRow(name: match.team1Name ?? "Team 1", team: .team1, points: awarded.map(\.element))
+                        pointRow(name: match.team2Name ?? "Team 2", team: .team2, points: awarded.map(\.element))
                     }
                 }
             }
         }.accessibilityElement(children: .contain).accessibilityIdentifier("pointTimeline")
     }
-    private func pointRow(name: String, team: ScoreTeamId, points: [DerivedScorePoint], color: Color) -> some View {
-        HStack(spacing: 0) {
+    private func pointRow(name: String, team: ScoreTeamId, points: [DerivedScorePoint]) -> some View {
+        let style = match.style ?? BoardStyle()
+        let pair = team == .team1 ? 0 : 2
+        let color = Color(uiColor: style.uiColor(pair))
+        let ink = Color(uiColor: style.uiColor(pair + 1))
+        return HStack(spacing: 0) {
             Text(name).font(.system(size: 10)).lineLimit(1).frame(width: 72, alignment: .leading)
             ForEach(points, id: \.serveMarkerId) { point in
                 Group {
                     if point.winnerTeamId == team {
                         Button { onSeek(point.timestampMs) } label: {
                             Text("\(team == .team1 ? point.team1ScoreAfter : point.team2ScoreAfter)")
-                                .font(.system(size: 9, design: .monospaced)).foregroundStyle(EditorPalette.ink)
-                                .frame(width: 24, height: 24).background(color.opacity(0.14), in: Circle())
+                                .font(.system(size: 11, design: .monospaced)).foregroundStyle(ink)
+                                .frame(width: 24, height: 24).background(color, in: Circle())
                                 .overlay { Circle().stroke(color, lineWidth: 2) }
                         }.buttonStyle(.plain).accessibilityLabel("Seek to point")
                             .accessibilityIdentifier("point-\(point.serveMarkerId)")
@@ -1591,6 +1683,8 @@ private struct TimelineTrack: View {
     let playheadMs: Int64
     let onSeek: (Int64) -> Void
     let onSelectCleanup: (SuppressionRegion) -> Void
+    var scoreChanges: [ScoreChange] = []
+    var onChangeSelected: ((ScoreChange) -> Void)?
     var body: some View {
         GeometryReader { geometry in
             Canvas { context, size in
@@ -1669,6 +1763,19 @@ private struct TimelineTrack: View {
                         Button("Cleanup at \(region.startMs / 1000) seconds") { onSelectCleanup(region) }.accessibilityIdentifier("timelineCleanup-\(region.id)")
                     }
                 }
+            ForEach(scoreChanges) { event in
+                let ms = event.timestampMs == 0 ? cuts.map(\.coreStartMs).min() ?? 0 : event.timestampMs
+                if ms >= range.startMs && ms < range.endMs {
+                    let x = CGFloat(ms - range.startMs) / CGFloat(max(1, range.endMs - range.startMs)) * geometry.size.width
+                    Button { onChangeSelected?(event) } label: {
+                        Image(systemName: event.kind == .correction ? "diamond.fill" : "flag.fill")
+                            .font(.caption.bold()).foregroundStyle(EditorPalette.ink)
+                            .frame(width: 18, height: 18).background(EditorPalette.acid, in: RoundedRectangle(cornerRadius: 3))
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }.buttonStyle(.plain).position(x: min(geometry.size.width - 10, max(10, x)), y: geometry.size.height - 12)
+                        .accessibilityLabel(event.label).accessibilityIdentifier("timelineScore-\(event.id)")
+                }
+            }
         }.coordinateSpace(name: "trimTrack").clipped()
     }
 }
@@ -1779,5 +1886,378 @@ private struct SourceSeekSlider: UIViewRepresentable {
         var owner: SourceSeekSlider
         init(_ owner: SourceSeekSlider) { self.owner = owner }
         @objc func changed(_ sender: UISlider) { owner.onChange(Double(sender.value)) }
+    }
+}
+
+private struct BoardRequest: Identifiable {
+    let id = UUID()
+    let page: String
+    let at: Int64
+    let source: Int64
+}
+
+private struct BoardSheet: View {
+    let request: BoardRequest
+    let tracking: ScoreTracking
+    let visible: ScoreTracking
+    let rallies: [EditableRallyGroup]
+    let rendered: Bool
+    let previewEnabled: Bool
+    let canUndo: Bool
+    let onToggle: (Bool) -> Void
+    let onPreview: (PreparedScoreOverlay?) -> Void
+    let onSeek: (Int64) -> Void
+    let onSave: (ScoreTracking) -> Bool
+    let onUndo: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.interfaceScale) private var interfaceScale
+    @State private var page = "menu"
+    @State private var at: Int64 = 0
+    @State private var draft = ScoreChange(at:0,kind:.match)
+    @State private var style = BoardStyle()
+    @State private var resetAppearance = false
+    @State private var confirmRemoval = false
+    @State private var confirmReplacement = false
+
+    private var events: [ScoreChange] {
+        let initial = tracking.context(at:0).match
+        return [initial] + tracking.scoreChanges.filter { $0.timestampMs != 0 }.sorted { $0.timestampMs < $1.timestampMs }
+    }
+    private var existing: ScoreChange? { events.first { $0.timestampMs == at } }
+    private var target: EditableRallyGroup? { rallies.first { at == 0 || $0.coreStartMs == at } }
+    private var context: ScoreContext { tracking.context(at: at < 0 ? request.source : at) }
+    private var before: ScoreContext { tracking.context(at:at-1) }
+    private var value: ScoreChange {
+        var result = draft
+        if page == "appearance" { result.style = style }
+        if result.kind == .match {
+            result.team1Name = result.team1Name?.trimmingCharacters(in:.whitespacesAndNewlines)
+            result.team2Name = result.team2Name?.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        return result
+    }
+    private var validNames: Bool {
+        guard value.kind == .match else { return true }
+        let first = value.team1Name ?? "", second = value.team2Name ?? ""
+        return !first.isEmpty && !second.isEmpty && first.lowercased() != second.lowercased()
+    }
+    private var preview: ScoreTracking { visible.replacing(value) }
+    private var canApply: Bool {
+        guard (0...9999).contains(draft.team1Score), (0...9999).contains(draft.team2Score) else { return false }
+        if draft.kind == .set { return draft.winner != nil }
+        if draft.kind == .match { return validNames }
+        let current = ScoreReducer.deriveAt(visible,sourceTimestampMs:at)
+        return draft.team1Score != current.team1Score || draft.team2Score != current.team2Score
+    }
+    private func location(_ ms: Int64) -> String {
+        let anchor = events.first { $0.timestampMs == ms }?.rallyId
+        let index = rallies.firstIndex { rally in
+            ms == 0 || (rally.coreStartMs == ms && (anchor.map(rally.cutIds.contains) ?? true))
+        }
+        let t = (ms == 0 ? rallies.first?.coreStartMs ?? 0 : ms)/1000
+        let prefix = index.map { "Before rally \($0+1)" } ?? "Missing rally"
+        return prefix + String(format:" · %lld:%02lld",t/60,t%60)
+    }
+    private func open(_ action: String) {
+        page = action
+        if action == "appearance" {
+            draft = context.match
+            style = context.style
+            resetAppearance = false
+            return
+        }
+        if let old = existing, old.kind.rawValue == action || action == "correction" {
+            draft = old; page = old.kind.rawValue; return
+        }
+        guard let kind = ScoreChange.Kind(rawValue:action) else { return }
+        draft = ScoreChange(at:at,kind:kind,rallyId:target?.id)
+        if kind == .match { draft.style = BoardStyleDefaults.load() }
+        if kind == .set { draft.nearTeam = before.nearTeam }
+        if kind == .correction {
+            let score = ScoreReducer.deriveAt(visible,sourceTimestampMs:at)
+            draft.team1Score = score.team1Score; draft.team2Score = score.team2Score
+        }
+    }
+    private func save(remove:Bool = false) {
+        var updated = tracking
+        if remove { updated.scoreChanges.removeAll { $0.timestampMs == at } }
+        else { updated = tracking.replacing(value) }
+        if onSave(updated), page == "appearance" {
+            BoardStyleDefaults.apply(style, replacing: context.style, reset: resetAppearance)
+        }
+        dismiss()
+    }
+    private var actionLabel: String {
+        if at == 0 { return "Edit starting score" }
+        switch existing?.kind {
+        case .match: return "Edit match start"
+        case .set: return "Edit set start"
+        case .correction: return "Edit correction"
+        case nil: return "Correct score"
+        }
+    }
+    private var outputLabel: String {
+        if !tracking.enabled { return "Next review skips rallies missing only Near/Far. Turn on for preview and export." }
+        if !previewEnabled { return rendered ? "Export only" : "Review only" }
+        return rendered ? "Shown on video and in export." : "Preview only"
+    }
+    private var impact: String {
+        switch existing?.kind {
+        case .match: return "These rallies will join the preceding match. This match’s names, colors and starting totals will be lost."
+        case .set: return "This removes the set start and its recorded win. Points will continue from the previous set."
+        case .correction: return "Points will continue from the previous score."
+        case nil: return ""
+        }
+    }
+    private var applyLabel: String {
+        if page == "appearance" { return "Apply to match" }
+        if draft.kind == .correction, let index = rallies.firstIndex(where: { $0.coreStartMs == at }) {
+            return "Apply from rally \(index + 1)"
+        }
+        return "Save changes"
+    }
+    private var previewTime: Int64 { target?.coreStartMs ?? (at < 0 ? request.source : at) }
+    private var stillPreview: PreparedScoreOverlay { PreparedScoreOverlay(still: preview, at: previewTime) }
+    private func updatePreview() {
+        guard page == "appearance" else { onPreview(nil); return }
+        onPreview(stillPreview)
+    }
+    private var title: String {
+        switch page {
+        case "history": return "Score changes"
+        case "appearance": return "Teams & style"
+        case "correction": return actionLabel
+        case "set": return existing?.kind == .set ? "Edit set start" : "Start new set"
+        case "match": return existing?.kind == .match ? actionLabel : "Start new match"
+        default: return "Scoreboard"
+        }
+    }
+
+    private var history: some View {
+        ForEach(events) { event in
+            Button {
+                at = event.timestampMs
+                onSeek(target?.coreStartMs ?? at)
+                open(event.kind.rawValue)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(event.label)
+                    Text(location(event.timestampMs)).font(.caption)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var previewHeader: some View {
+        if page != "menu" && page != "history" {
+            let rows = preview.context(at: previewTime).style.rows
+            // Reserve room for the full 160% row even on a 1x display. Keep the
+            // slider still while the preview grows and shrinks under the title.
+            let rowHeight = max(36, ceil(60 / (displayScale * interfaceScale)))
+            VStack(alignment: .leading, spacing: 4) {
+                if !tracking.enabled { Text("Preview only. The scoreboard is off.").font(.caption) }
+                else if !previewEnabled { Text("Preview only").font(.caption) }
+                ScoreOverlayPreview(prepared: stillPreview, sourceTimestampMs: previewTime, renderTimeline: false)
+                    .frame(height: CGFloat(rows) * rowHeight)
+            }.padding(.horizontal).padding(.top, 8).background(Color(uiColor: .systemGroupedBackground))
+        }
+    }
+
+    private var boardForm: some View {
+        Form {
+            if page == "menu" { menu }
+            else if page == "history" { history }
+            else { form }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { previewHeader }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }.accessibilityIdentifier("closeScoreboard")
+            }
+            if page != "menu" {
+                ToolbarItem(placement: .confirmationAction) { Button("Back") { page = "menu" } }
+            }
+        }
+    }
+
+    private var confirmedForm: some View {
+        let name = existing?.label ?? "change"
+        return boardForm
+            .confirmationDialog("Remove \(name)?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { save(remove: true) }
+            } message: { Text(impact) }
+            .confirmationDialog("Replace \(name)?", isPresented: $confirmReplacement, titleVisibility: .visible) {
+                Button("Replace", role: .destructive) { save() }
+            } message: { Text(impact) }
+    }
+
+    var body: some View {
+        NavigationStack { confirmedForm }
+            .onAppear { at = request.at; open(request.page) }
+            .onChange(of: value) { _, _ in if page == "appearance" { updatePreview() } }
+            .onChange(of: page) { _, _ in updatePreview() }
+            .onDisappear { onPreview(nil) }
+            .presentationDetents([.medium, .large])
+    }
+    @ViewBuilder private var menu: some View {
+        Section {
+            Toggle("Scoreboard",isOn:Binding(get:{ tracking.enabled },set:onToggle)).accessibilityIdentifier("scoreTracking")
+        } footer: {
+            Text(outputLabel)
+        }
+        if target != nil {
+            Section(location(at)) {
+                Button(actionLabel) { open("correction") }
+                if at > 0 && existing?.kind != .set { Button("Start new set") { open("set") } }
+                if at > 0 && existing?.kind != .match { Button("Start new match") { open("match") } }
+            }
+        } else { Text("Select a rally to change its starting score.") }
+        Button("Score changes") { page = "history" }
+        Button("Team names & appearance") { open("appearance") }
+        if canUndo { Button("Undo last score change") { onUndo(); dismiss() } }
+    }
+    @ViewBuilder private var form: some View {
+        if page != "appearance" {
+            Section {
+                Text(location(at)).font(.subheadline.bold())
+                if let old = existing, old.kind != draft.kind {
+                    Text("Replaces " + old.label).foregroundStyle(.secondary)
+                }
+            }
+        }
+        if draft.kind == .match {
+            Section("Team names") {
+                if page != "appearance" && at > 0 {
+                    Button("Use same teams") {
+                        draft.team1Name = before.match.team1Name; draft.team2Name = before.match.team2Name
+                        draft.nearTeam = before.nearTeam
+                    }
+                }
+                TextField("Team 1",text:Binding(get:{draft.team1Name ?? ""},set:{draft.team1Name=String($0.prefix(18))}))
+                    .accessibilityIdentifier("scoreTeam1Name")
+                TextField("Team 2",text:Binding(get:{draft.team2Name ?? ""},set:{draft.team2Name=String($0.prefix(18))}))
+                    .accessibilityIdentifier("scoreTeam2Name")
+                if !validNames { Text("Enter two different names.").foregroundStyle(.red) }
+            }
+        }
+        if page == "appearance" { appearance } else { scoring }
+        Section {
+            Button(applyLabel) {
+                if page != "appearance", let old = existing, old.kind != draft.kind { confirmReplacement = true }
+                else { save() }
+            }.disabled(!canApply)
+            if page != "appearance", existing != nil, at > 0 {
+                Button("Remove change",role:.destructive) { confirmRemoval = true }
+            }
+        }
+    }
+    @ViewBuilder private var scoring: some View {
+        let next = preview.context(at:at)
+        if draft.kind == .set {
+            Section("Who won set \(before.set)?") {
+                Picker("Winner", selection:$draft.winner) {
+                    Text(before.match.team1Name ?? "Team 1").tag(Optional(1))
+                    Text(before.match.team2Name ?? "Team 2").tag(Optional(2))
+                    Text("Unsure").tag(Optional(0))
+                }.pickerStyle(.segmented).onChange(of:draft.winner) { _, new in
+                    if !next.laterSetTracksWins { draft.trackSets = new != 0 }
+                }
+                Picker("Court sides",selection:$draft.nearTeam) {
+                    Text("Keep sides").tag(Optional(before.nearTeam))
+                    Text("Swap sides").tag(Optional(3-before.nearTeam))
+                }.pickerStyle(.segmented)
+            }
+        }
+        if draft.kind != .correction {
+            if draft.kind == .match { Button("Swap near and far") { draft.nearTeam = 3 - (draft.nearTeam ?? 1) } }
+            Toggle("Track sets won", isOn: Binding(get: { next.trackSets }, set: { draft.trackSets = $0 }))
+                .disabled(next.laterSetTracksWins)
+            if next.laterSetTracksWins {
+                Text("A later set tracks wins for this match.").font(.caption).foregroundStyle(.secondary)
+            }
+            if draft.kind == .match && next.trackSets {
+                Stepper("Team 1 sets · \(draft.team1Sets ?? 0)",value:Binding(get:{draft.team1Sets ?? 0},set:{draft.team1Sets=$0}),in:0...9999)
+                Stepper("Team 2 sets · \(draft.team2Sets ?? 0)",value:Binding(get:{draft.team2Sets ?? 0},set:{draft.team2Sets=$0}),in:0...9999)
+            }
+        }
+        Section("Score before the serve · Set \(next.set)") {
+            if next.trackSets { Text("Sets won  \(next.wins[0])–\(next.wins[1])").font(.subheadline) }
+            points(next.match.team1Name ?? "Team 1",next.nearTeam == 1,$draft.team1Score)
+            points(next.match.team2Name ?? "Team 2",next.nearTeam == 2,$draft.team2Score)
+        }
+        if draft.kind == .correction {
+            Section("Before → Preview") {
+                ForEach(Array(rallies.filter { $0.coreStartMs >= at }.prefix(2)),id:\.id) { rally in
+                    let a = ScoreReducer.deriveAt(visible,sourceTimestampMs:rally.coreStartMs)
+                    let b = ScoreReducer.deriveAt(preview,sourceTimestampMs:rally.coreStartMs)
+                    Text("\(location(rally.coreStartMs))    \(a.team1Score)–\(a.team2Score) → \(b.team1Score)–\(b.team2Score)")
+                }
+                Text(events.first { $0.timestampMs > at }.map { "Until " + location($0.timestampMs).lowercased() + " · " + $0.label } ?? "Through end of video")
+            }
+        }
+    }
+    private func points(_ name:String,_ near:Bool,_ value:Binding<Int>) -> some View {
+        HStack {
+            Text(name + (near ? " · Near" : " · Far"))
+            TextField("Points", text: Binding(get: { value.wrappedValue < 0 ? "" : String(value.wrappedValue) }, set: { input in
+                value.wrappedValue = input.allSatisfy(\.isNumber) && input.count <= 4 ? Int(input) ?? -1 : -1
+            })).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                .accessibilityLabel(name + " points")
+            Stepper(name,value:value,in:0...9999).labelsHidden()
+        }
+    }
+    @ViewBuilder private var appearance: some View {
+        Section {
+            Picker("Layout",selection:$style.rows) {
+                Text("One row").tag(1); Text("Two rows").tag(2)
+            }.pickerStyle(.segmented)
+            Text("Scoreboard size · \(style.size)%")
+            Slider(value: Binding(get: { Double(style.size) }, set: { style.size = Int($0) }), in: 75...160, step: 5)
+                .accessibilityLabel("Scoreboard size").accessibilityValue("\(style.size)%")
+            if style.rows == 1 && (style.size > 125 || max(draft.team1Name?.count ?? 0, draft.team2Name?.count ?? 0) > 12) {
+                Text("If names are cut off, try two rows or a smaller scoreboard.").font(.caption).foregroundStyle(.secondary)
+            }
+            if context.trackSets { Toggle("Show sets won on video",isOn:$style.showSets) }
+        } footer: {
+            Text("Colors, size and layout become defaults for new projects and matches. Team names stay with this match.")
+        }
+        ForEach(0..<4,id:\.self) { i in
+            Section([draft.team1Name ?? "Team 1",draft.team2Name ?? "Team 2","Sets won","Points"][i]) {
+                colorPicker("Background", i * 2)
+                colorPicker("Text", i * 2 + 1)
+                if style.lowContrast(pair: i) {
+                    Label("Low contrast. Choose colors that are easier to read.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        Button("Reset style") {
+            var reset = BoardStyle()
+            reset.showSets = style.showSets
+            style = reset
+            resetAppearance = true
+        }
+    }
+    private func colorPicker(_ label: String, _ index: Int) -> some View {
+        ColorPicker(selection: color(index), supportsOpacity: false) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(style.colors[index].uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func color(_ index:Int) -> Binding<Color> {
+        Binding(get:{
+            Color(uiColor: style.uiColor(index))
+        },set:{ color in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            guard UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a) else { return }
+            let rgb = [r,g,b].map { Int((min(1,max(0,$0))*255).rounded()) }
+            style.colors[index] = String(format:"#%02X%02X%02X",rgb[0],rgb[1],rgb[2])
+        })
     }
 }

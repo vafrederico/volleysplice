@@ -135,53 +135,33 @@ internal class ScoreCanvasOverlay(
         )
         canvas.save()
         canvas.clipPath(path)
+        val row = layout.copy(height = layout.height / score.style.rows)
         var left = 0f
-        drawCell(canvas, left, layout.team1Width, layout.height, ScoreOverlay.TEAM_1_COLOR)
-        drawText(
-            canvas,
-            ScoreOverlay.formatTeamLabel(
-                score.team1Name,
-                score.servingTeamId == ScoreTeamId.TEAM_1,
-            ),
-            left,
-            layout.team1Width,
-            layout,
-            Color.WHITE,
-        )
-        left += layout.team1Width
-        drawCell(canvas, left, layout.scoreWidth, layout.height, ScoreOverlay.SCORE_BACKGROUND_COLOR)
-        drawText(canvas, score.team1ScoreLabel, left, layout.scoreWidth, layout, Color.BLACK)
-        left += layout.scoreWidth
-        drawCell(canvas, left, layout.team2Width, layout.height, ScoreOverlay.TEAM_2_COLOR)
-        drawText(
-            canvas,
-            ScoreOverlay.formatTeamLabel(
-                score.team2Name,
-                score.servingTeamId == ScoreTeamId.TEAM_2,
-            ),
-            left,
-            layout.team2Width,
-            layout,
-            Color.WHITE,
-        )
-        left += layout.team2Width
-        drawCell(canvas, left, layout.scoreWidth, layout.height, ScoreOverlay.SCORE_BACKGROUND_COLOR)
-        drawText(canvas, score.team2ScoreLabel, left, layout.scoreWidth, layout, Color.BLACK)
+        fun cell(text: String, width: Int, color: Int, metrics: ScoreOverlayLayout) {
+            drawCell(canvas, left, width, row.height, score.style.color(color))
+            drawText(canvas, text, left, width, metrics, score.style.color(color + 1).toInt())
+            left += width
+        }
+        for (i in 0..1) {
+            if (i == 1 && score.style.rows == 2) {
+                canvas.translate(0f,row.height.toFloat())
+                left = 0f
+            }
+            val team = if (i == 0) ScoreTeamId.TEAM_1 else ScoreTeamId.TEAM_2
+            cell(ScoreOverlay.formatTeamLabel(if (i == 0) score.team1Name else score.team2Name, score.servingTeamId == team),
+                if (i == 0) row.team1Width else row.team2Width, i*2, row)
+            score.sets?.let { cell(it[i].toString(), row.setWidth, 4, row.copy(horizontalPadding=0,fontSize=(row.fontSize*.82).roundToInt())) }
+            cell(if (i == 0) score.team1ScoreLabel else score.team2ScoreLabel, row.scoreWidth, 6, row.copy(horizontalPadding=0))
+        }
         canvas.restore()
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = layout.borderWidth.toFloat()
         paint.color = Color.BLACK
-        var divider = layout.team1Width.toFloat()
-        canvas.drawLine(divider, 0f, divider, layout.height.toFloat(), paint)
-        divider += layout.scoreWidth
-        canvas.drawLine(divider, 0f, divider, layout.height.toFloat(), paint)
-        divider += layout.team2Width
-        canvas.drawLine(divider, 0f, divider, layout.height.toFloat(), paint)
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.FILL
         canvas.restoreToCount(scoreLayer)
         if (snapshot.renderPointTimeline) {
-            drawPointTimeline(canvas, layout, timeline)
+            drawPointTimeline(canvas, layout, timeline, score.style)
         }
     }
 
@@ -189,6 +169,7 @@ internal class ScoreCanvasOverlay(
         canvas: Canvas,
         scoreLayout: ScoreOverlayLayout,
         timeline: ScorePointTimelineSnapshot,
+        style: BoardStyle,
     ) {
         if (timeline.points.isEmpty() || timeline.opacity <= 0f) return
         val visiblePoints = ScoreOverlay.visiblePointTimelineEntries(
@@ -204,12 +185,16 @@ internal class ScoreCanvasOverlay(
             visiblePoints.size,
         )
         if (layout.columnSpacing <= 0f || layout.circleRadius <= 0f) return
-        paint.alpha = (timeline.opacity * 255).roundToInt().coerceIn(0, 255)
+        // Paint.color also writes alpha, so apply the fade to the composed rails and text.
+        val layer = canvas.saveLayerAlpha(
+            layout.startX, 0f, canvas.width.toFloat(), scoreLayout.height.toFloat(),
+            (timeline.opacity * 255).roundToInt().coerceIn(0, 255),
+        )
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = layout.lineWidth
         listOf(
-            Triple(ScoreTeamId.TEAM_1, layout.team1CenterY, ScoreOverlay.TEAM_1_COLOR),
-            Triple(ScoreTeamId.TEAM_2, layout.team2CenterY, ScoreOverlay.TEAM_2_COLOR),
+            Triple(ScoreTeamId.TEAM_1, layout.team1CenterY, style.teamColor(ScoreTeamId.TEAM_1)),
+            Triple(ScoreTeamId.TEAM_2, layout.team2CenterY, style.teamColor(ScoreTeamId.TEAM_2)),
         ).forEach { (teamId, y, color) ->
             val lastPointIndex = visiblePoints.indexOfLast { it.winnerTeamId == teamId }
             if (lastPointIndex < 0) return@forEach
@@ -225,20 +210,18 @@ internal class ScoreCanvasOverlay(
                 layout.team1CenterY
             } else layout.team2CenterY
             paint.style = Paint.Style.FILL
-            paint.color = if (point.winnerTeamId == ScoreTeamId.TEAM_1) {
-                ScoreOverlay.TEAM_1_COLOR.toInt()
-            } else ScoreOverlay.TEAM_2_COLOR.toInt()
+            paint.color = style.teamColor(point.winnerTeamId).toInt()
             canvas.drawCircle(x, y, layout.circleRadius, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = layout.lineWidth
             paint.color = ScoreOverlay.BORDER_COLOR.toInt()
             canvas.drawCircle(x, y, layout.circleRadius, paint)
             paint.style = Paint.Style.FILL
-            paint.color = ScoreOverlay.POINT_TEXT_COLOR.toInt()
+            paint.color = style.teamText(point.winnerTeamId).toInt()
             val baseline = y - (paint.ascent() + paint.descent()) / 2f
             canvas.drawText(point.teamPointNumber.toString(), x, baseline, paint)
         }
-        paint.alpha = 255
+        canvas.restoreToCount(layer)
     }
 
     private fun drawCell(canvas: Canvas, left: Float, width: Int, height: Int, color: Long) {
@@ -259,7 +242,10 @@ internal class ScoreCanvasOverlay(
         paint.textSize = layout.fontSize.toFloat()
         paint.textAlign = Paint.Align.CENTER
         val maximum = (width - layout.horizontalPadding * 2).coerceAtLeast(1).toFloat()
-        val text = ellipsize(raw, maximum)
+        val ball = " 🏐"
+        val text = if (raw.endsWith(ball)) {
+            ellipsize(raw.removeSuffix(ball), maximum - paint.measureText(ball)) + ball
+        } else ellipsize(raw, maximum)
         val baseline = layout.height / 2f - (paint.ascent() + paint.descent()) / 2f
         canvas.save()
         canvas.clipRect(left, 0f, left + width, layout.height.toFloat())
@@ -268,10 +254,13 @@ internal class ScoreCanvasOverlay(
     }
 
     private fun ellipsize(value: String, maximum: Float): String {
+        if (maximum <= 0f) return ""
         if (paint.measureText(value) <= maximum) return value
         val suffix = "\u2026"
         var end = value.length
-        while (end > 0 && paint.measureText(value.substring(0, end) + suffix) > maximum) end--
+        while (end > 0 && paint.measureText(value.substring(0, end) + suffix) > maximum) {
+            end = Character.offsetByCodePoints(value, end, -1)
+        }
         return value.substring(0, end) + suffix
     }
 

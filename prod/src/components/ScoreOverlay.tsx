@@ -17,6 +17,8 @@ type ScoreOverlayProps = {
   videoWidth: number;
   videoHeight: number;
   className?: string;
+  onHeightRatio?: (ratio: number) => void;
+  onWidth?: (ratio: number) => void;
 };
 
 export function ScoreOverlay({
@@ -25,6 +27,8 @@ export function ScoreOverlay({
   videoWidth,
   videoHeight,
   className,
+  onWidth,
+  onHeightRatio,
 }: ScoreOverlayProps) {
   const scoreboardCanvas = useRef<HTMLCanvasElement>(null);
   const timelineCanvas = useRef<HTMLCanvasElement>(null);
@@ -46,8 +50,10 @@ export function ScoreOverlay({
     const context = scoreboardCanvas.current?.getContext("2d");
     if (!context) return;
     context.clearRect(0, 0, width, height);
-    drawScoreOverlayScoreboard(context, width, height, score);
-  }, [height, score, width]);
+    const layout = drawScoreOverlayScoreboard(context, width, height, score);
+    onWidth?.(layout.width / width);
+    onHeightRatio?.(layout.height / height);
+  }, [height, score, width, onWidth, onHeightRatio]);
 
   useEffect(() => {
     const context = timelineCanvas.current?.getContext("2d");
@@ -59,7 +65,15 @@ export function ScoreOverlay({
     );
     context.font = `700 ${Math.round(provisionalHeight * 0.39)}px sans-serif`;
     const layout = scoreOverlayLayout(context, width, height, score);
-    drawScorePointTimeline(context, width, height, layout, timeline, 1);
+    drawScorePointTimeline(
+      context,
+      width,
+      height,
+      layout,
+      timeline,
+      1,
+      score.style,
+    );
   }, [height, score, timeline, width]);
 
   const servingTeamName =
@@ -68,12 +82,15 @@ export function ScoreOverlay({
       : score.servingTeamId === "team-2"
         ? score.team2Name
         : null;
-  const label = `${score.team1Name} ${score.team1ScoreLabel}, ${score.team2Name} ${score.team2ScoreLabel}${servingTeamName ? `, ${servingTeamName} serving` : ""}`;
+  const label =
+    (score.sets ? "Sets " + score.sets.join(" to ") + ", " : "") +
+    `${score.team1Name} ${score.team1ScoreLabel}, ${score.team2Name} ${score.team2ScoreLabel}${servingTeamName ? `, ${servingTeamName} serving` : ""}`;
 
   return (
     <div
       className={[styles.overlay, className].filter(Boolean).join(" ")}
       aria-label={label}
+      data-score-history={prepared.renderPointTimeline && timeline.points.length > 0 && timeline.opacity > 0 || undefined}
       role="img"
     >
       <canvas

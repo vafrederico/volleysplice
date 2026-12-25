@@ -19,6 +19,7 @@ test("Rally Desk timeline owns pointer gestures that begin on rally and marker b
   assert.match(timeline, /horizontalDistance < 4/);
   assert.match(timeline, /data-timeline-cut-id=/);
   assert.match(timeline, /data-timeline-event="serve"/);
+  assert.match(timeline, /data-timeline-event="score"/);
   assert.match(timeline, /onClickCapture=/);
   assert.doesNotMatch(timeline, /closest\("button"\).*return/);
   assert.equal(timeline.match(/onPointerDown=/g)?.length, 1);

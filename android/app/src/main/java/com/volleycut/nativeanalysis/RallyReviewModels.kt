@@ -123,8 +123,9 @@ internal fun rallyGroupsForDraft(
         cut.origin == CutOrigin.INFERRED && cut.included && cut.id !in draft.reviewedCutIds &&
             (ProductionEnsemble.isDisagreement(cut.agreement) || cut.confidence < draft.confidenceReviewThreshold)
     }.mapTo(mutableSetOf()) { it.id }
-    return EditorMath.editableRallyGroups(draft.cuts, intervals,
-        draft.scoreTracking.serveMarkers.takeIf { draft.scoreTracking.enabled }.orEmpty(), pending)
+    // Hiding the scoreboard must not merge neighbouring rallies or change their numbers.
+    draft.scoreTracking.scoreChanges.mapNotNullTo(pending) { it.rallyId }
+    return EditorMath.editableRallyGroups(draft.cuts, intervals, draft.scoreTracking.serveMarkers, pending)
 }
 
 internal data class RallyTimelineContext(

@@ -335,6 +335,11 @@ final class PortableReviewPreferencesTests: XCTestCase {
         let partial = try imported(["chapterOptions": .object(["includeCredit": .bool(false), "extension": .null])])
         XCTAssertEqual(partial.chapterOptions?.includeCredit, false)
         XCTAssertEqual(try PortableReviewPreferences.compose(partial)["preferences"]?["chapterOptions"]?["extension"], .null)
+        for key in ["includeMatchStarts", "includeSetStarts", "includeMatchSet"] {
+            let changed = try imported(["chapterOptions": .object([key: .bool(true)])])
+            XCTAssertEqual(try PortableReviewPreferences.compose(changed)["preferences"]?["chapterOptions"]?[key], .bool(true))
+            XCTAssertThrowsError(try imported(["chapterOptions": .object([key: .number(1)])]))
+        }
         let extensionOnly = try imported(["chapterOptions": .object(["extension": .null])])
         XCTAssertNil(extensionOnly.chapterOptions) // Keep the native score-aware defaults dynamic.
         XCTAssertEqual(try PortableReviewPreferences.compose(extensionOnly)["preferences"]?["chapterOptions"]?["extension"], .null)
@@ -548,5 +553,22 @@ final class PortableReviewPreferencesTests: XCTestCase {
         XCTAssertThrowsError(try invalid.validate())
         invalid = original; invalid.draft.reviewedCutIds = ["missing"]
         XCTAssertThrowsError(try invalid.validate())
+    }
+}
+
+extension PortableReviewPreferencesTests {
+    func testImportedScoreOutputsStayIndependentUntilExplicitReenable() throws {
+        var draft = try imported(["renderScoreOnPreviewVideo": .bool(false),
+                                  "renderScoreOnFinalVideo": .bool(true),
+                                  "fadeScoreOverlay": .bool(true),
+                                  "extraPreference": .string("retained")])
+        XCTAssertTrue(draft.renderScoreOverlay)
+        XCTAssertFalse(PortableReviewPreferences.previewScore(draft))
+        PortableReviewPreferences.enableScores(&draft)
+        let values = try PortableReviewPreferences.compose(draft)["preferences"]
+        XCTAssertEqual(values?["renderScoreOnPreviewVideo"]?.bool, true)
+        XCTAssertEqual(values?["renderScoreOnFinalVideo"]?.bool, true)
+        XCTAssertEqual(values?["fadeScoreOverlay"]?.bool, true)
+        XCTAssertEqual(values?["extraPreference"]?.string, "retained")
     }
 }

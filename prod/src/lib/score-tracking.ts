@@ -1,3 +1,8 @@
+import {
+  scoreContext,
+  validScoreChanges,
+  type ScoreChange,
+} from "./score-changes.ts";
 export const SCORE_TRACKING_SCHEMA_VERSION = 3 as const;
 
 export const SCORE_TEAM_IDS = ["team-1", "team-2"] as const;
@@ -36,6 +41,7 @@ export type SideSwitchMarker = {
 export type ScoreTracking = {
   version: typeof SCORE_TRACKING_SCHEMA_VERSION;
   enabled: boolean;
+  scoreChanges?: ScoreChange[];
   team1Name: string;
   team2Name: string;
   serveMarkers: ServeMarker[];
@@ -157,6 +163,8 @@ export function isValidScoreTracking(
     return false;
   const removedModelMarkerIds = value.removedModelMarkerIds;
   if (
+    (value.scoreChanges !== undefined &&
+      !validScoreChanges(value.scoreChanges, duration)) ||
     value.version !== SCORE_TRACKING_SCHEMA_VERSION ||
     typeof value.enabled !== "boolean" ||
     typeof value.team1Name !== "string" ||
@@ -258,13 +266,31 @@ export function orderedSideSwitchMarkers(
 export function scoreBoundaryTimestamp(
   playbackTimestamp: number,
   rallyRanges: readonly ScoreRallyRange[],
-  scoreTracking: Pick<ScoreTracking, "serveMarkers">,
+  scoreTracking: Pick<ScoreTracking, "serveMarkers" | "scoreChanges">,
   mergedRanges: readonly ScoreMergedRange[] = [],
 ): number {
   const timestamp = Number.isFinite(playbackTimestamp)
     ? Math.max(0, playbackTimestamp)
     : 0;
-  const serves = orderedServeMarkers(scoreTracking);
+  // A saved opening score applies as soon as this rally enters its lead-in,
+  // including inside a joined cut. Never preempt another rally's active play.
+  if (
+    scoreTracking.scoreChanges?.length &&
+    !rallyRanges.some((r) => r.coreStart <= timestamp && timestamp < r.coreEnd)
+  ) {
+    const upcoming = rallyRanges
+      .filter((r) => r.keepStart <= timestamp && timestamp < r.coreStart)
+      .sort((a, b) => a.coreStart - b.coreStart)[0];
+    if (
+      upcoming &&
+      scoreTracking.scoreChanges.some((c) => c.timestamp === upcoming.coreStart)
+    )
+      return upcoming.coreStart;
+  }
+  const serves = [
+    ...scoreTracking.serveMarkers,
+    ...(scoreTracking.scoreChanges ?? []),
+  ].sort(compareTimestampAndId);
   const nextServeTimestamp = () =>
     serves.find((marker) => marker.timestamp >= timestamp)?.timestamp ??
     timestamp;
@@ -401,19 +427,38 @@ export function teamForServingSide(
  * server and never represents a completed point.
  */
 export function deriveScoreAt(
-  scoreTracking: Pick<ScoreTracking, "serveMarkers" | "sideSwitchMarkers">,
+  scoreTracking: Pick<
+    ScoreTracking,
+    "serveMarkers" | "sideSwitchMarkers" | "scoreChanges"
+  >,
   sourceTimestamp = Number.POSITIVE_INFINITY,
 ): DerivedScore {
   const maximumTimestamp = Number.isFinite(sourceTimestamp)
     ? Math.max(0, sourceTimestamp)
     : Number.POSITIVE_INFINITY;
+  const { latest, sides } = scoreContext(scoreTracking, maximumTimestamp);
   const serves = orderedServeMarkers(scoreTracking).filter(
-    (marker) => marker.timestamp <= maximumTimestamp,
+    (marker) =>
+      marker.timestamp <= maximumTimestamp &&
+      (!sides || marker.timestamp >= sides.timestamp),
   );
-  const switches = orderedSideSwitchMarkers(scoreTracking);
+  const switches = orderedSideSwitchMarkers(scoreTracking).filter(
+    (marker) => !sides || marker.timestamp > sides.timestamp,
+  );
   let switchIndex = 0;
-  let team1Score = 0;
-  let team2Score = 0;
+  // A correction starts a new tally but does not erase real points from this set.
+  const corrections = (scoreTracking.scoreChanges ?? [])
+    .filter(
+      (c) =>
+        c.kind === "correction" &&
+        c.timestamp > (sides?.timestamp ?? -1) &&
+        c.timestamp <= maximumTimestamp,
+    )
+    .sort(compareTimestampAndId);
+  let correctionIndex = 0;
+  let boundary = sides;
+  let team1Score = sides?.team1Score ?? 0;
+  let team2Score = sides?.team2Score ?? 0;
   let servingTeamId: ScoreTeamId | null = null;
   let servingSide: ServingSide | null = null;
   let ignoredPointCount = 0;
@@ -428,9 +473,33 @@ export function deriveScoreAt(
     )
       switchIndex += 1;
 
+    while (
+      correctionIndex < corrections.length &&
+      corrections[correctionIndex].timestamp <= serve.timestamp
+    ) {
+      boundary = corrections[correctionIndex++];
+      team1Score = boundary.team1Score;
+      team2Score = boundary.team2Score;
+    }
     servingSide = serve.side;
-    servingTeamId = teamForServingSide(serve.side, switchIndex);
-    if (serveIndex === 0) continue;
+    servingTeamId = teamForServingSide(
+      serve.side,
+      switchIndex + (sides?.nearTeam === 2 ? 1 : 0),
+    );
+    // A removed boundary rally must not absorb the next rally's point.
+    const opening =
+      serveIndex === 0 ||
+      (boundary && serves[serveIndex - 1].timestamp < boundary.timestamp);
+    if (
+      opening &&
+      (!boundary ||
+        boundary.timestamp === 0 ||
+        serve.timestamp === boundary.timestamp ||
+        !boundary.rallyId ||
+        !serve.rallyId ||
+        serve.rallyId === boundary.rallyId)
+    )
+      continue;
 
     let status: ScorePointStatus = "counted";
     if (serve.ignorePreviousPoint) {
@@ -455,6 +524,13 @@ export function deriveScoreAt(
     });
   }
 
+  // Apply the last correction even when the serve is missing or has yet to occur.
+  if (latest && latest !== boundary) {
+    team1Score = latest.team1Score;
+    team2Score = latest.team2Score;
+    servingTeamId = null;
+    servingSide = null;
+  }
   return {
     team1Score,
     team2Score,
@@ -658,6 +734,8 @@ export function alignServeMarkersToRallyStarts(
     return { ...marker, timestamp: start };
   });
   return changed
-    ? aligned.sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+    ? aligned.sort(
+        (a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id),
+      )
     : markers;
 }

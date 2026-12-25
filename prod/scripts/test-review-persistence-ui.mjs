@@ -205,12 +205,18 @@ try {
   window.localStorage.setItem("volleycut:rally-desk-tour:v1", "dismissed");
   await act(async () => root.render(React.createElement(Editor, { savedProject: savedScoreProject })));
   await waitFor(() => button("Export"));
-  assert.equal(scoreCheckbox("Preview score on video").checked, false);
-  await act(async () => scoreCheckbox("Preview score on video").click());
+  const checkScoreMenu = async (summary) => {
+    await act(async () => document.querySelector(".sm-trigger").click());
+    const menu = document.querySelector(".sm-panel[open]");
+    assert.equal(menu.querySelector('[role="switch"]').getAttribute("aria-checked"),"true");
+    assert.equal(menu.querySelector(".sm-switch small").textContent, summary);
+    await act(async () => menu.querySelector('[aria-label="Close"]').click());
+  };
+  await checkScoreMenu("Review only");
   await click("Export");
   assert.equal(scoreCheckbox("Render score on final video").checked, false);
   await click("Save MP4");
-  assert.equal(exports.at(-1).scoreOverlay, undefined, "preview on cannot re-enable the final overlay");
+  assert.equal(exports.at(-1).scoreOverlay, undefined, "opening the menu preserves separate output preferences");
   await act(async () => scoreCheckbox("Render score on final video").click());
   await click("Save MP4");
   assert.ok(exports.at(-1).scoreOverlay, "checking the final-video option restores its export overlay");
@@ -501,7 +507,7 @@ try {
   };
   assert.equal(speed().value, "1.5");
   assert.equal(document.querySelector("video").playbackRate, 1.5);
-  assert.equal(scoreCheckbox("Preview score on video").checked, false);
+  await checkScoreMenu("Export only");
   assert.equal(scoreCheckbox("Play final cut").checked, true);
   let portableDraft = JSON.parse(window.localStorage.getItem(portableKey));
   assert.equal(portableDraft.fadeScoreOverlay, true, "project fade overrides device preference");

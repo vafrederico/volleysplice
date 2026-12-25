@@ -151,6 +151,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
     let onRemoveSideSwitch: (String) -> Void
     let onNeighbor: (Int) -> Void
     let onReview: () -> Void
+    let onEditChange: (ScoreChange) -> Void
     let onResumeReview: () -> Void
     let onSelect: (EditableRallyGroup) -> Void
     let onAdd: (TimeRange) -> Void
@@ -475,7 +476,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                     }
                 }
             }
-        } else { Text("Enable score tracking in Editor to tag serves.").font(.system(size: 12)).foregroundStyle(CourtsidePalette.muted) }
+        }
     }
     private func servingRow(_ marker: ServeMarker?) -> some View {
         CourtsideServeRow(selection: marker == nil ? 2 : marker?.side == .near ? 0 : marker?.side == .far ? 1 : nil,
@@ -483,10 +484,27 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                 onServe(marker, choice == 0 ? .near : choice == 1 ? .far : nil)
             }
     }
+    @ViewBuilder private func changeRow(_ group: EditableRallyGroup) -> some View {
+        if let event = score.scoreChanges.first(where: { change in
+            if change.timestampMs == 0 { return group.id == rallies.first?.id }
+            if let id = change.rallyId { return group.cutIds.contains(id) }
+            return change.timestampMs == group.coreStartMs
+        }) {
+            Button { onEditChange(event) } label: {
+                HStack {
+                    Image(systemName: event.kind == .correction ? "diamond.fill" : "flag.fill")
+                    Text(event.label).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }.font(.caption.bold()).foregroundStyle(CourtsidePalette.ink)
+                    .frame(minHeight: 36).padding(.horizontal, 10).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("rallyScore-\(event.id)")
+        }
+    }
     private var navigationButtons: some View {
         CourtsideReviewNavigation(previous: neighbor(-1) != nil,
             pending: RallyReview.canAdvance(focus: navigation.focus, selected: rally, queue: queue), next: neighbor(1) != nil,
-            onNeighbor: onNeighbor, onReview: onReview)
+            onNeighbor: onNeighbor, onReview: onReview, allChecked: queue.isEmpty)
     }
     private func neighbor(_ direction: Int) -> EditableRallyGroup? {
         rally.flatMap { RallyReview.neighbor(of: $0, direction: direction, rallies: rallies) }
@@ -585,6 +603,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                                 .accessibilityAddTraits(value.id == navigation.selectedId ? .isSelected : [])
                                 .accessibilityValue(value.id == navigation.listCenterId ? "List center" : "")
                                 .background { GeometryReader { row in Color.clear.preference(key: RallyRowCenters.self, value: [value.id: row.frame(in: .named("deck-list-scroll")).midY]) } }
+                            changeRow(value)
                         }
                     }
                 }.coordinateSpace(name: "deck-list-scroll")

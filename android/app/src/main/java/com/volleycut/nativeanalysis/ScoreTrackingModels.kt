@@ -51,6 +51,7 @@ internal data class ScoreTracking(
     val serveMarkers: List<ServeMarker> = emptyList(),
     val sideSwitchMarkers: List<SideSwitchMarker> = emptyList(),
     val removedModelMarkerIds: Set<String> = emptySet(),
+    val scoreChanges: List<ScoreChange> = emptyList(),
 )
 
 internal enum class ScorePointStatus(val wireName: String) {
@@ -181,24 +182,53 @@ internal object ScoreReducer {
     }
 
     fun deriveAt(tracking: ScoreTracking, sourceTimestampMs: Long = Long.MAX_VALUE): DerivedScore {
+        val context = tracking.contextAt(sourceTimestampMs)
+        val setStart = context.sides
+        val from = setStart?.timestampMs ?: 0L
         val serves = tracking.serveMarkers.sortedWith(serveOrder)
-            .filter { it.timestampMs <= sourceTimestampMs.coerceAtLeast(0) }
-        val switches = tracking.sideSwitchMarkers.sortedWith(switchOrder)
+            .filter { it.timestampMs in from..sourceTimestampMs.coerceAtLeast(0) }
+        val switches = tracking.sideSwitchMarkers.filter { it.timestampMs > (setStart?.timestampMs ?: -1L) }
+            .sortedWith(switchOrder)
+        val corrections = tracking.scoreChanges.filter {
+            it.kind == "correction" && it.timestampMs in from..sourceTimestampMs
+        }.sortedBy { it.timestampMs }
         var switchIndex = 0
-        var team1Score = 0
-        var team2Score = 0
+        var correctionIndex = 0
+        var team1Score = setStart?.team1Score ?: 0
+        var team2Score = setStart?.team2Score ?: 0
         var servingTeam: ScoreTeamId? = null
         var servingSide: ServingSide? = null
         var ignored = 0
         var review = 0
         val points = mutableListOf<DerivedScorePoint>()
-        serves.forEachIndexed { index, serve ->
+        var baseline = setStart
+        var firstServe = true
+        // A correction replaces the running total without inventing or erasing point history.
+        fun applyCorrections(through: Long) {
+            while (correctionIndex < corrections.size && corrections[correctionIndex].timestampMs <= through) {
+                val change = corrections[correctionIndex++]
+                baseline = change
+                firstServe = true
+                team1Score = change.team1Score
+                team2Score = change.team2Score
+                servingTeam = null
+                servingSide = null
+            }
+        }
+        serves.forEach { serve ->
+            applyCorrections(serve.timestampMs)
             while (switchIndex < switches.size && switches[switchIndex].timestampMs <= serve.timestampMs) {
                 switchIndex++
             }
             servingSide = serve.side
-            servingTeam = teamForServingSide(serve.side, switchIndex)
-            if (index == 0) return@forEachIndexed
+            servingTeam = teamForServingSide(serve.side, switchIndex + (setStart?.nearTeam ?: 1) - 1)
+            if (firstServe) {
+                firstServe = false
+                val change = baseline
+                // An excluded boundary rally may have no remaining serve. Count the next rally normally.
+                if (change == null || change.timestampMs == 0L || change.timestampMs == serve.timestampMs ||
+                    change.rallyId == null || serve.rallyId == null || change.rallyId == serve.rallyId) return@forEach
+            }
             val status = when {
                 serve.ignorePreviousPoint -> ScorePointStatus.IGNORED.also { ignored++ }
                 servingTeam == null -> ScorePointStatus.REVIEW.also { review++ }
@@ -211,6 +241,7 @@ internal object ScoreReducer {
                 team1Score, team2Score,
             )
         }
+        applyCorrections(sourceTimestampMs)
         return DerivedScore(
             team1Score, team2Score, servingTeam, servingSide, points, ignored, review,
         )
@@ -224,22 +255,26 @@ internal object ScoreReducer {
         mergedRanges: List<ScoreMergedRange> = emptyList(),
     ): Long {
         val timestamp = playbackTimestampMs.coerceAtLeast(0)
-        val serves = tracking.serveMarkers.sortedWith(serveOrder)
+        if (rallyRanges.any { timestamp >= it.coreStartMs && timestamp < it.coreEndMs }) return timestamp
+        val serves = (tracking.serveMarkers.map { it.timestampMs } + tracking.scoreChanges.map { it.timestampMs }).sorted()
         val leadingPaddingRange = rallyRanges
             .filter {
             timestamp >= it.keepStartMs && timestamp < it.coreStartMs
             }
             .minByOrNull { it.coreStartMs }
             ?: return timestamp
-        val servesInsidePadding = serves.filter {
-            it.timestampMs >= leadingPaddingRange.keepStartMs &&
-                it.timestampMs < leadingPaddingRange.coreStartMs
+        if (tracking.scoreChanges.any { it.timestampMs == leadingPaddingRange.coreStartMs }) {
+            return leadingPaddingRange.coreStartMs
         }
-        if (servesInsidePadding.any { it.timestampMs <= timestamp }) return timestamp
-        return servesInsidePadding.firstOrNull()?.timestampMs
+        val servesInsidePadding = serves.filter {
+            it >= leadingPaddingRange.keepStartMs &&
+                it < leadingPaddingRange.coreStartMs
+        }
+        if (servesInsidePadding.any { it <= timestamp }) return timestamp
+        return servesInsidePadding.firstOrNull()
             ?: serves.firstOrNull {
-                it.timestampMs >= timestamp && it.timestampMs < leadingPaddingRange.coreEndMs
-            }?.timestampMs
+                it >= timestamp && it < leadingPaddingRange.coreEndMs
+            }
             ?: timestamp
     }
 
@@ -307,6 +342,8 @@ internal data class ScoreOverlaySnapshot(
     val team2Score: Int,
     val team2ScoreLabel: String,
     val servingTeamId: ScoreTeamId? = null,
+    val style: BoardStyle = BoardStyle(),
+    val sets: List<Int>? = null,
 )
 
 internal data class ScoreOverlayLayout(
@@ -319,6 +356,8 @@ internal data class ScoreOverlayLayout(
     val radius: Int,
     val fontSize: Int,
     val horizontalPadding: Int,
+    val setWidth: Int = 0,
+    val truncated: Boolean = false,
 )
 
 internal data class ScorePointTimelineEntry(
@@ -369,10 +408,11 @@ internal object ScoreOverlay {
             sourceTimestampMs, prepared.rallyRanges, prepared.tracking, prepared.mergedRanges,
         )
         val score = ScoreReducer.deriveAt(prepared.tracking, boundary)
+        val context = prepared.tracking.contextAt(boundary)
         return ScoreOverlaySnapshot(
-            prepared.tracking.team1Name, score.team1Score, formatScore(score.team1Score),
-            prepared.tracking.team2Name, score.team2Score, formatScore(score.team2Score),
-            score.servingTeamId,
+            context.match.team1Name, score.team1Score, formatScore(score.team1Score),
+            context.match.team2Name, score.team2Score, formatScore(score.team2Score),
+            score.servingTeamId, context.match.style, context.wins.takeIf { context.trackSets && context.match.style.showSets },
         )
     }
 
@@ -444,7 +484,13 @@ internal object ScoreOverlay {
         measureText: (String, Int) -> Float,
     ): ScoreOverlayLayout {
         val shortestEdge = max(1, minOf(videoWidth, videoHeight))
-        val height = (shortestEdge * 0.064).coerceIn(36.0, 76.0).roundToInt()
+        val rows = snapshot.style.rows
+        val limit = floor(videoWidth * .96).toInt()
+        val height = minOf((shortestEdge * .064).coerceIn(36.0,76.0) * snapshot.style.size / 100,
+            limit * rows / (if (snapshot.sets == null) 5.2 else 6.7)).roundToInt().coerceAtLeast(1)
+        val setWidth = snapshot.sets?.let { wins ->
+            max((height * .74).roundToInt(), wins.maxOf { measureText(it.toString(), (height * .32).roundToInt()).roundToInt() } + 2)
+        } ?: 0
         val borderWidth = if (shortestEdge >= 720) 2 else 1
         val fontSize = (height * 0.39).roundToInt()
         val horizontalPadding = (height * 0.24).roundToInt()
@@ -457,26 +503,18 @@ internal object ScoreOverlay {
         )
         val desiredTeam1Width = measured(snapshot.team1Name, ScoreTeamId.TEAM_1)
         val desiredTeam2Width = measured(snapshot.team2Name, ScoreTeamId.TEAM_2)
-        val maximumOverlayWidth = max(
-            minimumTeamWidth * 2 + scoreWidth * 2,
-            floor(videoWidth * 0.96).toInt(),
-        )
-        val availableTeamWidth = maximumOverlayWidth - scoreWidth * 2
-        var team1Width = desiredTeam1Width
-        var team2Width = desiredTeam2Width
-        if (desiredTeam1Width + desiredTeam2Width > availableTeamWidth) {
-            val flexible1 = desiredTeam1Width - minimumTeamWidth
-            val flexible2 = desiredTeam2Width - minimumTeamWidth
-            val flexible = flexible1 + flexible2
-            val availableFlexible = max(0, availableTeamWidth - minimumTeamWidth * 2)
-            val scale = if (flexible > 0) minOf(1.0, availableFlexible.toDouble() / flexible) else 0.0
-            team1Width = (minimumTeamWidth + flexible1 * scale).roundToInt()
-            team2Width = (minimumTeamWidth + flexible2 * scale).roundToInt()
-        }
+        val fixed = setWidth + scoreWidth
+        val available = (limit - fixed * (3-rows)).coerceAtLeast(2)
+        val total = desiredTeam1Width + desiredTeam2Width
+        val shared = minOf(available,max(desiredTeam1Width,desiredTeam2Width))
+        val team1Width = if (rows == 2) shared else if (total <= available) desiredTeam1Width else
+            (available * (desiredTeam1Width.toDouble()/total).coerceIn(.3,.7)).toInt()
+        val team2Width = if (rows == 2) shared else if (total <= available) desiredTeam2Width else available-team1Width
         return ScoreOverlayLayout(
-            team1Width + scoreWidth + team2Width + scoreWidth,
-            height, team1Width, team2Width, scoreWidth, borderWidth,
-            (height * 0.24).roundToInt(), fontSize, horizontalPadding,
+            team1Width + fixed + (if (rows == 2) 0 else team2Width + fixed),
+            height * rows, team1Width, team2Width, scoreWidth, borderWidth,
+            (height * 0.24).roundToInt(), fontSize, horizontalPadding, setWidth,
+            team1Width < desiredTeam1Width || team2Width < desiredTeam2Width,
         )
     }
 
