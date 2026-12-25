@@ -515,7 +515,6 @@ try {
   await click("Not a serve");
   assert.deepEqual(saved.scoreTracking.serveMarkers, overlap.scoreTracking.serveMarkers.slice(0, 2));
   assert.deepEqual(saved.reviewedCutIds, ["R003"]);
-  const { restoreProjectReviewDraft } = await server.ssrLoadModule("/src/lib/review-draft-persistence.ts");
   const restored = restoreProjectReviewDraft({ reviewDraft: saved, analysis: {} }, adjacent, null);
   await openThird(restored, "restored");
   assert.equal(button("Not a serve").getAttribute("aria-pressed"), "true");

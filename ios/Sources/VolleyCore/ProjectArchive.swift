@@ -427,6 +427,11 @@ public enum ProjectArchive {
         guard let list = items.array, list.count >= 2 else { throw ProjectError.invalid("Invalid recording list") }
         var total = 0.0
         for entry in list {
+            if let mode = entry["startMode"] {
+                guard total > 0, ["set", "match"].contains(mode.string ?? "") else {
+                    throw ProjectError.invalid("Invalid recording start")
+                }
+            }
             guard let name = entry["name"]?.string, ProcessingJob.isFilename(name),
                   let fingerprint = entry["sampledFingerprint"]?.string,
                   fingerprint.range(of: "^sampled-sha256-v1:[0-9a-f]{64}$", options: .regularExpression) != nil,

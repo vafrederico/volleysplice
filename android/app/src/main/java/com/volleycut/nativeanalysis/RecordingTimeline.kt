@@ -8,8 +8,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.volleycut.nativeanalysis.AnalysisTypes.*
 
+internal enum class RecordingStart(val wire: String) {
+    SET("set"), MATCH("match");
+    companion object {
+        fun parse(value: String?) = value?.let { raw -> entries.first { it.wire == raw } }
+    }
+}
+
 /** A persisted list of document URIs and offsets. No media is written during import. */
-internal data class Recording(val uri: Uri, val startMs: Long, val durationMs: Long) {
+internal data class Recording(val uri: Uri, val startMs: Long, val durationMs: Long, val startMode: RecordingStart? = null) {
     val endMs get() = startMs + durationMs
 
     fun window(window: AnalysisWindow): AnalysisWindow? {
@@ -20,7 +27,7 @@ internal data class Recording(val uri: Uri, val startMs: Long, val durationMs: L
 }
 
 /** Portable source identity. Never put a device URI in an exported project. */
-internal data class RecordingIdentity(val name: String, val sampledFingerprint: String, val durationMs: Long) {
+internal data class RecordingIdentity(val name: String, val sampledFingerprint: String, val durationMs: Long, val startMode: RecordingStart? = null) {
     init {
         require(name.isNotBlank() && name.none { it == '/' || it == '\\' || it == '\u0000' })
         require(sampledFingerprint.matches(Regex("sampled-sha256-v1:[0-9a-f]{64}")) && durationMs > 0)
@@ -35,7 +42,9 @@ internal data class RecordingIdentity(val name: String, val sampledFingerprint: 
                 val item = array.getJSONObject(i)
                 val ms = item.get("durationMs") as Number
                 require(ms.toDouble() == ms.toLong().toDouble())
-                RecordingIdentity(item.get("name") as String, item.get("sampledFingerprint") as String, ms.toLong())
+                val mode = if (item.has("startMode")) RecordingStart.parse(item.get("startMode") as String) else null
+                require(i != 0 || mode == null)
+                RecordingIdentity(item.get("name") as String, item.get("sampledFingerprint") as String, ms.toLong(), mode)
             }
             if (duration != null) require(kotlin.math.abs(result.sumOf { it.durationMs.toDouble() } - duration * 1000) <= result.size) {
                 "Recording durations do not match the project."
@@ -48,7 +57,7 @@ internal data class RecordingIdentity(val name: String, val sampledFingerprint: 
 internal fun JSONObject.putRecordings(items: List<RecordingIdentity>) {
     if (items.isNotEmpty()) put("recordings", JSONArray().apply {
         items.forEach { item -> put(JSONObject().put("name", item.name)
-            .put("sampledFingerprint", item.sampledFingerprint).put("durationMs", item.durationMs)) }
+            .put("sampledFingerprint", item.sampledFingerprint).put("durationMs", item.durationMs).put("startMode", item.startMode?.wire)) }
     })
 }
 
@@ -58,7 +67,7 @@ internal object RecordingTimeline {
         val fingerprint = requireNotNull(ModelFeedbackExporter.sourceFingerprint(context, source)) {
             "Cannot verify ${source.name}. Re-link the original recordings."
         }
-        RecordingIdentity(source.name, fingerprint, clip.durationMs)
+        RecordingIdentity(source.name, fingerprint, clip.durationMs, clip.startMode)
     }
 
     fun relink(context: Context, uris: List<Uri>, expected: List<RecordingIdentity>): Uri {
@@ -71,16 +80,17 @@ internal object RecordingTimeline {
             val match = available.indexOfFirst { it.second == entry.sampledFingerprint }
             require(match >= 0) { "Missing original recording: ${entry.name}" }
             available.removeAt(match).first
-        })
+        }, expected.map { it.startMode })
     }
 
     private const val SCHEME = "volleysplice-recordings"
     fun isPlaylist(uri: Uri) = uri.scheme == SCHEME
     fun isPlaylist(uri: String) = uri.startsWith("$SCHEME://")
-    fun create(context: Context, uris: List<Uri>): Uri {
+    fun create(context: Context, uris: List<Uri>, starts: List<RecordingStart?> = emptyList()): Uri {
         val engine = AnalysisEngine(context)
         val builder = Uri.Builder().scheme(SCHEME).authority("local")
-        for (uri in uris) {
+        for ((index, uri) in uris.withIndex()) {
+            if (index > 0) starts.getOrNull(index)?.let { builder.appendQueryParameter("start$index", it.wire) }
             val duration = secondsToMs(engine.probe(uri).durationSeconds())
             builder.appendPath(duration.toString()).appendPath(uri.toString())
         }
@@ -92,8 +102,9 @@ internal object RecordingTimeline {
         var cursor = 0L
         val paths = uri.pathSegments
         require(paths.size >= 4 && paths.size % 2 == 0)
-        return paths.chunked(2).map { (duration, source) ->
-            val item = Recording(Uri.parse(source), cursor, duration.toLong())
+        return paths.chunked(2).mapIndexed { index, (duration, source) ->
+            val mode = if (index > 0) RecordingStart.parse(uri.getQueryParameter("start$index")) else null
+            val item = Recording(Uri.parse(source), cursor, duration.toLong(), mode)
             require(item.durationMs > 0 && item.uri.scheme in listOf("content", "file"))
             cursor = Math.addExact(cursor, item.durationMs)
             item

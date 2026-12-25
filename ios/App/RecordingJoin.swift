@@ -5,10 +5,16 @@ import Foundation
 /// Only ordered identities go on disk. SourceVideoLibrary owns the corresponding
 /// bookmarks or Photos identifiers and reacquires every original for queued work.
 struct RecordingTimeline: Codable {
+    enum Start: String, Codable, Sendable { case set, match }
+    struct Choice {
+        let clip: SourceVideoAccess
+        var startMode: Start?
+    }
     struct Entry: Codable {
         let name: String
         let fingerprint: String
         var durationMs: Int64?
+        var startMode: Start?
     }
     let entries: [Entry]
 
@@ -25,9 +31,67 @@ struct RecordingTimeline: Codable {
         let list = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
         guard list.entries.allSatisfy({ $0.durationMs != nil }) else { return nil }
         return .array(list.entries.map { entry in
-            .object(["name": .string(entry.name), "sampledFingerprint": .string(entry.fingerprint),
-                     "durationMs": .number(Double(entry.durationMs!))])
+            var item: [String: JSONValue] = ["name": .string(entry.name), "sampledFingerprint": .string(entry.fingerprint),
+                                             "durationMs": .number(Double(entry.durationMs!))]
+            if let mode = entry.startMode { item["startMode"] = .string(mode.rawValue) }
+            return .object(item)
         })
+    }
+
+    struct Section {
+        let startMs: Int64
+        let kind: Start
+    }
+
+    static func sections(_ url: URL) throws -> [Section] {
+        guard url.pathExtension == "vclist" else { return [] }
+        let list = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        var sections: [Section] = []
+        var offset: Int64 = 0
+        for entry in list.entries {
+            if let kind = entry.startMode, offset > 0 { sections.append(Section(startMs: offset, kind: kind)) }
+            offset += entry.durationMs ?? 0
+        }
+        return sections
+    }
+
+    // Split before serve inference so both sides have independent rally IDs.
+    static func split(_ intervals: [Interval], at sections: [Section]) -> [Interval] {
+        guard !sections.isEmpty else { return intervals }
+        return intervals.flatMap { interval -> [Interval] in
+            var pieces: [Interval] = [], part = interval
+            for section in sections where Double(section.startMs) > (part.start * 1000).rounded() &&
+                Double(section.startMs) < (part.end * 1000).rounded() {
+                var left = part
+                left.end = Double(section.startMs) / 1000
+                pieces.append(left)
+                part.start = left.end
+            }
+            return pieces + [part]
+        }
+    }
+
+    static func seed(_ initial: ScoreTracking, sections: [Section], cuts: [EditableCut], window: TimeRange) -> ScoreTracking {
+        var tracking = initial
+        for (index, section) in sections.enumerated() where section.startMs > window.startMs && section.startMs < window.endMs {
+            let end = index + 1 < sections.count ? sections[index + 1].startMs : window.endMs
+            let rally = cuts.first { $0.coreStartMs >= section.startMs && $0.coreStartMs < end }
+            let at = rally?.coreStartMs ?? section.startMs
+            let previous = tracking.context(at: at - 1)
+            var change = ScoreChange(id: "recording-\(section.startMs)", at: at,
+                                     kind: section.kind == .match ? .match : .set, rallyId: rally?.id)
+            switch section.kind {
+            case .match:
+                change.team1Name = tracking.team1Name
+                change.team2Name = tracking.team2Name
+                change.style = previous.match.style
+            case .set:
+                change.winner = 0
+                change.nearTeam = previous.nearTeam == 1 ? 2 : 1
+            }
+            tracking = tracking.replacing(change)
+        }
+        return tracking
     }
 
     private static func durationMs(_ clip: SourceVideoAccess) async throws -> Int64 {
@@ -53,16 +117,17 @@ struct RecordingTimeline: Codable {
             }
             ordered.append(remaining.remove(at: index).0)
         }
-        return try await create(ordered, library: library)
+        return try await create(ordered, library: library, starts: recordings.map { $0["startMode"]?.string.flatMap(Start.init(rawValue:)) })
     }
 
-    static func create(_ clips: [SourceVideoAccess], library: SourceVideoLibrary) async throws -> SourceVideoAccess {
+    static func create(_ clips: [SourceVideoAccess], library: SourceVideoLibrary, starts: [Start?] = []) async throws -> SourceVideoAccess {
         guard clips.count >= 2 else { throw ProjectError.invalid("Choose at least two videos.") }
         var entries: [Entry] = []
-        for clip in clips {
+        for (index, clip) in clips.enumerated() {
             let fingerprint = try await SourceVideoLibrary.inspect(clip)
             await library.remember(clip, fingerprint: fingerprint)
-            entries.append(Entry(name: clip.filename, fingerprint: fingerprint, durationMs: try await durationMs(clip)))
+            entries.append(Entry(name: clip.filename, fingerprint: fingerprint, durationMs: try await durationMs(clip),
+                                 startMode: index > 0 && starts.indices.contains(index) ? starts[index] : nil))
         }
         let list = RecordingTimeline(entries: entries)
         let encoder = JSONEncoder()
@@ -71,7 +136,7 @@ struct RecordingTimeline: Codable {
         let id = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let folder = library.folder.appendingPathComponent("Timelines", isDirectory: true)
         let url = folder.appendingPathComponent(id + ".vclist")
-        let access = try await build(url, clips: clips)
+        let access = try await list.build(url, clips: clips)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) { try bytes.write(to: url, options: .atomic) }
         return access
@@ -84,10 +149,10 @@ struct RecordingTimeline: Codable {
         for entry in list.entries {
             clips.append(try await library.resolve(name: entry.name, fingerprint: entry.fingerprint, allowTimeline: false))
         }
-        return try await build(url, clips: clips)
+        return try await list.build(url, clips: clips)
     }
 
-    private static func build(_ url: URL, clips: [SourceVideoAccess]) async throws -> SourceVideoAccess {
+    private func build(_ url: URL, clips: [SourceVideoAccess]) async throws -> SourceVideoAccess {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
             else { throw ProjectError.invalid("Could not create a video track.") }
@@ -117,6 +182,6 @@ struct RecordingTimeline: Codable {
             }
             cursor = cursor + range.duration
         }
-        return SourceVideoAccess(url, clips: clips, composition: composition)
+        return SourceVideoAccess(url, clips: clips, composition: composition, starts: entries.map(\.startMode))
     }
 }

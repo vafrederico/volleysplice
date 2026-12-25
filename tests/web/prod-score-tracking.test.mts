@@ -135,7 +135,11 @@ test("model verdict correction keeps its original verdict and manual markers can
   assert.equal(tracking.sideSwitchMarkers.length, 0);
 
   tracking = removeServeMarker(tracking, "model-rally-1");
-  assert.deepEqual(tracking.removedModelMarkerIds, ["model-rally-1"]);
+  assert.deepEqual(tracking.removedModelMarkerIds, ["model-rally-1", "serve-R001"]);
+  tracking = addServeMarker(tracking, 8.123, "near", {
+    id: "serve-R001", origin: "model", rallyId: "R001",
+  });
+  assert.equal(tracking.serveMarkers.length, 0, "recomputed rally prediction stays removed");
   tracking = addServeMarker(tracking, 8.123, "near", {
     id: "model-rally-1",
     origin: "model",

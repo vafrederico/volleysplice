@@ -13,6 +13,7 @@ enum ProjectSession {
         if let serving = result.servingSide {
             tracking = try ScoreReducer.seedModelMarkers(tracking, output: serving, sideSwitchOutput: result.sideSwitch)
         }
+        tracking = RecordingTimeline.seed(tracking, sections: try RecordingTimeline.sections(sourceURL), cuts: draft.cuts, window: window)
         draft.scoreTracking = try tracking.jsonValue()
         var project = ProjectDocument(sourceName: sourceURL.lastPathComponent, durationMs: ms(result.media.duration), gameWindow: window, draft: draft)
         let properties = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])

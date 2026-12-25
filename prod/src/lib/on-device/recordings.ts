@@ -1,10 +1,10 @@
 import { sourceFileFingerprint } from "../project-store";
 import { openLocalMedia } from "./media";
-import { originals, recordingFingerprints, type Recording, type RecordingIdentity } from "./recording-list";
+import { originals, recordingFingerprints, type Recording, type RecordingIdentity, type RecordingStart } from "./recording-list";
 
 // A small ordered identity document fits the existing project store. The actual
 // File objects live only in this tab and must be selected again after a reload.
-export async function recordingList(files: File[], signal?: AbortSignal, progress?: (fraction: number) => void, expected?: RecordingIdentity[]) {
+export async function recordingList(files: File[], signal?: AbortSignal, progress?: (fraction: number) => void, expected?: RecordingIdentity[], starts?: (RecordingStart | undefined)[]) {
   if (expected && files.length !== expected.length) throw new Error("Choose all " + expected.length + " original videos together.");
   if (files.length === 1) return files[0];
   if (!files.length) throw new Error("Choose your original recordings.");
@@ -29,8 +29,10 @@ export async function recordingList(files: File[], signal?: AbortSignal, progres
       // AAC padding may extend past the last video frame. Never let it move the next recording.
       const duration = await media.videoTrack.computeDuration();
       if (!Number.isFinite(duration) || duration <= 0) throw new Error(`No playable video in ${file.name}.`);
-      items.push({ file, start, duration, sampledFingerprint });
-      identities.push([file.name, file.size, sampledFingerprint]);
+      const index = items.length;
+      const startMode = index ? expected?.[index].startMode ?? starts?.[index] : undefined;
+      items.push({ file, start, duration, sampledFingerprint, startMode });
+      identities.push([file.name, file.size, sampledFingerprint, ...(startMode ? [startMode] : [])]);
       start += duration;
       progress?.(items.length / files.length);
     } finally { media.input.dispose(); }

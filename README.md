@@ -23,7 +23,9 @@ Model suggestions and confidence scores are editing aids, not ground truth or ca
 
 ### Joining recordings
 
-When starting a project, choose several videos at once or use **Add videos** after choosing one. Move or remove clips in **Playback order**, then choose **Use videos**. Set the game window on the combined timeline. Only export creates a combined MP4.
+When starting a project, choose several videos at once or use **Add videos** after choosing one. Arrange the clips in **Playback order**. For each video after the first, choose **Append** to continue a recording, **New set** to reset points, or **New match** to reset points and sets. These choices follow the videos when you reorder them. Choose **Use videos**, then set the game window on the combined timeline. Only export creates a combined MP4.
+
+The editor marks each new set or match at its first detected rally, or at the recording boundary if no rally is detected. Set starts switch court ends and leave the previous winner undecided. You can adjust the teams, sides, scores and winner or remove the marker in the scoreboard menu.
 
 Keep all the original recordings available for playback, analysis and export. When a saved project asks for the recordings, choose all the originals together. New project exports include the ordered filenames, durations and content fingerprints so the editor can restore playback order even if files are renamed or selected out of order.
 

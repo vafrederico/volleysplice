@@ -74,6 +74,7 @@ internal data class EditorSeed(
     val rallyModelId: String = FeatureSchema.MODEL_ID,
     /** Imported reviews stay independent when re-linked to the same source video. */
     val draftNamespace: String? = null,
+    val recordings: List<RecordingIdentity> = emptyList(),
 ) {
     val sourceRevision: String by lazy {
         val canonical = buildString {
@@ -254,7 +255,33 @@ internal object EditorMath {
         },
         renderScoreOverlay = true,
         renderScoreTimeline = true,
-    )
+    ).let { draft -> seedRecordingStarts(draft, seed) }
+
+    private fun seedRecordingStarts(draft: EditorDraft, seed: EditorSeed): EditorDraft {
+        if (seed.recordings.none { it.startMode != null }) return draft
+        var offset = 0L
+        val sections = seed.recordings.mapNotNull { item ->
+            val start = offset
+            offset += item.durationMs
+            item.startMode?.let { start to it }
+        }
+        var tracking = draft.scoreTracking
+        for ((index, section) in sections.withIndex()) {
+            val (start, kind) = section
+            if (start <= seed.gameStartMs || start >= seed.gameEndMs) continue
+            val end = sections.getOrNull(index + 1)?.first ?: seed.gameEndMs
+            val rally = draft.cuts.firstOrNull { it.coreStartMs in start until end }
+            val at = rally?.coreStartMs ?: start
+            val previous = tracking.contextAt(at - 1)
+            val change = ScoreChange("recording-$start", at, kind.wire, rally?.id)
+            tracking = tracking.replacing(when (kind) {
+                RecordingStart.SET -> change.copy(nearTeam = 3 - previous.nearTeam, trackSets = true)
+                RecordingStart.MATCH -> change.copy(team1Name = tracking.team1Name, team2Name = tracking.team2Name,
+                    style = previous.match.style)
+            })
+        }
+        return draft.copy(scoreTracking = tracking)
+    }
 
     fun applyPadding(
         draft: EditorDraft,

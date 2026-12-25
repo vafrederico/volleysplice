@@ -8,7 +8,8 @@ import {
 } from "./cut-draft.ts";
 import { withModelScoreMarkers } from "./model-review-draft.ts";
 import { preferredBoardStyle } from "./board-preferences.ts";
-import { initialMatch } from "./score-changes.ts";
+import { initialMatch, scoreContext, type ScoreChange } from "./score-changes.ts";
+import { recordingSections } from "./on-device/recording-list.ts";
 import {
   putProjectReviewDraft,
   ProjectSourceConflictError,
@@ -106,7 +107,22 @@ export function restoreProjectReviewDraft(
   const draft = createCutDraft(seed);
   const style = preferredBoardStyle(storage);
   if (style) draft.scoreTracking.scoreChanges = [{ ...initialMatch(draft.scoreTracking), style }];
-  return withModelScoreMarkers(draft, modelResults);
+  const seeded = withModelScoreMarkers(draft, modelResults);
+  const tracking = seeded.scoreTracking;
+  const sections = recordingSections(project.source?.recordings);
+  for (const [index, { startMs, kind }] of sections.entries()) {
+    if (startMs <= Math.round(seeded.analysisStart * 1000) || startMs >= Math.round(seeded.analysisEnd * 1000)) continue;
+    const next = sections[index + 1]?.startMs ?? Infinity;
+    const rally = seeded.cuts.find(c => Math.round(c.coreStart * 1000) >= startMs && Math.round(c.coreStart * 1000) < next);
+    const timestamp = rally?.coreStart ?? startMs / 1000;
+    const base = { id: "recording-" + startMs, timestamp, rallyId: rally?.id };
+    const change: ScoreChange = kind === "match"
+      ? { ...initialMatch(tracking), ...base, style }
+      : { ...base, kind, team1Score: 0, team2Score: 0, winner: 0, trackSets: true,
+          nearTeam: scoreContext(tracking, timestamp - 0.0005).nearTeam === 1 ? 2 : 1 };
+    (tracking.scoreChanges ??= []).push(change);
+  }
+  return seeded;
 }
 
 export async function saveProjectReviewDraft(

@@ -31,7 +31,7 @@ import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
 import { type OpenedMedia, openLocalMedia } from "@/lib/on-device/media";
 import { recordingList } from "@/lib/on-device/recordings";
-import { recordingsFor } from "@/lib/on-device/recording-list";
+import { recordingsFor, splitRecordingRallies, type RecordingChoice } from "@/lib/on-device/recording-list";
 import { previewUrl as sourcePreview, releasePreview, position, advance } from "@/lib/on-device/recording-player";
 import { videoProcessingWarning } from "@/lib/on-device/video-codecs";
 import {
@@ -294,7 +294,7 @@ function WebApp() {
   const [, setFilesRevision] = useState(0);
 
   const [workState, setWorkState] = useState<WorkState>("empty");
-  const [clips, setClips] = useState<File[]>([]);
+  const [clips, setClips] = useState<RecordingChoice[]>([]);
   const [joinPercent, setJoinPercent] = useState<number | null>(null);
   const joinController = useRef<AbortController | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -872,9 +872,9 @@ function WebApp() {
     };
   }, []);
 
-  function changeClips(next: File[]) {
+  function changeClips(next: RecordingChoice[]) {
     resetCandidate();
-    if (next.length === 1) void chooseFile(next[0]);
+    if (next.length === 1) void chooseFile(next[0].file);
     else setClips(next);
   }
 
@@ -882,8 +882,9 @@ function WebApp() {
     const picked = Array.from(input.files ?? []);
     input.value = "";
     if (!picked.length) return;
-    const current = clips.length ? clips : file ? recordingsFor(file)?.map(item => item.file) ?? [file] : [];
-    changeClips(append ? [...current, ...picked] : picked);
+    const current = clips.length ? clips : file ? recordingsFor(file) ?? [{ file }] : [];
+    const additions = picked.map(file => ({ file }));
+    changeClips(append ? [...current, ...additions] : additions);
   }
 
   async function joinVideos() {
@@ -894,12 +895,12 @@ function WebApp() {
     setJoinPercent(0);
     try {
       let lastPercent = 0;
-      const joined = await recordingList(clips, controller.signal, fraction => {
+      const joined = await recordingList(clips.map(clip => clip.file), controller.signal, fraction => {
         const percent = Math.min(99, Math.floor(fraction * 100));
         if (percent <= lastPercent || controller.signal.aborted) return;
         lastPercent = percent;
         setJoinPercent(percent);
-      });
+      }, undefined, clips.map(clip => clip.startMode));
       if (!controller.signal.aborted) {
         setClips([]);
         await chooseFile(joined);
@@ -1349,6 +1350,7 @@ function WebApp() {
         },
       );
       if (!mountedRef.current || abort.signal.aborted || wasDeleted(projectIdToRun, work.instanceId)) return;
+      result.intervals = splitRecordingRallies(result.intervals, running.source.recordings);
       // Save rally evidence before specialists run; their failure cannot discard it.
       const checkpoint = await commitAnalysisProject(running, { ...running, analysis: result, scoreSpecialistErrors: {} });
       await runScoreStages(checkpoint, opened, abort);
@@ -1747,7 +1749,7 @@ function WebApp() {
                 <>
                   <h2>Playback order</h2>
                   <ol className={styles.recordings}>
-                    {clips.map((clip, index) => {
+                    {clips.map(({ file: clip, startMode }, index) => {
                       const move = (to: number) => {
                         const next = [...clips];
                         next.splice(to, 0, ...next.splice(index, 1));
@@ -1761,6 +1763,18 @@ function WebApp() {
                           <button disabled={busy || index === 0} aria-label={`Move video ${index + 1} up`} onClick={() => move(index - 1)}>↑</button>
                           <button disabled={busy || index === clips.length - 1} aria-label={`Move video ${index + 1} down`} onClick={() => move(index + 1)}>↓</button>
                           <button disabled={busy} aria-label={`Remove video ${index + 1}`} onClick={() => changeClips(clips.filter((_, i) => i !== index))}>×</button>
+                          {index > 0 && (
+                            <div className={styles.recordingStart} role="group" aria-label={`Start of video ${index + 1}`}>
+                              {([undefined, "set", "match"] as const).map(mode => (
+                                <button type="button" key={mode ?? "append"} disabled={busy}
+                                  aria-pressed={startMode === mode}
+                                  onClick={() => setClips(items => items.map((item, i) =>
+                                    i === index ? { ...item, startMode: mode } : item))}>
+                                  {mode === "match" ? "New match" : mode === "set" ? "New set" : "Append"}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </li>
                       );
                     })}

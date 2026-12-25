@@ -18,7 +18,7 @@ struct AppStorageView: View {
                      support: support, caches: fm.urls(for: .cachesDirectory, in: .userDomainMask)[0])
     }
     private var protection: AppStorageInventory.Protection {
-        var urls = [model.source].compactMap { $0 } + model.pendingClips.map(\.url) + (model.sourceAccess?.clips.map(\.url) ?? [])
+        var urls = [model.source].compactMap { $0 } + model.pendingClips.map(\.clip.url) + (model.sourceAccess?.clips.map(\.url) ?? [])
         if let project = model.project {
             urls.append(model.projectURL(project))
             urls.append(ProjectPersistence.checkpointURL(for: model.projectURL(project)))

@@ -54,7 +54,7 @@ struct VolleySpliceApp: App {
 
 @MainActor final class WorkspaceModel: ObservableObject {
     @Published var source: URL?
-    @Published var pendingClips: [SourceVideoAccess] = []
+    @Published var pendingClips: [RecordingTimeline.Choice] = []
     @Published var media: MediaDescription?
     @Published var player = AVPlayer()
     @Published var start = 0.0
@@ -183,10 +183,14 @@ struct VolleySpliceApp: App {
     }
     func chooseRecordings(_ additions: [SourceVideoAccess], appending: Bool) {
         guard !busy, !additions.isEmpty else { return }
-        let selected = sourceAccess.map { $0.clips.isEmpty ? [$0] : $0.clips } ?? []
-        let current = pendingClips.isEmpty ? selected : pendingClips
-        let clips = appending ? current + additions : additions
-        if clips.count == 1 { select(clips[0]); return }
+        var clips = appending ? pendingClips : []
+        if appending, clips.isEmpty, let access = sourceAccess {
+            clips = access.clips.isEmpty ? [.init(clip: access)] : access.clips.enumerated().map { index, clip in
+                .init(clip: clip, startMode: access.starts.indices.contains(index) ? access.starts[index] : nil)
+            }
+        }
+        clips += additions.map { .init(clip: $0) }
+        if clips.count == 1 { select(clips[0].clip); return }
         guard flushProject() else { return }
         player.pause()
         pendingClips = clips
@@ -196,7 +200,8 @@ struct VolleySpliceApp: App {
     func removeClip(_ index: Int) {
         var clips = pendingClips
         clips.remove(at: index)
-        chooseRecordings(clips, appending: false)
+        if clips.count == 1 { select(clips[0].clip) }
+        else { pendingClips = clips }
     }
 
     func joinClips() {
@@ -204,7 +209,8 @@ struct VolleySpliceApp: App {
         busy = true; error = nil; status = "Opening videos…"
         work = Task {
             do {
-                let timeline = try await RecordingTimeline.create(pendingClips, library: sourceLibrary)
+                let timeline = try await RecordingTimeline.create(pendingClips.map(\.clip), library: sourceLibrary,
+                                                                  starts: pendingClips.map(\.startMode))
                 busy = false
                 select(timeline)
             } catch {

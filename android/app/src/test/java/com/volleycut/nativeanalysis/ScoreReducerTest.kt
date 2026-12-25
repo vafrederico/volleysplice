@@ -8,6 +8,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScoreReducerTest {
+    @Test fun recordingStartsCreateEditableSetAndMatchEventsOnce() {
+        val modes = listOf(null, null, RecordingStart.SET, RecordingStart.MATCH)
+        val recordings = modes.mapIndexed { i, start ->
+            RecordingIdentity("part$i.mp4", "sampled-sha256-v1:" + "a".repeat(64), 5000, start)
+        }
+        val seed = EditorSeed("file:///source", "game", 20000, 1280, 720, 0,
+            listOf(SeedRange(4000, 9000, 1f), SeedRange(11000, 13000, 1f), SeedRange(17000, 19000, 1f)),
+            recordings = recordings, scoreTrackingInitiallyEnabled = true)
+        val restored = requireNotNull(EditorProjectStore.decode(EditorProjectStore.encode(seed)))
+        assertEquals(recordings, restored.recordings)
+        val tracking = EditorMath.newDraft(restored).scoreTracking
+        assertEquals(listOf("R002", "R003"), tracking.scoreChanges.map { it.rallyId })
+        assertEquals(listOf(11000L, 17000L), tracking.scoreChanges.map { it.timestampMs })
+        assertEquals(2, tracking.contextAt(12000).set)
+        assertEquals(2, tracking.contextAt(12000).nearTeam)
+        assertEquals(0, tracking.scoreChanges.first().winner)
+        assertEquals(1, tracking.contextAt(18000).set)
+        assertEquals(1, tracking.contextAt(18000).nearTeam)
+        assertTrue(tracking.scoreChanges.all { it.valid(seed.durationMs) })
+        assertTrue(EditorMath.newDraft(seed.copy(gameStartMs = 10000, gameEndMs = 15000)).scoreTracking.scoreChanges.isEmpty())
+        assertTrue(EditorMath.newDraft(seed.copy(recordings = emptyList())).scoreTracking.scoreChanges.isEmpty())
+    }
+
     @Test fun recoveredModelDoesNotDuplicateManualRallyChoices() {
         val manual = ServeMarker("manual", 1000, ServingSide.FAR, ServeMarkerOrigin.MANUAL, rallyId = "R001")
         val input = ScoreTracking(serveMarkers = listOf(manual))

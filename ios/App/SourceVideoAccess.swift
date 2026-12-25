@@ -7,18 +7,20 @@ final class SourceVideoAccess: @unchecked Sendable {
     let url: URL
     let photo: PhotoVideoSelection?
     let clips: [SourceVideoAccess]
+    let starts: [RecordingTimeline.Start?]
     let composition: AVComposition?
     var filename: String {
         if let first = clips.first { return "\(first.filename) + \(clips.count - 1) more" }
         return photo?.filename ?? url.lastPathComponent
     }
     private let scoped: Bool
-    init(_ url: URL, clips: [SourceVideoAccess] = [], composition: AVComposition? = nil) {
+    init(_ url: URL, clips: [SourceVideoAccess] = [], composition: AVComposition? = nil, starts: [RecordingTimeline.Start?] = []) {
+        self.starts = starts
         self.clips = clips; self.composition = composition
         self.url = url; photo = nil; scoped = url.startAccessingSecurityScopedResource()
     }
     init(photo: PhotoVideoSelection) {
-        self.photo = photo; url = photo.asset.url; scoped = false; clips = []; composition = nil
+        self.photo = photo; url = photo.asset.url; scoped = false; clips = []; composition = nil; starts = []
     }
     func playerItem() -> AVPlayerItem { AVPlayerItem(asset: composition as AVAsset? ?? photo?.asset ?? AVURLAsset(url: url)) }
     func describe() async throws -> MediaDescription {

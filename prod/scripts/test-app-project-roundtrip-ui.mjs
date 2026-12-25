@@ -96,7 +96,7 @@ try {
     if (scenario.name === "source-edge") {
       project.source.recordings = [
         { name: "a.mp4", sampledFingerprint: "sampled-sha256-v1:" + "a".repeat(64), durationMs: 400 },
-        { name: "b.mp4", sampledFingerprint: "sampled-sha256-v1:" + "b".repeat(64), durationMs: 603 },
+        { name: "b.mp4", sampledFingerprint: "sampled-sha256-v1:" + "b".repeat(64), durationMs: 603, startMode: "match" },
       ];
     }
     project.analysis.intervals[0].start = scenario.start;

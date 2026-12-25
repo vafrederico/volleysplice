@@ -142,6 +142,7 @@ function hashText(value: string): string {
 
 export function projectSource(file: File): ProjectSource {
   const recordings = recordingsFor(file)?.map(item => ({
+    ...(item.startMode && { startMode: item.startMode }),
     name: item.file.name, sampledFingerprint: item.sampledFingerprint, durationMs: Math.round(item.duration * 1000),
   }));
   return {

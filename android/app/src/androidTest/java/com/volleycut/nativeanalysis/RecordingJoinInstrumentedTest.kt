@@ -50,6 +50,11 @@ class RecordingJoinInstrumentedTest {
         try {
             val uris = files.map { Uri.fromFile(it) }
             val timeline = Uri.parse(RecordingTimeline.create(context, uris).toString())
+            val marked = RecordingTimeline.create(context, uris, listOf(null, RecordingStart.MATCH))
+            assertTrue(marked != timeline)
+            assertEquals(RecordingStart.MATCH, RecordingTimeline.parts(marked)[1].startMode)
+            val expected = RecordingTimeline.identities(context, marked)
+            assertEquals(marked, RecordingTimeline.relink(context, uris.reversed(), expected))
             val joined = AnalysisEngine(context).probe(timeline)
             assertEquals(2.0, joined.durationSeconds(), 0.15)
             assertEquals("audio/mp4a-latm", joined.audioMime())

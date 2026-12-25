@@ -170,7 +170,7 @@ struct NewProjectWorkspace: View {
                 Divider()
                 HStack(spacing: 2) {
                     Text("\(index + 1)").monospacedDigit().foregroundStyle(SetupPalette.muted).frame(minWidth: 22)
-                    Text(model.pendingClips[index].filename).lineLimit(2).truncationMode(.middle)
+                    Text(model.pendingClips[index].clip.filename).lineLimit(2).truncationMode(.middle)
                     Spacer(minLength: 0)
                     Button { model.pendingClips.swapAt(index, index - 1) } label: {
                         Image(systemName: "chevron.up").frame(width: 40, height: 44)
@@ -182,6 +182,16 @@ struct NewProjectWorkspace: View {
                         Image(systemName: "xmark").frame(width: 40, height: 44)
                     }.accessibilityLabel("Remove video \(index + 1)")
                 }.font(.system(size: 14, weight: .medium))
+                if index > 0 {
+                    Picker("Start of video \(index + 1)", selection: $model.pendingClips[index].startMode) {
+                        Text("Append").tag(RecordingTimeline.Start?.none)
+                        Text("New set").tag(RecordingTimeline.Start?.some(.set))
+                        Text("New match").tag(RecordingTimeline.Start?.some(.match))
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("recording-start-\(index + 1)")
+                    .padding(.bottom, 4)
+                }
             }
             Divider()
             Button { chooseVideo(true) } label: { Label("Add videos", systemImage: "plus") }

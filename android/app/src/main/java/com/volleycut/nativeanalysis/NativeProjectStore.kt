@@ -89,6 +89,7 @@ internal data class NativeProject(
     fun editorSeed(): EditorSeed? = if (status == ProjectStatus.READY) {
         EditorSeed(
             sourceUri = source.uri,
+            recordings = source.recordings,
             displayName = source.name,
             durationMs = (media.durationSeconds() * 1_000.0).toLong(),
             width = media.width(),

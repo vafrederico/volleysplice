@@ -62,6 +62,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -121,6 +123,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -475,6 +478,7 @@ private data class SourceSelection(
     val source: ProjectSource? = null,
     val media: AnalysisTypes.MediaInfo? = null,
     val roi: AnalysisTypes.Roi? = null,
+    val startMode: RecordingStart? = null,
 )
 
 private data class InferenceUiState(
@@ -682,7 +686,7 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
         sourceJob = scope.launch {
             try {
                 val prepared = withContext(Dispatchers.IO) {
-                    val uri = if (joining) RecordingTimeline.create(context, selection.map { it.uri }) else selection.single().uri
+                    val uri = if (joining) RecordingTimeline.create(context, selection.map { it.uri }, selection.map { it.startMode }) else selection.single().uri
                     val engine = AnalysisEngine(context)
                     val media = engine.probe(uri)
                     val source = NativeProjectStore.source(
@@ -732,7 +736,9 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
         if (uris.isNotEmpty()) {
             val current = if (appending) clips.ifEmpty {
                 selectedSource?.let { selected ->
-                    RecordingTimeline.parts(selected.uri).map { SourceSelection(it.uri, sourceDisplayName(context, it.uri)) }
+                    RecordingTimeline.parts(selected.uri).map {
+                        SourceSelection(it.uri, sourceDisplayName(context, it.uri), startMode = it.startMode)
+                    }
                 }.orEmpty()
             } else emptyList()
             updateRecordings(current + uris.map { uri ->
@@ -2687,6 +2693,70 @@ private fun CurrentSourceCard(filename: String, rallyCount: Int) {
     }
 }
 
+private val recordingStartOptions = listOf(
+    null to "Append", RecordingStart.SET to "New set", RecordingStart.MATCH to "New match",
+)
+
+@Composable
+internal fun RecordingStartPicker(videoNumber: Int, mode: RecordingStart?, enabled: Boolean,
+                                  onChange: (RecordingStart?) -> Unit) {
+    val style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val inset = 3.dp
+    val padding = 4.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Measure in the actual font and density, including Android's accessibility scaling.
+        val fits = with(LocalDensity.current) {
+            val segmentWidth = (constraints.maxWidth - 2 * inset.roundToPx()) / recordingStartOptions.size
+            segmentWidth >= 48.dp.roundToPx() && recordingStartOptions.all { (_, label) ->
+                measurer.measure(label, style, softWrap = false).size.width + 2 * padding.roundToPx() <= segmentWidth
+            }
+        }
+        if (fits) {
+            Row(Modifier.fillMaxWidth().selectableGroup().background(TimelineTrackColor, RoundedCornerShape(12.dp))
+                .padding(inset)) {
+                for ((value, label) in recordingStartOptions) {
+                    val chosen = value == mode
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(9.dp))
+                            .background(if (chosen) Green else Color.Transparent)
+                            .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton,
+                                onClick = { onChange(value) })
+                            .semantics { contentDescription = "Video $videoNumber, $label" }
+                            .padding(horizontal = padding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, style = style, maxLines = 1, color = if (chosen) Color.White else Ink)
+                    }
+                }
+            }
+        } else {
+            var expanded by remember { mutableStateOf(false) }
+            val current = recordingStartOptions.first { it.first == mode }.second
+            Button(
+                onClick = { expanded = true }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Video $videoNumber, $current" },
+                colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+                shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(10.dp),
+            ) {
+                Text(current, style = style, modifier = Modifier.weight(1f))
+                Text("▾")
+            }
+            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                for ((value, label) in recordingStartOptions) {
+                    DropdownMenuItem(
+                        text = { Text(label, color = if (mode == value) Green else Ink) },
+                        modifier = Modifier.semantics { selected = mode == value },
+                        trailingIcon = { if (mode == value) Text("✓", color = Green) },
+                        onClick = { expanded = false; onChange(value) },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun RecordingOrder(
     clips: List<SourceSelection>,
@@ -2717,6 +2787,11 @@ private fun RecordingOrder(
                 IconButton(onClick = { onChange(clips.toMutableList().apply { removeAt(index) }) }, enabled = !preparing,
                     modifier = Modifier.semantics { contentDescription = "Remove video ${index + 1}" }) {
                     Text("×", fontSize = 21.sp)
+                }
+            }
+            if (index > 0) {
+                RecordingStartPicker(index + 1, clip.startMode, enabled = !preparing) { mode ->
+                    onChange(clips.toMutableList().apply { set(index, clip.copy(startMode = mode)) })
                 }
             }
         }

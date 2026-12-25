@@ -1,11 +1,14 @@
-export type RecordingIdentity = { name: string; sampledFingerprint: string; durationMs: number };
-export type Recording = { file: File; start: number; duration: number; sampledFingerprint: string };
+export type RecordingStart = "set" | "match";
+export type RecordingChoice = { file: File; startMode?: RecordingStart };
+export type RecordingIdentity = { startMode?: RecordingStart; name: string; sampledFingerprint: string; durationMs: number };
+export type Recording = RecordingChoice & { start: number; duration: number; sampledFingerprint: string };
 
 export function validRecordings(value: unknown, duration: number): value is RecordingIdentity[] {
   if (!Array.isArray(value) || value.length < 2) return false;
   let total = 0;
   for (const item of value) {
-    if (!item || typeof item.name !== "string" || !item.name.trim() || /[\\/\0]/.test(item.name) ||
+    if (!item || (item.startMode !== undefined && (total === 0 || !["set", "match"].includes(item.startMode))) ||
+        typeof item.name !== "string" || !item.name.trim() || /[\\/\0]/.test(item.name) ||
         typeof item.sampledFingerprint !== "string" || !/^sampled-sha256-v1:[0-9a-f]{64}$/.test(item.sampledFingerprint) ||
         !Number.isSafeInteger(item.durationMs) || item.durationMs <= 0) return false;
     total += item.durationMs;
@@ -22,3 +25,32 @@ export function matchesRecordings(expected: RecordingIdentity[], files: Recordin
 export const originals = new WeakMap<File, Recording[]>();
 export const recordingsFor = (file: File) => originals.get(file);
 export const recordingFingerprints = new WeakMap<File, string>();
+
+// Omitted startMode means that recording continues the previous one.
+export function recordingSections(recordings: readonly RecordingIdentity[] = []) {
+  const sections: { startMs: number; kind: RecordingStart }[] = [];
+  let startMs = 0;
+  for (const item of recordings) {
+    if (startMs && item.startMode) sections.push({ startMs, kind: item.startMode });
+    startMs += item.durationMs;
+  }
+  return sections;
+}
+
+// Establish hard score boundaries before the serving-side specialist assigns rally IDs.
+export function splitRecordingRallies<T extends { id: string; start: number; end: number }>(
+  rallies: T[], recordings?: RecordingIdentity[],
+): T[] {
+  const sections = recordingSections(recordings);
+  if (!sections.length) return rallies;
+  return rallies.flatMap(rally => {
+    const pieces: T[] = [];
+    let part = rally;
+    for (const { startMs } of sections) {
+      if (startMs <= Math.round(part.start * 1000) || startMs >= Math.round(part.end * 1000)) continue;
+      pieces.push({ ...part, end: startMs / 1000 });
+      part = { ...rally, start: startMs / 1000, id: rally.id + "-section-" + startMs };
+    }
+    return [...pieces, part];
+  });
+}

@@ -50,7 +50,7 @@ internal fun NativeProject.analyzeRecordings(context: Context, cancelled: Atomic
         if (clips.size > 1) updates.onProgress("opening", 0.0, "Opening recording")
         val info = if (clips.size == 1) media else AnalysisEngine(context).probe(clip.uri)
         val neural = DistilledRallyModels.open(context, modelId, info, roi, cancelled::get)
-        if (clips.size > 1) neural?.continueFrom(tail)
+        if (clips.size > 1 && clip.startMode == null) neural?.continueFrom(tail)
         val result = neural.use { AnalysisEngine(context, it).analyze(
             clip.uri, FeatureSchema.FULL_SOURCE_FRAME_LIMIT, VideoDecoderOptions.defaults(),
             NativeFeatureCache.Mode.fromWireName(cacheMode), window, cancelled, updates, serving, sideSwitchEnabled,
@@ -59,7 +59,7 @@ internal fun NativeProject.analyzeRecordings(context: Context, cancelled: Atomic
         val boundary = clip.startMs / 1000.0
         val crossing = neural?.crossing()
         val first = result.ranges().firstOrNull()
-        val continues = crossing != null && first != null && first.start() < crossing.end() &&
+        val continues = clip.startMode == null && crossing != null && first != null && first.start() < crossing.end() &&
             lastEnd?.let { it > boundary + crossing.start() } == true
         if (continues) count--
         lastEnd = result.ranges().lastOrNull()?.let { boundary + it.end() }

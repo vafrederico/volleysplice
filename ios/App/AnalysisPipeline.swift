@@ -310,6 +310,7 @@ enum AnalysisPipeline {
                 probabilities: suppressionRun.probabilities, decoded: suppressionRun.decodedIntervals, duration: end)
         }
         try Task.checkCancellation()
+        merged = RecordingTimeline.split(merged, at: try RecordingTimeline.sections(url))
         stages["inference"] = Date().timeIntervalSince(began)
         stepProgress(.init(.rally, fraction: 1, detail: "\(merged.count) rallies ready"))
         var servingSide: ServingSideOutput?, sideSwitch: SideSwitchOutput?, scoreError: String?

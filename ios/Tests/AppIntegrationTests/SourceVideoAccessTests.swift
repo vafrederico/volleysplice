@@ -4,6 +4,28 @@ import XCTest
 @testable import VolleySplice
 
 final class SourceVideoAccessTests: XCTestCase {
+    func testRecordingStartsSeedEditableEventsAndSplitOnlyExplicitBoundaries() throws {
+        let sections: [RecordingTimeline.Section] = [.init(startMs: 10000, kind: .set), .init(startMs: 15000, kind: .match)]
+        let raw = [Interval(start: 4, end: 11, confidence: 1), Interval(start: 17, end: 19, confidence: 1)]
+        XCTAssertEqual(RecordingTimeline.split(raw, at: []), raw)
+        let ranges = RecordingTimeline.split(raw, at: sections)
+        XCTAssertEqual(ranges.map(\.start), [4, 10, 17])
+        let cuts = ranges.enumerated().map { i, r in
+            EditableCut(id: "r\(i)", coreStartMs: Int64(r.start * 1000), coreEndMs: Int64(r.end * 1000))
+        }
+        let tracking = RecordingTimeline.seed(ScoreTracking(), sections: sections, cuts: cuts, window: TimeRange(startMs: 0, endMs: 20000))
+        XCTAssertEqual(tracking.scoreChanges.map(\.rallyId), ["r1", "r2"])
+        XCTAssertEqual(tracking.scoreChanges.map(\.timestampMs), [10000, 17000])
+        XCTAssertEqual(tracking.context(at: 12000).set, 2)
+        XCTAssertEqual(tracking.context(at: 12000).nearTeam, 2)
+        XCTAssertEqual(tracking.scoreChanges.first?.winner, 0)
+        XCTAssertEqual(tracking.context(at: 18000).set, 1)
+        XCTAssertEqual(tracking.context(at: 18000).nearTeam, 1)
+        XCTAssertEqual(try ScoreTracking.fromJSON(tracking.jsonValue(), durationMs: 20000), tracking)
+        let cropped = RecordingTimeline.seed(ScoreTracking(), sections: sections, cuts: cuts, window: TimeRange(startMs: 10000, endMs: 15000))
+        XCTAssertTrue(cropped.scoreChanges.isEmpty)
+    }
+
     func testJoinedSourceHasCombinedDurationAndReopens() async throws {
         let (root, documents, _) = try folders()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -32,7 +54,8 @@ final class SourceVideoAccessTests: XCTestCase {
             SourceVideoAccess(try XCTUnwrap(Bundle.main.url(forResource: $0, withExtension: "mp4")))
         }
         let library = SourceVideoLibrary(folder: root.appendingPathComponent("Links"), documents: documents)
-        let timeline = try await RecordingTimeline.create(clips, library: library)
+        let timeline = try await RecordingTimeline.create(clips, library: library, starts: [nil, .set])
+        XCTAssertEqual(try RecordingTimeline.sections(timeline.url).first?.kind, .set)
         let joined = try await timeline.describe()
         XCTAssertEqual(joined.duration, 2, accuracy: 0.1)
         XCTAssertEqual(joined.width, 320)
@@ -53,6 +76,7 @@ final class SourceVideoAccessTests: XCTestCase {
         let fresh = SourceVideoLibrary(folder: root.appendingPathComponent("NewLinks"), documents: documents)
         let restored = try await RecordingTimeline.relink(Array(clips.reversed()), recordings: entries, library: fresh)
         XCTAssertEqual(restored.clips.map(\.url), clips.map(\.url))
+        XCTAssertEqual(restored.starts, [nil, .set])
         for wrong in [[clips[0]], [clips[0], clips[0]]] {
             do {
                 _ = try await RecordingTimeline.relink(wrong, recordings: entries, library: fresh)

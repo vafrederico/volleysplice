@@ -44,6 +44,7 @@ internal object EditorProjectStore {
     internal fun encode(seed: EditorSeed) = JSONObject().apply {
         put("version", VERSION)
         put("sourceUri", seed.sourceUri)
+        putRecordings(seed.recordings)
         put("draftNamespace", seed.draftNamespace ?: JSONObject.NULL)
         put("displayName", seed.displayName)
         put("durationMs", seed.durationMs)
@@ -102,6 +103,7 @@ internal object EditorProjectStore {
         }
         return EditorSeed(
             sourceUri = json.getString("sourceUri"),
+            recordings = RecordingIdentity.read(json),
             draftNamespace = if (json.isNull("draftNamespace")) null else json.getString("draftNamespace"),
             displayName = json.getString("displayName"),
             durationMs = durationMs,
