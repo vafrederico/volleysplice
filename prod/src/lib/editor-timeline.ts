@@ -18,9 +18,7 @@ function escapeXml(value: string) {
     .replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
 
-// Both dialects use the same frame boundaries. Quantize each source edge once,
-// then accumulate the kept frame counts so a long match never develops gaps.
-export function editorTimeline(format: TimelineFormat, source: TimelineSource, intervals: readonly ExportInterval[]) {
+function prepareSource(source: TimelineSource, index: number) {
   const { fps, width, height, channels, sampleRate, duration } = source;
   if (![width, height, channels, sampleRate].every(Number.isSafeInteger) ||
       channels < 0 || channels > 32 || (channels > 0 && sampleRate <= 0)) {
@@ -38,71 +36,102 @@ export function editorTimeline(format: TimelineFormat, source: TimelineSource, i
   const numerator = ntsc ? base * 1000 : base;
   const denominator = ntsc ? 1001 : 1;
   const frame = (seconds: number) => Math.round(seconds * numerator / denominator);
+  const time = (frames: number) => frames === 0 ? "0s" : `${frames * denominator}/${numerator}s`;
   const length = frame(duration);
-  let cursor = 0;
-  let last = 0;
-  const clips = intervals.map(({ start, end }) => {
-    const first = frame(start);
-    const limit = Math.min(length, frame(end));
-    if (!(Number.isFinite(end) && start >= 0 && first >= last && limit > first)) {
-      throw new Error("Check for overlapping clips or clips shorter than one frame.");
-    }
-    const offset = cursor;
-    cursor += limit - first;
-    last = limit;
-    return { first, limit, offset, stop: cursor };
-  });
-  if (!clips.length) throw new Error("Include at least one clip to export a timeline.");
-
-  // Browser and phone paths are not portable. Editors can relink all cuts to one file.
-  const url = "file://localhost/" + encodeURIComponent(name).replaceAll("'", "%27");
   const file = escapeXml(name);
-  const title = escapeXml(name.replace(/\.[^.]+$/, "") + " - Highlights");
+  const url = "file://localhost/" + encodeURIComponent(name).replaceAll("'", "%27");
+  const rate = `<rate><timebase>${base}</timebase><ntsc>${ntsc ? "TRUE" : "FALSE"}</ntsc></rate>`;
+  const video = `<samplecharacteristics>${rate}<width>${width}</width><height>${height}</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics>`;
+  const audio = `<samplecharacteristics><samplerate>${sampleRate}</samplerate></samplecharacteristics>`;
+  const media = `<file id="file-${index + 1}"><name>${file}</name><pathurl>${url}</pathurl>${rate}<duration>${length}</duration>
+<media><video>${video}</video>${channels ? `<audio>${audio}<channelcount>${channels}</channelcount></audio>` : ""}</media></file>`;
+  const assetId = "r" + (2 * index + 2);
+  const formatId = "r" + (2 * index + 1);
+  const sound = channels ? ` hasAudio="1" audioSources="1" audioChannels="${channels}" audioRate="${sampleRate}"` : "";
+  const resource = `<format id="${formatId}" frameDuration="${time(1)}" width="${width}" height="${height}"/>
+<asset id="${assetId}" name="${file}" start="0s" duration="${time(length)}" hasVideo="1" format="${formatId}"${sound}>
+<media-rep kind="original-media" src="${url}"/>
+</asset>`;
+  return { name, file, duration, channels, length, rate, video, audio, media, resource, assetId, frame, time,
+    seconds: (frames: number) => frames * denominator / numerator };
+}
+
+export function editorTimeline(format: TimelineFormat, input: TimelineSource | readonly TimelineSource[], intervals: readonly ExportInterval[]) {
+  const sources = ("name" in input ? [input] : input).map(prepareSource);
+  const sequence = sources[0];
+  if (!sequence || !intervals.length) throw new Error("Include at least one clip to export a timeline.");
+  if (new Set(sources.map(s => s.name.toLowerCase())).size !== sources.length) {
+    throw new Error("Give each recording a unique filename and reconnect the originals before exporting a timeline.");
+  }
+
+  // Trims are in source frames. Output offsets use the first recording's timebase.
+  // Round cumulative elapsed time so mixed rates never introduce gaps between clips.
+  let elapsed = 0, cursor = 0, last = 0;
+  const positions = Array<number>(33).fill(0);
+  const clips: {
+    source: ReturnType<typeof prepareSource>;
+    first: number;
+    limit: number;
+    offset: number;
+    stop: number;
+    indices: number[];
+  }[] = [];
+  for (const { start, end } of intervals) {
+    if (!(start >= last && Number.isFinite(end) && end > start)) throw new Error("Check for overlapping or invalid clips.");
+    last = end;
+    let origin = 0;
+    const before = cursor;
+    for (const source of sources) {
+      const first = source.frame(Math.max(0, start - origin));
+      const limit = Math.min(source.length, source.frame(end - origin));
+      origin += source.duration;
+      if (limit <= first) continue;
+      elapsed += source.seconds(limit - first);
+      const stop = sequence.frame(elapsed);
+      if (stop <= cursor) throw new Error("A clip is shorter than one timeline frame.");
+      const indices = Array.from({ length: source.channels + 1 }, (_, i) => ++positions[i]);
+      clips.push({ source, first, limit, offset: cursor, stop, indices });
+      cursor = stop;
+    }
+    if (cursor === before) throw new Error("A clip is outside the recordings or shorter than one frame.");
+  }
+
+  const title = escapeXml(sequence.name.replace(/\.[^.]+$/, "") + " - Highlights");
   if (format === "fcpxml") {
-    const time = (frames: number) => frames === 0 ? "0s" : `${frames * denominator}/${numerator}s`;
-    const audio = channels ? ` hasAudio="1" audioSources="1" audioChannels="${channels}" audioRate="${sampleRate}"` : "";
-    const spine = clips.map(({ first, limit, offset }) =>
-      `<asset-clip ref="r2" name="${file}" offset="${time(offset)}" start="${time(first)}" duration="${time(limit - first)}"/>`
+    const spine = clips.map(({ source, first, offset, stop }) =>
+      `<asset-clip ref="${source.assetId}" name="${source.file}" offset="${sequence.time(offset)}" start="${source.time(first)}" duration="${sequence.time(stop - offset)}"/>`
     ).join("\n");
     return header + `<!DOCTYPE fcpxml>
 <fcpxml version="1.9">
 <resources>
-<format id="r1" frameDuration="${time(1)}" width="${width}" height="${height}"/>
-<asset id="r2" name="${file}" start="0s" duration="${time(length)}" hasVideo="1" format="r1"${audio}>
-<media-rep kind="original-media" src="${url}"/>
-</asset>
+${sources.map(s => s.resource).join("\n")}
 </resources>
 <library><event name="VolleySplice"><project name="${title}">
-<sequence format="r1" duration="${time(cursor)}" tcStart="0s" tcFormat="NDF"><spine>
+<sequence format="r1" duration="${sequence.time(cursor)}" tcStart="0s" tcFormat="NDF"><spine>
 ${spine}
 </spine></sequence>
 </project></event></library>
 </fcpxml>\n`;
   }
 
-  const rate = `<rate><timebase>${base}</timebase><ntsc>${ntsc ? "TRUE" : "FALSE"}</ntsc></rate>`;
-  const video = `<samplecharacteristics>${rate}<width>${width}</width><height>${height}</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics>`;
-  const audio = `<samplecharacteristics><samplerate>${sampleRate}</samplerate></samplecharacteristics>`;
-  // OpenShot 4.3 indexes the last file element for each ID. Keep the same
-  // media ID but include its definition on every clip so all cuts relink.
-  const media = `<file id="file-1"><name>${file}</name><pathurl>${url}</pathurl>${rate}<duration>${length}</duration>
-<media><video>${video}</video>${channels ? `<audio>${audio}<channelcount>${channels}</channelcount></audio>` : ""}</media></file>`;
-  // Track zero is video. Each audio channel has a source track and shares
-  // the same link group as the corresponding video clip.
-  const tracks = Array.from({ length: channels + 1 }, (_, i) => i);
+  // OpenShot needs the full file definition on every clip. Silent recordings
+  // leave gaps on the audio tracks, so each track has its own clip indices.
   const kind = (i: number) => `<mediatype>${i ? "audio" : "video"}</mediatype><trackindex>${i || 1}</trackindex>`;
-  const track = (i: number) => "<track>\n" + clips.map(({ first, limit, offset, stop }, index) => {
+  const track = (i: number) => "<track>\n" + clips.map(({ source, first, limit, offset, stop, indices }, index) => {
+    if (i > source.channels) return "";
     const id = (t: number) => `clip-${index + 1}-${t}`;
-    const links = channels ? tracks.map(t =>
-      `<link><linkclipref>${id(t)}</linkclipref>${kind(t)}<clipindex>${index + 1}</clipindex></link>`
+    const links = source.channels ? indices.map((position, t) =>
+      `<link><linkclipref>${id(t)}</linkclipref>${kind(t)}<clipindex>${position}</clipindex></link>`
     ).join("") : "";
-    return `<clipitem id="${id(i)}"><name>${file}</name><duration>${length}</duration>${rate}
+    return `<clipitem id="${id(i)}"><name>${source.file}</name><duration>${source.length}</duration>${source.rate}
 <start>${offset}</start><end>${stop}</end><in>${first}</in><out>${limit}</out>
-${media}<sourcetrack>${kind(i)}</sourcetrack>${links}</clipitem>`;
+${source.media}<sourcetrack>${kind(i)}</sourcetrack>${links}</clipitem>`;
   }).join("\n") + "\n</track>";
+  const channels = Math.max(...clips.map(c => c.source.channels));
+  const audio = clips.find(c => c.source.channels)?.source.audio;
   return header + `<!DOCTYPE xmeml>
-<xmeml version="4"><sequence><name>${title}</name><duration>${cursor}</duration>${rate}
-<media><video><format>${video}</format>${track(0)}</video>
-${channels ? `<audio><format>${audio}</format>${tracks.slice(1).map(track).join("\n")}</audio>` : ""}
+<xmeml version="4"><sequence><name>${title}</name><duration>${cursor}</duration>${sequence.rate}
+<media><video><format>${sequence.video}</format>${track(0)}</video>
+${channels ? `<audio><format>${audio}</format>${Array.from({ length: channels }, (_, i) => track(i + 1)).join("\n")}</audio>` : ""}
 </media></sequence></xmeml>\n`;
 }

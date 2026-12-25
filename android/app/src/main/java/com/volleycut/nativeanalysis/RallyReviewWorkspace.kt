@@ -180,7 +180,7 @@ internal fun RallyReviewWorkspace(
     onPlaybackRateChange: (Double) -> Unit,
     onDecision: (RallyReviewItem, Boolean) -> Unit,
     onServe: (ServeMarker, ServingSide?) -> Unit,
-    onNewServe: (EditableRallyGroup, ServingSide) -> Unit,
+    onNewServe: (EditableRallyGroup, ServingSide?) -> Unit,
     onReplay: (String, Boolean) -> Unit,
     onAddSideSwitch: (Long, String) -> Unit,
     onRemoveSideSwitch: (String) -> Unit,
@@ -194,7 +194,8 @@ internal fun RallyReviewWorkspace(
     val selected = rallies.firstOrNull { selectedId in it.cutIds }
     val focus = state.focus
     val rally = if (!state.browsing && !state.editingRally && focus?.rallyId == null) null else selected
-    val pending = queue.firstOrNull { it.key == focus?.key || it.rallyId in rally?.cutIds.orEmpty() }
+    val currentFocus = focus?.takeIf { it.rallyId == null || it.rallyId in rally?.cutIds.orEmpty() }
+    val pending = queue.firstOrNull { it.key == currentFocus?.key || it.rallyId in rally?.cutIds.orEmpty() }
     val clipReviewIds = remember(queue) {
         queue.mapNotNullTo(mutableSetOf()) { if (it.clipReview) it.rallyId else null }
     }
@@ -206,7 +207,7 @@ internal fun RallyReviewWorkspace(
     val end = (rally?.keepEndMs ?: focus?.endMs ?: seed.gameEndMs).coerceAtMost(seed.gameEndMs)
     val activeServes = if (tracking.enabled) {
         (rally?.let { rallyServeMarkers(it, tracking.serveMarkers) }.orEmpty() +
-            tracking.serveMarkers.filter { it.id in focus?.serveIds.orEmpty() && !state.browsing })
+            tracking.serveMarkers.filter { it.id in currentFocus?.serveIds.orEmpty() && !state.browsing && !state.editingRally })
             .distinctBy { it.id }
     } else emptyList()
 
@@ -367,7 +368,7 @@ internal fun RallyReviewWorkspace(
                                 } else Text("Review footage", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 val decision = if (state.editingRally && rally != null) {
                                     RallyReviewItem("rally-" + rally.id, rally.id, rally.keepStartMs, rally.keepEndMs)
-                                } else focus
+                                } else currentFocus
                                 if (decision != null && (rally != null || decision.cleanupIds.isNotEmpty())) {
                                     val kept = rally?.cutIds?.any { it in effectiveIds } == true
                                     val unresolved = pending?.clipReview == true || pending?.cleanupIds?.isNotEmpty() == true
@@ -388,7 +389,8 @@ internal fun RallyReviewWorkspace(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         RallyChoice("Near", false, { onNewServe(rally, ServingSide.NEAR) }, Modifier.weight(1f))
                                         RallyChoice("Far", false, { onNewServe(rally, ServingSide.FAR) }, Modifier.weight(1f))
-                                        RallyChoice("Not a serve", true, {}, Modifier.weight(1f))
+                                        RallyChoice("Not a serve", noServeSelected(rally, tracking, seed.servingSide),
+                                            { onNewServe(rally, null) }, Modifier.weight(1f))
                                     }
                                 }
                                 val neighbours = rally?.let {

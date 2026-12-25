@@ -133,6 +133,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
     let draft: EditorDraft
     let presentation: EditorPresentation
     let queue: [RallyReviewStop]
+    let serveCandidates: [JSONValue]
     let bounds: TimeRange
     let playhead: Int64
     let playing: Bool
@@ -196,7 +197,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
         return legacy.count == 1 ? legacy.first : nil
     }
     private var activeServes: [ServeMarker] {
-        if let rally { return RallyReview.serves(for: rally, in: presentation.visibleScore.serveMarkers) }
+        if let rally { return RallyReview.serves(for: rally, in: score.serveMarkers) }
         return presentation.visibleScore.serveMarkers.filter { navigation.focus?.serveIds.contains($0.id) == true }
     }
     private var occupied: [TimeRange] {
@@ -478,7 +479,10 @@ struct CourtsideDeckWorkspace<Video: View>: View {
         } else { Text("Enable score tracking in Editor to tag serves.").font(.system(size: 12)).foregroundStyle(CourtsidePalette.muted) }
     }
     private func servingRow(_ marker: ServeMarker?) -> some View {
-        CourtsideServeRow(selection: marker == nil ? 2 : marker?.side == .near ? 0 : marker?.side == .far ? 1 : nil,
+        let rejected = marker == nil && rally.map {
+            RallyReview.noServeSelected(for: $0, tracking: score, candidates: serveCandidates)
+        } == true
+        return CourtsideServeRow(selection: rejected ? 2 : marker?.side == .near ? 0 : marker?.side == .far ? 1 : nil,
             canAdd: rally != nil, hasMarker: marker != nil) { choice in
                 onServe(marker, choice == 0 ? .near : choice == 1 ? .far : nil)
             }
@@ -603,6 +607,8 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                         if let id = navigation.listCenterId { proxy.scrollTo(id, anchor: .center) }
                     }
                     .onChange(of: playhead) { _, value in
+                        // Paused selections and timeline seeks already supplied their target.
+                        guard playing else { return }
                         if let active = RallyReview.at(value, in: rallies) { navigation.selectedId = active.id }
                         guard navigation.following, let next = RallyReview.nearest(value, in: rallies), next.id != navigation.listCenterId else { return }
                         navigation.listCenterId = next.id; proxy.scrollTo(next.id, anchor: .center)

@@ -94,6 +94,11 @@ internal fun rallyServeMarkers(rally: EditableRallyGroup, markers: List<ServeMar
             (marker.rallyId == null && marker.timestampMs >= rally.coreStartMs && marker.timestampMs < rally.coreEndMs)
     }.sortedBy { it.timestampMs }
 
+/** A missing prediction (for example while rescoring) is not a "Not a serve" decision. */
+internal fun noServeSelected(rally: EditableRallyGroup, tracking: ScoreTracking, output: ServingSideOutput?): Boolean =
+    rally.cutIds.any { "serve-$it" in tracking.removedModelMarkerIds } ||
+        output?.candidates?.any { it.id in rally.cutIds && it.withNeuralRallyRecovery().verdict == ServingSideVerdict.NOT_SERVE } == true
+
 /** Use the first serve even when a rally has been removed from the export. */
 internal fun firstServeByRally(
     rallies: List<EditableRallyGroup>, tracking: ScoreTracking,
@@ -123,6 +128,13 @@ internal fun rallyGroupsForDraft(
         cut.origin == CutOrigin.INFERRED && cut.included && cut.id !in draft.reviewedCutIds &&
             (ProductionEnsemble.isDisagreement(cut.agreement) || cut.confidence < draft.confidenceReviewThreshold)
     }.mapTo(mutableSetOf()) { it.id }
+    // Removing a serve must not collapse the reviewed rally into a neighbour
+    // just because their export padding overlaps.
+    if (draft.scoreTracking.enabled) {
+        for (cut in draft.cuts) {
+            if ("serve-${cut.id}" in draft.scoreTracking.removedModelMarkerIds) pending.add(cut.id)
+        }
+    }
     return EditorMath.editableRallyGroups(draft.cuts, intervals,
         draft.scoreTracking.serveMarkers.takeIf { draft.scoreTracking.enabled }.orEmpty(), pending)
 }

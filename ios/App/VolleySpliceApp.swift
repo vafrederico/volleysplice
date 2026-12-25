@@ -54,6 +54,7 @@ struct VolleySpliceApp: App {
 
 @MainActor final class WorkspaceModel: ObservableObject {
     @Published var source: URL?
+    @Published var pendingClips: [SourceVideoAccess] = []
     @Published var media: MediaDescription?
     @Published var player = AVPlayer()
     @Published var start = 0.0
@@ -180,6 +181,40 @@ struct VolleySpliceApp: App {
             }
         }
     }
+    func chooseRecordings(_ additions: [SourceVideoAccess], appending: Bool) {
+        guard !busy, !additions.isEmpty else { return }
+        let selected = sourceAccess.map { $0.clips.isEmpty ? [$0] : $0.clips } ?? []
+        let current = pendingClips.isEmpty ? selected : pendingClips
+        let clips = appending ? current + additions : additions
+        if clips.count == 1 { select(clips[0]); return }
+        guard flushProject() else { return }
+        player.pause()
+        pendingClips = clips
+        status = "Arrange the videos in playback order"
+    }
+
+    func removeClip(_ index: Int) {
+        var clips = pendingClips
+        clips.remove(at: index)
+        chooseRecordings(clips, appending: false)
+    }
+
+    func joinClips() {
+        guard !busy, pendingClips.count > 1, flushProject() else { return }
+        busy = true; error = nil; status = "Opening videos…"
+        work = Task {
+            do {
+                let timeline = try await RecordingTimeline.create(pendingClips, library: sourceLibrary)
+                busy = false
+                select(timeline)
+            } catch {
+                busy = false
+                status = "Arrange the videos in playback order"
+                if !(error is CancellationError) { self.error = String(describing: error) }
+            }
+        }
+    }
+
     func select(_ url: URL) { select(SourceVideoAccess(url)) }
     func select(_ access: SourceVideoAccess) {
         guard !busy, flushProject() else { return }
@@ -188,10 +223,11 @@ struct VolleySpliceApp: App {
             do {
                 let destination = access.url
                 let fingerprint = try await SourceVideoLibrary.inspect(access)
-                let info = try await MediaDecoder.describe(destination)
+                let info = try await access.describe()
                 try Task.checkCancellation()
                 await sourceLibrary.remember(access, fingerprint: fingerprint)
                 player.pause(); player.replaceCurrentItem(with: nil)
+                pendingClips = []
                 sourceAccess = access; selectedFingerprint = fingerprint
                 source = destination; media = info; start = 0; end = info.duration; result = nil; project = nil; showEditor = false
                 roi = .fullFrame; rallyModel = .default
@@ -206,6 +242,7 @@ struct VolleySpliceApp: App {
     func beginNewProject() {
         guard !busy, flushProject() else { return }
         player.pause(); player.replaceCurrentItem(with: nil)
+        pendingClips = []
         sourceAccess = nil; selectedFingerprint = nil
         source = nil; media = nil; project = nil; result = nil; showEditor = false
         start = 0; end = 0; roi = .fullFrame; rallyModel = .default; prepareScore = true; generateSideSwitchMarkers = false
@@ -306,17 +343,19 @@ struct VolleySpliceApp: App {
                 if let original = restored.feedback?["source"] {
                     try await Task.detached { try ProjectArchive.verifySource(url: recording, source: original) }.value
                 }
-                let info = try await MediaDecoder.describe(recording)
+                let info = try await videoAccess.describe()
                 try Task.checkCancellation()
                 let local = url.standardizedFileURL == projectURL(restored).standardizedFileURL
                 if local, let initialRead, try !ProjectPersistence.isCurrent(initialRead) { restored = try await loadLatestProject(url) }
-                guard abs(info.duration * 1000 - Double(restored.durationMs)) <= 2 else { throw AnalysisError.invalid("Recording duration differs from project") }
+                let tolerance = restored.feedback?["source"]?["recordings"]?.array.map { Double($0.count) * 50 } ?? 2
+                guard abs(info.duration * 1000 - Double(restored.durationMs)) <= tolerance else { throw AnalysisError.invalid("Recording duration differs from project") }
                 let actualFingerprint = try await SourceVideoLibrary.inspect(videoAccess)
                 if !local {
                     let staged = try await ProjectPersistence.prepare(restored, to: projectURL(restored))
                     restored = try ProjectPersistence.publish(staged)
                 }
                 player.pause(); player.replaceCurrentItem(with: nil)
+                pendingClips = []
                 sourceAccess = videoAccess; selectedFingerprint = actualFingerprint
                 project = restored; source = recording; media = info
                 restoreSetup(restored)
@@ -338,20 +377,31 @@ struct VolleySpliceApp: App {
             roi = AnalysisRegion(x: x, y: y, width: width, height: height)
         } else { roi = AnalysisRegion() }
     }
-    func reconnectSource(_ url: URL) { reconnectSource(SourceVideoAccess(url)) }
-    func reconnectSource(_ access: SourceVideoAccess) {
-        if let job = reconnectJob { reconnectQueuedSource(access, job: job); return }
+    var reconnectRecordings: [JSONValue]? { reconnectProject?.feedback?["source"]?["recordings"]?.array }
+    func reconnectSource(_ url: URL) { reconnectSource([SourceVideoAccess(url)]) }
+    func reconnectSource(_ access: SourceVideoAccess) { reconnectSource([access]) }
+    func reconnectSource(_ clips: [SourceVideoAccess]) {
+        guard let first = clips.first else { return }
+        if let job = reconnectJob { reconnectQueuedSource(first, job: job); return }
         guard !busy, var restored = reconnectProject else { return }
         let replacing = reconnectReplacesProject
-        let url = access.url
+        let recordings = reconnectRecordings
         busy = true; status = "Checking source recording"
         work = Task {
             do {
-                if let original = restored.feedback?["source"] {
-                    try await Task.detached { try ProjectArchive.verifySource(url: url, source: original) }.value
+                let access: SourceVideoAccess
+                if let recordings {
+                    access = try await RecordingTimeline.relink(clips, recordings: recordings, library: sourceLibrary)
+                } else {
+                    access = first
+                    if let original = restored.feedback?["source"] {
+                        try await Task.detached { try ProjectArchive.verifySource(url: first.url, source: original) }.value
+                    }
                 }
-                let info = try await MediaDecoder.describe(url)
-                guard abs(info.duration * 1000 - Double(restored.durationMs)) <= 2 else { throw ProjectError.invalid("Recording duration differs from this project") }
+                let url = access.url
+                let info = try await access.describe()
+                let tolerance = recordings.map { Double($0.count) * 50 } ?? 2
+                guard abs(info.duration * 1000 - Double(restored.durationMs)) <= tolerance else { throw ProjectError.invalid("Recording duration differs from this project") }
                 let destination = url
                 let fingerprint = try await SourceVideoLibrary.inspect(access)
                 await sourceLibrary.remember(access, fingerprint: fingerprint)
@@ -366,14 +416,23 @@ struct VolleySpliceApp: App {
                 }
                 try Task.checkCancellation()
                 restored.sourceName = access.filename
+                if recordings != nil, var source = restored.feedback?["source"], var file = source["file"] {
+                    // The local list file is platform-specific. Keep the portable originals unchanged.
+                    file["sampledFingerprint"] = .string(fingerprint)
+                    file["sizeBytes"] = .number(Double(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0))
+                    source["file"] = file
+                    restored.feedback?["source"] = source
+                }
                 saveTask?.cancel()
-                if !replacing, FileManager.default.fileExists(atPath: projectURL(restored).path) {
+                // Draft checkpoints exclude feedback. A new playlist fingerprint needs a full save.
+                if recordings == nil, !replacing, FileManager.default.fileExists(atPath: projectURL(restored).path) {
                     try ProjectPersistence.checkpoint(restored, to: projectURL(restored))
                 } else {
                     let staged = try await ProjectPersistence.prepare(restored, to: projectURL(restored))
                     restored = try ProjectPersistence.publish(staged)
                 }
                 player.pause(); player.replaceCurrentItem(with: nil)
+                pendingClips = []
                 sourceAccess = access; selectedFingerprint = fingerprint
                 project = restored; source = destination; media = info
                 restoreSetup(restored)
@@ -404,10 +463,20 @@ struct VolleySpliceApp: App {
     func exportProject() {
         guard let snapshot = project, !busy, flushProject() else { return }
         busy = true; status = "Preparing project export"
+        let originals = sourceAccess?.clips ?? []
         work = Task {
             do {
-                let worker = Task.detached(priority: .userInitiated) { () throws -> (ProjectDocument, Data) in
+                var backfill: JSONValue?
+                if snapshot.feedback?["source"]?["recordings"] == nil, originals.count > 1 {
+                    let timeline = try await RecordingTimeline.create(originals, library: sourceLibrary)
+                    backfill = try RecordingTimeline.manifest(timeline.url)
+                }
+                let worker = Task.detached(priority: .userInitiated) { [backfill] () throws -> (ProjectDocument, Data) in
                     guard var feedback = snapshot.feedback else { throw AnalysisError.invalid("Project analysis is unavailable") }
+                    if let backfill, var source = feedback["source"] {
+                        source["recordings"] = backfill
+                        feedback["source"] = source
+                    }
                     try Task.checkCancellation()
                     try ProjectArchive.updateCorrections(&feedback, draft: snapshot.draft)
                     var updated = snapshot; updated.feedback = feedback
@@ -479,6 +548,7 @@ struct VolleySpliceApp: App {
 struct WorkspaceView: View {
     @ObservedObject var model: WorkspaceModel
     @State private var importing = false
+    @State private var appending = false
     @State private var choosingVideoSource = false
     @State private var showingPhotos = false
     @State private var importingPhoto = false
@@ -505,7 +575,7 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
         Group {
         if model.showEditor, let project = model.project {
-            EditorWorkspace(project: Self.editorBinding($model.project, snapshot: project), player: model.player,
+            EditorWorkspace(project: Self.editorBinding($model.project, snapshot: project), player: model.player, sourceAccess: model.sourceAccess,
                             onSave: { if model.project?.id == project.id { model.saveProject() } }, onExportProject: { model.exportProject() },
                             onExportVideo: { model.exportVideo() }, onBack: { model.flushProject(); model.showEditor = false; model.player.pause() },
                             savedProjects: model.projects, projectNames: model.projectNames, projectDates: model.projectDates, projectModels: model.projectModels, projectStatuses: model.projectStatuses,
@@ -516,11 +586,15 @@ struct WorkspaceView: View {
                 .id(project.id)
                 .disabled(model.busy)
         } else {
-            NewProjectWorkspace(model: model, chooseVideo: { choosingReconnectSource = false; choosingVideoSource = true }, openSaved: { pickerKind = .project; importing = true })
+            NewProjectWorkspace(model: model, chooseVideo: { append in
+                appending = append
+                choosingReconnectSource = false
+                choosingVideoSource = true
+            }, openSaved: { pickerKind = .project; importing = true })
         }
         }
         }
-        .guidedTour(stage: model.showEditor ? .editor : .setup, sourceReady: model.media != nil,
+        .guidedTour(stage: model.showEditor ? .editor : .setup, sourceReady: model.pendingClips.isEmpty && model.media != nil,
                     scoreTrackingEnabled: model.project?.draft.scoreTracking["enabled"]?.bool ?? false)
         .modifier(ExportDestinationPresentation(model: model))
         .task { await SimulatorParityFixture.openIfRequested(model) }
@@ -544,22 +618,21 @@ struct WorkspaceView: View {
         .onChange(of: model.showExportFolder) { _, show in
             if show { pickerKind = .folder; importing = true }
         }
-        .confirmationDialog(choosingReconnectSource ? "Re-link source video" : "Choose game video", isPresented: $choosingVideoSource, titleVisibility: .visible) {
+        .confirmationDialog(choosingReconnectSource ? (model.reconnectRecordings.map { "Choose all \($0.count) original videos in any order" } ?? "Re-link source video") : "Choose game video", isPresented: $choosingVideoSource, titleVisibility: .visible) {
             Button("Camera Roll") { photoForReconnect = choosingReconnectSource; photoProgress = 0; showingPhotos = true }
             Button("Files") { pickerKind = choosingReconnectSource ? .reconnect : .video; importing = true }
             Button("Cancel", role: .cancel) { model.reconnecting = false }
         }
         .sheet(isPresented: $showingPhotos) {
-            PhotoVideoPicker(onLoadingState: { importingPhoto = $0 }, onProgress: { photoProgress = $0 }) { result in
+            PhotoVideoPicker(multiple: !photoForReconnect || model.reconnectRecordings != nil, onLoadingState: { importingPhoto = $0 }, onProgress: { photoProgress = $0 }) { result in
                 showingPhotos = false
                 model.reconnecting = false
                 switch result {
-                case .success(let selection):
-                    if let selection {
-                        let access = SourceVideoAccess(photo: selection)
-                        if photoForReconnect { model.reconnectSource(access) }
-                        else { model.select(access) }
-                    }
+                case .success(let selections):
+                    let clips = selections.map { SourceVideoAccess(photo: $0) }
+                    if photoForReconnect {
+                        model.reconnectSource(clips)
+                    } else { model.chooseRecordings(clips, appending: appending) }
                 case .failure(let error): model.error = error.localizedDescription
                 }
             }
@@ -580,15 +653,15 @@ struct WorkspaceView: View {
         }
         .fileImporter(isPresented: $importing,
                       allowedContentTypes: pickerKind == .project ? [.json] : pickerKind == .folder ? [.folder] : [.movie],
-                      allowsMultipleSelection: false) { response in
+                      allowsMultipleSelection: pickerKind == .video || (pickerKind == .reconnect && model.reconnectRecordings != nil)) { response in
             model.reconnecting = false; model.showExportFolder = false
             switch response {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 switch pickerKind {
-                case .video: model.select(url)
+                case .video: model.chooseRecordings(urls.map { SourceVideoAccess($0) }, appending: appending)
                 case .project: model.openProject(url)
-                case .reconnect: model.reconnectSource(url)
+                case .reconnect: model.reconnectSource(urls.map { SourceVideoAccess($0) })
                 case .folder: model.exportToFolder(url)
                 }
             case .failure(let error):

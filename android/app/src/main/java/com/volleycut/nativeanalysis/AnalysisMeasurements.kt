@@ -45,6 +45,21 @@ internal data class AnalysisRunMeasurements(
             ),
         )
 
+        fun fromRecordings(parts: List<RecordingAnalysis>): AnalysisRunMeasurements {
+            val runs = parts.map { fromResult(it.result) }
+            fun totals(values: (AnalysisRunMeasurements) -> Map<String, Double>) = buildMap<String, Double> {
+                for (run in runs) for ((key, value) in values(run)) put(key, (get(key) ?: 0.0) + value)
+            }
+            return runs.last().copy(
+                totalMilliseconds = runs.sumOf { it.totalMilliseconds },
+                stageMilliseconds = totals { it.stageMilliseconds },
+                profileMilliseconds = totals { it.profileMilliseconds },
+                counters = buildMap {
+                    for (run in runs) for ((key, value) in run.counters) put(key, (get(key) ?: 0L) + value)
+                },
+            )
+        }
+
         fun fromScoreProfile(profile: ScoreSpecialistInference.Profile) = AnalysisRunMeasurements(
             kind = AnalysisRunKind.SCORE_SPECIALISTS,
             completedAtMs = System.currentTimeMillis(),
@@ -151,7 +166,7 @@ internal data class InferenceStepMeasurement(
 /** Maintains the same user-facing inference steps as the production web progress panel. */
 internal class InferenceProgressTracker(
     includeCore: Boolean,
-    includeServingSide: Boolean,
+    private val includeServingSide: Boolean,
     includeSideSwitch: Boolean,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
@@ -167,7 +182,7 @@ internal class InferenceProgressTracker(
         var preparationFraction: Double? = null,
     )
 
-    private val steps = buildList {
+    private var steps = buildList {
         if (includeCore) {
             add(Step("video", "Scanning video"))
             add(Step("audio", "Listening for play"))
@@ -177,8 +192,40 @@ internal class InferenceProgressTracker(
         if (includeSideSwitch) add(Step("side-switch", "Finding team switches"))
     }
 
+    // Each source runs a complete video/audio/rally pipeline. Use one row per
+    // source and weight overall progress by the portion inside the game window.
+    private var durations = emptyList<Double>()
+    var recordingProgress: Double? = null
+        private set
+
+    fun trackRecordings(seconds: List<Double>) {
+        if (seconds.isEmpty()) return
+        durations = seconds
+        steps = seconds.indices.map { Step("recording-$it", "Video ${it + 1} of ${seconds.size}") }
+        recordingProgress = 0.0
+    }
+
+    private fun updateRecording(stage: String, fraction: Double, detail: String, now: Long): List<InferenceStepMeasurement> {
+        val index = steps.indexOfFirst { it.status != InferenceStepStatus.COMPLETE }
+        if (index < 0) return snapshot(now)
+        val step = steps[index]
+        if (step.startedNanos == null) step.startedNanos = now
+        step.status = InferenceStepStatus.RUNNING
+        step.detail = detail
+        step.indeterminate = stage == "opening" || stage == "video-preparing"
+        if (stage == "complete") {
+            complete(step, now)
+        } else {
+            val local = projectCreationOverallProgress(stage, fraction, includeServingSide)
+            step.fraction = maxOf(step.fraction, local.coerceAtMost(0.99))
+        }
+        recordingProgress = steps.indices.sumOf { steps[it].fraction * durations[it] } / durations.sum()
+        return snapshot(now)
+    }
+
     fun update(stage: String, fraction: Double, detail: String): List<InferenceStepMeasurement> {
         val now = nanoTime()
+        if (durations.isNotEmpty()) return updateRecording(stage, fraction, detail, now)
         if (stage == "complete") {
             steps.forEach { complete(it, now) }
             return snapshot(now)

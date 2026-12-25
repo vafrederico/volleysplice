@@ -4,15 +4,17 @@ import SwiftUI
 /// Selects a Photos identifier, then resolves its original recording directly.
 /// Keep the sheet visible while loading; dismissal cancels the Photos request.
 struct PhotoVideoPicker: UIViewControllerRepresentable {
+    let multiple: Bool
     let onLoadingState: (Bool) -> Void
     let onProgress: (Double) -> Void
-    let onComplete: (Result<PhotoVideoSelection?, Error>) -> Void
+    let onComplete: (Result<[PhotoVideoSelection], Error>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var configuration = PHPickerConfiguration(photoLibrary: .shared())
         configuration.filter = .videos
-        configuration.selectionLimit = 1
+        configuration.selectionLimit = multiple ? 0 : 1
+        if multiple { configuration.selection = .ordered }
         configuration.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = context.coordinator
@@ -32,8 +34,9 @@ struct PhotoVideoPicker: UIViewControllerRepresentable {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             guard !started, !finished else { return }
-            guard let result = results.first else { finish(.success(nil)); return }
-            guard let identifier = result.assetIdentifier else {
+            guard !results.isEmpty else { finish(.success([])); return }
+            let identifiers = results.compactMap(\.assetIdentifier)
+            guard identifiers.count == results.count else {
                 finish(.failure(PhotoKitVideoSource.Failure.unavailable)); return
             }
             started = true
@@ -44,7 +47,7 @@ struct PhotoVideoPicker: UIViewControllerRepresentable {
                     // A PHPicker selection is not itself a grant to PhotoKit's
                     // limited library. Offer Apple's access picker when needed.
                     if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited,
-                       PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject == nil {
+                       PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).count < identifiers.count {
                         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                             PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: picker) { _ in
                                 continuation.resume()
@@ -52,17 +55,21 @@ struct PhotoVideoPicker: UIViewControllerRepresentable {
                         }
                     }
                     try Task.checkCancellation()
-                    let selection = try await PhotoKitVideoSource.resolve(identifier: identifier) { [weak self] progress in
-                        Task { @MainActor in
-                            guard let self, !self.finished else { return }
-                            self.parent.onProgress(progress)
+                    var selections: [PhotoVideoSelection] = []
+                    for (index, identifier) in identifiers.enumerated() {
+                        let selection = try await PhotoKitVideoSource.resolve(identifier: identifier) { [weak self] progress in
+                            Task { @MainActor in
+                                guard let self, !self.finished else { return }
+                                self.parent.onProgress((Double(index) + progress) / Double(identifiers.count))
+                            }
                         }
+                        try Task.checkCancellation()
+                        selections.append(selection)
                     }
-                    try Task.checkCancellation()
-                    if !finished { finish(.success(selection)) }
+                    if !finished { finish(.success(selections)) }
                 } catch {
                     if !finished {
-                        if error is CancellationError { finish(.success(nil)) }
+                        if error is CancellationError { finish(.success([])) }
                         else { finish(.failure(error)) }
                     }
                 }
@@ -71,9 +78,9 @@ struct PhotoVideoPicker: UIViewControllerRepresentable {
         func cancel() {
             guard !finished else { return }
             work?.cancel()
-            finish(.success(nil))
+            finish(.success([]))
         }
-        private func finish(_ result: Result<PhotoVideoSelection?, Error>) {
+        private func finish(_ result: Result<[PhotoVideoSelection], Error>) {
             guard !finished else { return }
             finished = true
             parent.onLoadingState(false)

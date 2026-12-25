@@ -165,10 +165,11 @@ class ExportService : Service() {
             preparation = FutureTask {
                 val sourceInfo = runCatching {
                     if (preparation.isCancelled) throw CancellationException("Export preparation cancelled")
-                    val colorPolicy = ExportColorPolicy.read(this, job.source)
+                    val recordings = RecordingTimeline.parts(job.source)
+                    val colorPolicy = ExportColorPolicy.read(this, recordings.first().uri)
                     // A provider may ignore interruption. Do not open another extractor after it returns.
                     if (preparation.isCancelled) throw CancellationException("Export preparation cancelled")
-                    colorPolicy to sourceHasAudio(job.source)
+                    colorPolicy to recordings.any { sourceHasAudio(it.uri) }
                 }
                 if (!preparation.isCancelled && !destroyed && !timedOut) handler.post {
                     // A cancelled/timed-out job must not start encoding or fail its successor.
@@ -226,32 +227,36 @@ class ExportService : Service() {
         val jobId = currentJob?.id ?: error("Export job missing")
         if (scoreSnapshot?.render == true) colorPolicy.requireHdrEncoder()
         var compositionStartUs = 0L
-        val editedItems = intervals.map { interval ->
+        val recordings = RecordingTimeline.parts(source, sourceDurationMs)
+        val editedItems = intervals.flatMap { interval -> recordings.mapNotNull { recording ->
+            val start = maxOf(interval.startMs, recording.startMs)
+            val end = minOf(interval.endMs, recording.endMs)
+            if (end <= start) return@mapNotNull null
             val intervalCompositionStartUs = compositionStartUs
-            compositionStartUs += (interval.endMs - interval.startMs) * 1_000L
+            compositionStartUs += (end - start) * 1_000L
             val mediaItem = MediaItem.Builder()
-                .setUri(source)
+                .setUri(recording.uri)
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(interval.startMs)
-                        .setEndPositionMs(interval.endMs)
+                        .setStartPositionMs(start - recording.startMs)
+                        .setEndPositionMs(end - recording.startMs)
                         .build(),
                 )
                 .build()
             EditedMediaItem.Builder(mediaItem).apply {
-                setDurationUs(sourceDurationMs * 1_000)
+                setDurationUs(recording.durationMs * 1_000)
                 if (scoreSnapshot?.render == true) {
                     setEffects(Effects(
                         emptyList(),
                         listOf(ScoreOverlayEffect(ScoreCanvasOverlay(
                             scoreSnapshot,
-                            interval.startMs,
+                            start,
                             intervalCompositionStartUs,
                         ), colorPolicy.color.colorTransfer)),
                     ))
                 }
             }.build()
-        }
+        } }
         // Requesting audio for a video-only source makes Media3 synthesize silence.
         val sequence = if (hasAudio) EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
             else EditedMediaItemSequence.withVideoFrom(editedItems)

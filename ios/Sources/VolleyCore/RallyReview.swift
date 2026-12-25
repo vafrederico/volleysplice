@@ -96,6 +96,17 @@ public enum RallyReview {
             ($0.rallyId == nil && rally.coreStartMs <= $0.timestampMs && $0.timestampMs < rally.coreEndMs) }
             .sorted { ($0.timestampMs, $0.id) < ($1.timestampMs, $1.id) }
     }
+    /// Missing evidence leaves all three choices unselected. Neural misses require review.
+    public static func noServeSelected(for rally: EditableRallyGroup, tracking: ScoreTracking,
+                                       candidates: [JSONValue]) -> Bool {
+        let ids = rally.cutIds
+        return ids.contains { tracking.removedModelMarkerIds.contains("serve-\($0)") } ||
+            candidates.contains { candidate in
+                guard let id = candidate["id"]?.string, ids.contains(id) else { return false }
+                return candidate["verdict"]?.string == ServingSideVerdict.notServe.rawValue &&
+                    candidate["interval"]?["agreement"]?.string != "neural"
+            }
+    }
     public static func firstServeByRally(_ rallies: [EditableRallyGroup], tracking: ScoreTracking) -> [String: ServeMarker] {
         guard tracking.enabled else { return [:] }
         let rallyIdByCut = Dictionary(uniqueKeysWithValues: rallies.flatMap { rally in
@@ -335,6 +346,10 @@ public struct RallyDeckNavigation: Equatable, Sendable {
     public mutating func edit(_ rally: EditableRallyGroup, queue: [RallyReviewStop]) {
         selectedId = rally.id; focus = RallyReview.pending(for: rally, queue: queue)
         editingRally = focus == nil; browsing = false; addingMissing = false
+    }
+    public mutating func selectInBrowser(_ rally: EditableRallyGroup) {
+        selectedId = rally.id; focus = nil
+        listCenterId = rally.id; following = true; followRequest += 1
     }
     public mutating func reconcileReview(selected: EditableRallyGroup?, queue: [RallyReviewStop]) {
         guard !browsing, !addingMissing, let selected, let pending = RallyReview.pending(for: selected, queue: queue) else { return }

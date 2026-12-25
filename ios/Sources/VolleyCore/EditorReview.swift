@@ -74,8 +74,15 @@ public struct EditorPresentation: Sendable {
         pendingConfidenceIds = pending
         let score = (try? ScoreTracking.fromJSON(draft.scoreTracking, durationMs: durationMs)) ?? ScoreTracking(enabled: false)
         self.score = score
+        // An explicit rejection still separates reviewed rallies whose export padding overlaps.
+        var boundaries = pending
+        if score.enabled {
+            for cut in cuts where score.removedModelMarkerIds.contains("serve-\(cut.id)") {
+                boundaries.insert(cut.id)
+            }
+        }
         let groups = EditorMath.editableRallyGroups(cuts: cuts, intervals: intervals,
-            serveMarkers: score.enabled ? score.serveMarkers : [], hardBoundaryCutIds: pending)
+            serveMarkers: score.enabled ? score.serveMarkers : [], hardBoundaryCutIds: boundaries)
         self.groups = groups
         firstServeByRally = RallyReview.firstServeByRally(groups, tracking: score)
         reviewCuts = groups.filter { !$0.cutIds.isDisjoint(with: pending.intersection(kept)) &&

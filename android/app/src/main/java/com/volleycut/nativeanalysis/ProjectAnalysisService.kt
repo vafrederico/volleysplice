@@ -358,6 +358,7 @@ class ProjectAnalysisService : Service() {
             includeServingSide = includeServingSide,
             includeSideSwitch = includeServingSide && project.sideSwitchEnabled,
         )
+        stepTracker.trackRecordings(project.recordingDurations())
         val openingDetail = "Checking analysis files and opening the video. Reading frame timestamps comes next."
         broadcast(
             projectId,
@@ -374,6 +375,9 @@ class ProjectAnalysisService : Service() {
         val performanceUpdates = CallbackEmissionThrottle(1_000_000_000L)
         fun notificationDetail(): String {
             val stage = latestNotificationStage
+            if (stepTracker.recordingProgress != null) {
+                return notificationSpeed.detail(project.source.name, "recordings", stage.progress)
+            }
             if (stage.indeterminate) return "${project.source.name} · Preparing video before frame scanning"
             return if (stage.step == 1 && latestPerformance != null) {
                 projectInferenceNotificationDetail(
@@ -392,25 +396,19 @@ class ProjectAnalysisService : Service() {
             latestNotificationStage.title,
         )
         try {
-            val neural = DistilledRallyModels.open(this, project.modelId, project.media, project.roi, cancelled::get)
-            val result = neural.use { AnalysisEngine(this, it).analyze(
-                Uri.parse(project.source.uri),
-                FeatureSchema.FULL_SOURCE_FRAME_LIMIT,
-                AnalysisTypes.VideoDecoderOptions.defaults(),
-                NativeFeatureCache.Mode.fromWireName(project.cacheMode),
-                project.analysisWindow,
-                cancelled,
+            val results = project.analyzeRecordings(this, cancelled,
                 object : AnalysisTypes.ProgressListener {
                     override fun onProgress(stage: String, fraction: Double, detail: String) {
                         val measurements = stepTracker.update(stage, fraction, detail)
-                        val overallProgress = projectCreationOverallProgress(
+                        val overallProgress = stepTracker.recordingProgress ?: projectCreationOverallProgress(
                             stage,
                             fraction,
                             includeServingSide,
                         )
-                        latestNotificationStage = projectCreationNotificationStage(
-                            stage, fraction, includeServingSide,
-                        )
+                        latestNotificationStage = if (stepTracker.recordingProgress != null) {
+                            val active = measurements.indexOfLast { it.status != InferenceStepStatus.PENDING }
+                            ProjectNotificationStage("Processing videos", active + 1, measurements.size, overallProgress)
+                        } else projectCreationNotificationStage(stage, fraction, includeServingSide)
                         if (!progressUpdates.shouldEmit(stage, fraction)) return
                         updateNotification(
                             latestNotificationStage.progressPercent,
@@ -438,14 +436,15 @@ class ProjectAnalysisService : Service() {
                     }
                 },
                 includeServingSide,
-                project.sideSwitchEnabled,
-            ) }
+            )
+            val result = results.first().result
             if (!cancelled.get() && NativeProjectStore.get(this, projectId) != null) {
-                NativeProjectStore.complete(this, projectId, result, neural?.scores())
-                val disagreements = result.ranges().count {
-                    ProductionEnsemble.isDisagreement(it.agreement())
+                NativeProjectStore.complete(this, projectId, result, results.first().scores, results)
+                val ranges = results.timelineRanges()
+                val disagreements = ranges.count {
+                    ProductionEnsemble.isDisagreement(it.agreement)
                 }
-                val detail = "${result.ranges().size} merged ranges · $disagreements to validate · features cached"
+                val detail = "${ranges.size} merged ranges · $disagreements to validate · features cached"
                 Log.i(TAG, resultLog(projectId, project.modelId, project.analysisWindow, result).toString())
                 if (result.servingSideError() != null) {
                     stepTracker.markError("serving-side", result.servingSideError())
@@ -525,6 +524,7 @@ class ProjectAnalysisService : Service() {
             includeServingSide = true,
             includeSideSwitch = project.sideSwitchEnabled,
         )
+        stepTracker.trackRecordings(project.recordingDurations())
         val initialDetail = if (project.sideSwitchEnabled) {
             "Generating serve-side and team-switch features"
         } else "Generating serve-side features; automatic team switches are off"
@@ -541,6 +541,26 @@ class ProjectAnalysisService : Service() {
             ProjectNotificationStage("Score tracking analysis", 1, 1, 0.0).title,
         )
         try {
+            if (RecordingTimeline.isPlaylist(Uri.parse(project.source.uri))) {
+                val parts = project.analyzeRecordings(this, cancelled, AnalysisTypes.ProgressListener { stage, progress, detail ->
+                    val measurements = stepTracker.update(stage, progress, detail)
+                    if (progressUpdates.shouldEmit(stage, progress)) {
+                        val overall = checkNotNull(stepTracker.recordingProgress)
+                        updateNotification((overall * 100).toInt(),
+                            notificationSpeed.detail(project.source.name, "recordings", overall),
+                            false, "Score tracking analysis")
+                        broadcast(projectId, null, overall, stage, detail, servingSideJob = true,
+                            measurements = measurements)
+                    }
+                }, true)
+                if (!cancelled.get()) {
+                    NativeProjectStore.completeServingSide(this, projectId,
+                        checkNotNull(parts.serves()) { "Could not analyze serves across all recordings." }, parts.switches())
+                    broadcast(projectId, null, 1.0, "serving-side-complete", "Serve markers ready",
+                        servingSideJob = true, measurements = stepTracker.snapshot())
+                }
+                return
+            }
             val ranges = project.ranges.map {
                 AnalysisTypes.Interval(
                     it.startMs / 1_000.0,

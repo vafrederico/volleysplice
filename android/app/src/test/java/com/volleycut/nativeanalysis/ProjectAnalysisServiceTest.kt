@@ -6,6 +6,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProjectAnalysisServiceTest {
+    @Test fun recordingProgressTracksEachFileAndWeightsOnlyTheSelectedTime() {
+        for (core in listOf(true, false)) {
+            var now = 0L
+            val tracker = InferenceProgressTracker(core, true, false) { now }
+            tracker.trackRecordings(listOf(13.0, 104.0))
+            tracker.update("opening", 0.0, "Starting")
+            now += 1_000_000_000
+            val finished = tracker.update("complete", 1.0, "First done")
+            assertEquals(InferenceStepStatus.COMPLETE, finished.first().status)
+            assertEquals(InferenceStepStatus.PENDING, finished.last().status)
+            assertEquals(13.0 / 117.0, tracker.recordingProgress!!, 1e-9)
+            tracker.update("opening", 0.0, "Opening recording")
+            val halfway = tracker.update("video", 0.5, "Scanning")
+            assertEquals(InferenceStepStatus.RUNNING, halfway.last().status)
+            assertEquals("Video 2 of 2", halfway.last().label)
+            assertTrue(halfway.last().fraction > 0.0 && halfway.last().fraction < 1.0)
+            val overall = tracker.recordingProgress!!
+            assertTrue(overall > 13.0 / 117.0 && overall < 1.0)
+            tracker.update("video", 0.1, "Late callback")
+            assertEquals(overall, tracker.recordingProgress!!, 0.0)
+            now += 2_000_000_000
+            val done = tracker.update("complete", 1.0, "Second done")
+            assertTrue(done.all { it.status == InferenceStepStatus.COMPLETE })
+            assertEquals(listOf(1000.0, 2000.0), done.map { it.elapsedMilliseconds })
+            assertEquals(1.0, tracker.recordingProgress!!, 0.0)
+        }
+    }
+
     @Test
     fun preparationIsIndeterminateUntilFrameScanningStarts() {
         val tracker = InferenceProgressTracker(true, false, false)

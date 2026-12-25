@@ -1,4 +1,5 @@
-import { CanvasSink, EncodedPacketSink, VideoSample, VideoSampleSink } from "mediabunny";
+import { partsOf, samplesAt, canvasesAt, audioSamples } from "./recording-samples.ts";
+import { EncodedPacketSink, VideoSample } from "mediabunny";
 
 import {
   MIN_ANALYSIS_WINDOW_SECONDS,
@@ -43,7 +44,7 @@ import {
   samplesAtTimestampsFromSequentialPass,
 } from "./sequential-samples";
 import { nearestFrameTimestamps } from "./nearest-frame-timestamps";
-import { createSparseVideoSource } from "./sparse-video-source";
+import { recordingSource } from "./recording-samples";
 import { visualCrop } from "./visual-crop";
 import type {
   AnalysisProgress,
@@ -341,7 +342,7 @@ export async function extractBrowserFeatures(
     timingTotals.decodedSourceFrames = (timingTotals.decodedSourceFrames ?? 0) + 1;
   };
   const sequentialSource = (targets: readonly number[]) =>
-    createSparseVideoSource(media.videoTrack, targets, decoderAcceleration, options.signal, countDecodedFrame);
+    recordingSource(media, targets, decoderAcceleration, options.signal, countDecodedFrame);
   const imagePlan = images && detailedProfiling ? {
     ...images,
     async encode(sample: VideoSample, index: number) {
@@ -387,7 +388,8 @@ export async function extractBrowserFeatures(
     }
     options.signal?.throwIfAborted();
     audioAbort.signal.throwIfAborted();
-    const values = await extractAudioFeatures(media.audioTrack, grid, analysisWindow, runtimeVariant, report);
+    const values = await extractAudioFeatures(media.audioTrack, grid, analysisWindow, runtimeVariant, report,
+      media.parts ? audioSamples(media, analysisWindow.start, analysisWindow.end) : undefined);
     return { values, saveKey: key };
   };
   let earlyAudio: ReturnType<typeof loadAudio> | undefined;
@@ -515,7 +517,7 @@ export async function extractBrowserFeatures(
           : requestedTimestamps;
         let targetIndex = 0;
         const sampleIterator = decodeStrategy !== "sequential"
-          ? new VideoSampleSink(media.videoTrack, { hardwareAcceleration: decoderAcceleration }).samplesAtTimestamps(sparseTimestamps)
+          ? samplesAt(media, sparseTimestamps, decoderAcceleration)
           : areaNearest
             ? nearestFrames(requestedTimestamps)
             : samplesAtTimestampsFromSequentialPass(sequentialSource(requestedTimestamps), requestedTimestamps, () => {});
@@ -592,19 +594,19 @@ export async function extractBrowserFeatures(
         if (detailedProfiling) {
           timingTotals.openCvLoadMs += performance.now() - openCvStartedAt;
         }
-        const sink = new CanvasSink(media.videoTrack, {
+        const canvasOptions = {
           crop,
           width: areaNearest ? crop.width : ANALYSIS_WIDTH,
           height: areaNearest ? crop.height : ANALYSIS_HEIGHT,
-          fit: "fill",
+          fit: "fill" as const,
           poolSize: 1,
           decoderOptions: { hardwareAcceleration: decoderAcceleration },
-        });
+        };
         const requestedTimestamps = Array.from(analysisTimestampsBetween(
           media.info.duration, ANALYSIS_FPS, warmupStart, analysisWindow.end,
         ));
         const selectedTimestamps = areaNearest ? await nearestSparseTimestamps(media, requestedTimestamps, analysisWindow.end) : requestedTimestamps;
-        const canvasIterator = sink.canvasesAtTimestamps(selectedTimestamps);
+        const canvasIterator = canvasesAt(media, selectedTimestamps, canvasOptions);
         let targetIndex = 0;
         const stopCanvasDrawTiming = detailedProfiling
           ? instrumentCanvasDraw((milliseconds) => {
@@ -792,9 +794,11 @@ export async function analyzeOpenedMedia(
 
 async function nearestSparseTimestamps(media: OpenedMedia, targets: readonly number[], end: number): Promise<number[]> {
   const presentationTimes: number[] = [];
-  const packets = new EncodedPacketSink(media.videoTrack);
-  for await (const packet of packets.packets(undefined, undefined, { metadataOnly: true })) {
-    if (packet.timestamp < end) presentationTimes.push(packet.timestamp);
+  for (const part of partsOf(media)) {
+    const packets = new EncodedPacketSink(part.videoTrack);
+    for await (const packet of packets.packets(undefined, undefined, { metadataOnly: true })) {
+      if (part.start + packet.timestamp < end) presentationTimes.push(part.start + packet.timestamp);
+    }
   }
   presentationTimes.sort((a, b) => a - b);
   if (!presentationTimes.length) throw new Error("The video has no presentation timestamps.");

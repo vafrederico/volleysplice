@@ -144,7 +144,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -664,53 +663,87 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
         }
     }
 
-    val sourcePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            selectedSource = SourceSelection(uri, sourceDisplayName(context, uri))
-            gameStartMs = 0
-            gameEndMs = 0
-            preparingSource = true
-            inference = InferenceUiState(stage = "opening", detail = "Getting your video ready")
-            scope.launch {
-                try {
-                    val prepared = withContext(Dispatchers.IO) {
-                        val engine = AnalysisEngine(context)
-                        val media = engine.probe(uri)
-                        val source = NativeProjectStore.source(
-                            context,
-                            uri,
-                            sourceDisplayName(context, uri),
-                        )
-                        SourceSelection(
-                            uri = uri,
-                            displayName = source.name,
-                            source = source,
-                            media = media,
-                            roi = AnalysisTypes.Roi.fullFrame(),
-                        )
-                    }
-                    selectedSource = prepared
-                    gameStartMs = 0
-                    gameEndMs = secondsToMs(checkNotNull(prepared.media).durationSeconds())
-                    inference = InferenceUiState(detail = "Choose the part with the game, then find the rallies")
-                } catch (error: Exception) {
-                    inference = InferenceUiState(
-                        stage = "failed",
-                        error = error.message ?: error.javaClass.simpleName,
+    var clips by remember { mutableStateOf<List<SourceSelection>>(emptyList()) }
+    var appending by rememberSaveable { mutableStateOf(false) }
+    var sourceJob by remember { mutableStateOf<Job?>(null) }
+    if (preparingSource && clips.isNotEmpty()) {
+        DisposableEffect(activity) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        }
+    }
+
+    fun prepareRecording(selection: List<SourceSelection>) {
+        val joining = selection.size > 1
+        preparingSource = true
+        inference = InferenceUiState(stage = "opening", detail = if (joining) "Opening videos…" else "Getting your video ready")
+        sourceJob = scope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    val uri = if (joining) RecordingTimeline.create(context, selection.map { it.uri }) else selection.single().uri
+                    val engine = AnalysisEngine(context)
+                    val media = engine.probe(uri)
+                    val source = NativeProjectStore.source(
+                        context,
+                        uri,
+                        if (joining) selection.first().displayName else sourceDisplayName(context, uri),
                     )
-                } finally {
-                    preparingSource = false
+                    SourceSelection(
+                        uri = uri,
+                        displayName = source.name,
+                        source = source,
+                        media = media,
+                        roi = AnalysisTypes.Roi.fullFrame(),
+                    )
                 }
+                clips = emptyList()
+                selectedSource = prepared
+                gameStartMs = 0
+                gameEndMs = secondsToMs(checkNotNull(prepared.media).durationSeconds())
+                inference = InferenceUiState(detail = "Choose the part with the game, then find the rallies")
+            } catch (error: CancellationException) {
+                if (creatingNew) inference = InferenceUiState()
+                throw error
+            } catch (error: Exception) {
+                inference = InferenceUiState(stage = "failed", error = error.message ?: error.javaClass.simpleName)
+            } finally {
+                preparingSource = false
             }
         }
+    }
+
+    fun updateRecordings(selection: List<SourceSelection>) {
+        inference = InferenceUiState()
+        if (selection.size == 1) {
+            prepareRecording(selection)
+        } else {
+            clips = selection
+            selectedSource = null
+            gameStartMs = 0
+            gameEndMs = 0
+        }
+    }
+
+    val sourcePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val current = if (appending) clips.ifEmpty {
+                selectedSource?.let { selected ->
+                    RecordingTimeline.parts(selected.uri).map { SourceSelection(it.uri, sourceDisplayName(context, it.uri)) }
+                }.orEmpty()
+            } else emptyList()
+            updateRecordings(current + uris.map { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                SourceSelection(uri, sourceDisplayName(context, uri))
+            })
+        }
+    }
+    fun pickRecordings(append: Boolean) {
+        appending = append
+        sourcePicker.launch(arrayOf("video/*"))
     }
     val feedbackImportPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -786,16 +819,13 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
         }
     }
     val relinkPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
         val target = relinkTargetId?.let { id -> projects.firstOrNull { it.id == id } }
         relinkTargetId = null
-        if (uri != null && target != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+        if (uris.isNotEmpty() && target != null) {
+            for (uri in uris) runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             relinkingSource = true
             relinkMessage = "Validating replacement recording…"
@@ -803,6 +833,20 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
             scope.launch {
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
+                        val expected = target.source.recordings
+                        val uri = when {
+                            expected.isNotEmpty() -> RecordingTimeline.relink(context, uris, expected)
+                            RecordingTimeline.isPlaylist(target.source.uri) -> {
+                                val parts = RecordingTimeline.parts(Uri.parse(target.source.uri))
+                                require(uris.size == parts.size) { "Choose all original videos in timeline order." }
+                                RecordingTimeline.create(context, uris).also { selected ->
+                                    require(RecordingTimeline.parts(selected).map { it.durationMs } == parts.map { it.durationMs }) {
+                                        "Recording lengths differ. Choose the originals in timeline order."
+                                    }
+                                }
+                            }
+                            else -> uris.singleOrNull() ?: error("Choose one original video.")
+                        }
                         val engine = AnalysisEngine(context)
                         val media = engine.probe(uri)
                         val source = NativeProjectStore.source(
@@ -1163,12 +1207,16 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
                 selectedProjectId = project.id
                 NativeProjectStore.setSelectedId(context, project.id)
                 creatingNew = false
+                sourceJob?.cancel()
+                clips = emptyList()
                 inference = InferenceUiState(projectId = project.id)
                 relinkMessage = null
                 relinkFailed = false
             },
             onNew = {
                 beforeChange()
+                sourceJob?.cancel()
+                clips = emptyList()
                 creatingNew = true
                 selectedProjectId = null
                 NativeProjectStore.setSelectedId(context, null)
@@ -1206,42 +1254,49 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
             sourceReady = selectedSource?.media != null,
             guidedTourRestartSignal = guidedTourRestartSignal,
         ) {
-            NewProjectIntro()
-            NewProjectCard(
-                selected = selectedSource,
-                preparing = preparingSource,
-                state = inference,
-                generateSideSwitchMarkers = generateSideSwitchMarkers,
-                rallyModelId = rallyModelId,
-                onRallyModel = {
-                    rallyModelId = it
-                    context.getSharedPreferences("analysis-preferences", Context.MODE_PRIVATE)
-                        .edit().putString("rally-model", it).apply()
-                },
-                queueCount = queueCount,
-                gameStartMs = gameStartMs,
-                gameEndMs = gameEndMs,
-                onSelect = { sourcePicker.launch(arrayOf("video/*")) },
-                onImportFeedback = {
-                    feedbackImportPicker.launch(arrayOf("application/json", "text/json"))
-                },
-                onQueue = ::queueSelectedSource,
-                onGameStart = { requested ->
-                    gameStartMs = requested.coerceIn(0, (gameEndMs - 1_000).coerceAtLeast(0))
-                },
-                onGameEnd = { requested ->
-                    val duration = selectedSource?.media?.durationSeconds()?.let(::secondsToMs) ?: 0
-                    gameEndMs = if (duration >= gameStartMs + 1_000) {
-                        requested.coerceIn(gameStartMs + 1_000, duration)
-                    } else duration
-                },
-                onFullVideo = {
-                    gameStartMs = 0
-                    gameEndMs = selectedSource?.media?.durationSeconds()?.let(::secondsToMs) ?: 0
-                },
-                onGenerateSideSwitchMarkers = { generateSideSwitchMarkers = it },
-                guidedTourTargets = guidedTourTargets,
-            )
+            if (clips.isNotEmpty()) {
+                RecordingOrder(clips, preparingSource, inference, ::updateRecordings,
+                    onAdd = { pickRecordings(true) }, onJoin = { prepareRecording(clips) },
+                    onCancel = { sourceJob?.cancel() }, guidedTourTargets = guidedTourTargets)
+            } else {
+                NewProjectIntro()
+                NewProjectCard(
+                    selected = selectedSource,
+                    preparing = preparingSource,
+                    state = inference,
+                    generateSideSwitchMarkers = generateSideSwitchMarkers,
+                    rallyModelId = rallyModelId,
+                    onRallyModel = {
+                        rallyModelId = it
+                        context.getSharedPreferences("analysis-preferences", Context.MODE_PRIVATE)
+                            .edit().putString("rally-model", it).apply()
+                    },
+                    queueCount = queueCount,
+                    gameStartMs = gameStartMs,
+                    gameEndMs = gameEndMs,
+                    onSelect = { pickRecordings(false) },
+                    onAdd = { pickRecordings(true) },
+                    onImportFeedback = {
+                        feedbackImportPicker.launch(arrayOf("application/json", "text/json"))
+                    },
+                    onQueue = ::queueSelectedSource,
+                    onGameStart = { requested ->
+                        gameStartMs = requested.coerceIn(0, (gameEndMs - 1_000).coerceAtLeast(0))
+                    },
+                    onGameEnd = { requested ->
+                        val duration = selectedSource?.media?.durationSeconds()?.let(::secondsToMs) ?: 0
+                        gameEndMs = if (duration >= gameStartMs + 1_000) {
+                            requested.coerceIn(gameStartMs + 1_000, duration)
+                        } else duration
+                    },
+                    onFullVideo = {
+                        gameStartMs = 0
+                        gameEndMs = selectedSource?.media?.durationSeconds()?.let(::secondsToMs) ?: 0
+                    },
+                    onGenerateSideSwitchMarkers = { generateSideSwitchMarkers = it },
+                    guidedTourTargets = guidedTourTargets,
+                )
+            }
         }
     } else if (selectedProject.status != ProjectStatus.READY) {
         ProjectShell(projectControls = { projectControls(null, null) }) {
@@ -2158,7 +2213,10 @@ private fun ProjectInferenceCard(
             color = Muted,
         )
         if (project.status == ProjectStatus.ANALYZING || state.progress > 0f) {
-            if (state.stepMeasurements.isEmpty()) {
+            if (state.stepMeasurements.firstOrNull()?.id?.startsWith("recording-") == true) {
+                Text("${(state.progress * 100).toInt()}% overall", color = Muted, fontSize = 12.sp)
+                LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+            } else if (state.stepMeasurements.isEmpty()) {
                 if (state.stage == "opening" || state.stage == "video-preparing" || state.stage.isBlank()) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(state.detail.ifBlank { "Preparing video before frame scanning begins" }, color = Muted, fontSize = 12.sp)
@@ -2641,6 +2699,61 @@ private fun CurrentSourceCard(filename: String, rallyCount: Int) {
 }
 
 @Composable
+private fun RecordingOrder(
+    clips: List<SourceSelection>,
+    preparing: Boolean,
+    state: InferenceUiState,
+    onChange: (List<SourceSelection>) -> Unit,
+    onAdd: () -> Unit,
+    onJoin: () -> Unit,
+    onCancel: () -> Unit,
+    guidedTourTargets: GuidedTourTargets,
+) {
+    SectionCard("STEP 1 OF 3", "Playback order") {
+        clips.forEachIndexed { index, clip ->
+            HorizontalDivider(color = Rail)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("${index + 1}", modifier = Modifier.width(24.dp), color = Muted, fontSize = 13.sp)
+                Text(clip.displayName, modifier = Modifier.weight(1f), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                fun move(to: Int) = onChange(clips.toMutableList().apply { add(to, removeAt(index)) })
+                IconButton(onClick = { move(index - 1) }, enabled = !preparing && index > 0,
+                    modifier = Modifier.semantics { contentDescription = "Move video ${index + 1} up" }) {
+                    Text("↑", fontSize = 21.sp)
+                }
+                IconButton(onClick = { move(index + 1) }, enabled = !preparing && index < clips.lastIndex,
+                    modifier = Modifier.semantics { contentDescription = "Move video ${index + 1} down" }) {
+                    Text("↓", fontSize = 21.sp)
+                }
+                IconButton(onClick = { onChange(clips.toMutableList().apply { removeAt(index) }) }, enabled = !preparing,
+                    modifier = Modifier.semantics { contentDescription = "Remove video ${index + 1}" }) {
+                    Text("×", fontSize = 21.sp)
+                }
+            }
+        }
+        HorizontalDivider(color = Rail)
+        TextButton(onClick = onAdd, enabled = !preparing,
+            modifier = Modifier.fillMaxWidth().guidedTourTarget("setup-source", guidedTourTargets)) {
+            Text("+  Add videos")
+        }
+        Text("Keep these originals available. Only export creates a combined video.",
+            fontSize = 13.sp, color = Muted)
+        state.error?.let { Text(it, color = Danger, fontSize = 13.sp) }
+        if (preparing) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(state.detail, color = Muted, fontSize = 13.sp)
+            TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        } else {
+            Button(onClick = onJoin, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Acid, contentColor = Ink)) {
+                Text("Use ${clips.size} videos", fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { onChange(emptyList()) }, modifier = Modifier.fillMaxWidth()) { Text("Start over") }
+        }
+    }
+}
+
+@Composable
 private fun NewProjectCard(
     selected: SourceSelection?,
     preparing: Boolean,
@@ -2652,6 +2765,7 @@ private fun NewProjectCard(
     gameStartMs: Long,
     gameEndMs: Long,
     onSelect: () -> Unit,
+    onAdd: () -> Unit,
     onImportFeedback: () -> Unit,
     onQueue: () -> Unit,
     onGameStart: (Long) -> Unit,
@@ -2666,7 +2780,7 @@ private fun NewProjectCard(
     ) {
         Text(
             if (queueCount == 0) {
-                if (selected == null) "Pick a video from this device. Nothing will be uploaded."
+                if (selected == null) "Choose one video or select several in playback order."
                 else "Ready to set up · your video stays on this device."
             }
             else "This video will start after the ${if (queueCount == 1) "current video" else "$queueCount videos"} finishes.",
@@ -2701,6 +2815,9 @@ private fun NewProjectCard(
                     .fillMaxWidth()
                     .guidedTourTarget("setup-source", guidedTourTargets),
             ) { Text("Choose a different video") }
+            TextButton(onClick = onAdd, enabled = !preparing, modifier = Modifier.fillMaxWidth()) {
+                Text("+  Add videos")
+            }
             Column(
                 Modifier.guidedTourTarget("setup-window", guidedTourTargets),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2829,10 +2946,11 @@ private fun GameWindowPicker(
         )
     }
     val displayDensity = LocalDensity.current.density
+    val recordings = remember(selected.uri) { RecordingTimeline.parts(selected.uri, durationMs) }
     val player = remember(selected.uri) {
         ExoPlayer.Builder(context).build().apply {
             setSeekParameters(SeekParameters.EXACT)
-            setMediaItem(MediaItem.fromUri(selected.uri))
+            recordings.load(this)
             prepare()
         }
     }
@@ -2848,7 +2966,7 @@ private fun GameWindowPicker(
     }
     LaunchedEffect(player) {
         while (true) {
-            playheadMs = player.currentPosition.coerceIn(0, durationMs)
+            playheadMs = recordings.position(player).coerceIn(0, durationMs)
             delay(50)
         }
     }
@@ -2910,10 +3028,10 @@ private fun GameWindowPicker(
             if (player.isPlaying) player.pause() else player.play()
         }
         SmallButton("−10s", enabled = enabled) {
-            player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
+            recordings.seek(player, (recordings.position(player) - 10_000).coerceAtLeast(0))
         }
         SmallButton("+10s", enabled = enabled) {
-            player.seekTo((player.currentPosition + 10_000).coerceAtMost(durationMs))
+            recordings.seek(player, (recordings.position(player) + 10_000).coerceAtMost(durationMs))
         }
         Text(
             "${preciseTime(playheadMs)} / ${preciseTime(durationMs)}",
@@ -2926,7 +3044,7 @@ private fun GameWindowPicker(
         value = if (durationMs > 0) playheadMs.toFloat() else 0f,
         onValueChange = {
             playheadMs = it.toLong()
-            player.seekTo(playheadMs)
+            recordings.seek(player, playheadMs)
         },
         valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
         enabled = enabled,
@@ -3217,14 +3335,7 @@ private fun EditorScreen(
             .apply()
     }
 
-    val player = remember(project.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setSeekParameters(SeekParameters.EXACT)
-            // Set the start position with the item, before preparation changes its timeline.
-            setMediaItem(MediaItem.fromUri(seed.sourceUri), playbackPositionMs)
-            prepare()
-        }
-    }
+    val recordings = remember(seed.sourceUri) { RecordingTimeline.parts(Uri.parse(seed.sourceUri), seed.durationMs) }
     val derived = remember(draft, seed.suppression, seed.gameStartMs, seed.gameEndMs) {
         EditorDerivedState(draft, seed.suppression, seed.gameStartMs, seed.gameEndMs)
     }
@@ -3247,6 +3358,19 @@ private fun EditorScreen(
     val reviewableServeReviews = derived.reviewableServeReviews
     val reviewAttentionCount = derived.reviewAttentionCount
     val rallyQueue = derived.rallyQueue
+    val player = remember(project.id, seed.sourceUri) {
+        // The first review item may be in a later recording. Start there directly
+        // so an immediate seek cannot flush the decoder during preparation.
+        val first = rallyQueue.firstOrNull()?.takeIf { rallyLayout && !rallyWorkspace.initialized }
+        val start = first?.let {
+            EditorMath.firstReviewableTime(it.startMs, it.endMs, visibleIgnoredIntervals) ?: it.startMs
+        } ?: playbackPositionMs
+        ExoPlayer.Builder(context).build().apply {
+            setSeekParameters(SeekParameters.EXACT)
+            recordings.load(this, start)
+            prepare()
+        }
+    }
     val reviewAttentionBreakdown = derived.reviewAttentionBreakdown
     val totalFinalMs = derived.totalFinalMs
     val leftOutRallyCount = derived.leftOutRallyCount
@@ -3329,7 +3453,7 @@ private fun EditorScreen(
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceIn(seed.gameStartMs, seed.gameEndMs)
         playbackPositionMs = target
-        if (player.currentPosition != target) player.seekTo(target)
+        if (recordings.position(player) != target) recordings.seek(player, target)
     }
 
     fun selectRally(id: String, positionMs: Long? = null) {
@@ -3343,10 +3467,10 @@ private fun EditorScreen(
         if (player.isPlaying) {
             player.pause()
         } else {
-            if (player.currentPosition >= seed.gameEndMs) seekTo(seed.gameStartMs)
+            if (recordings.position(player) >= seed.gameEndMs) seekTo(seed.gameStartMs)
             if (draft.finalPreviewEnabled) {
-                EditorMath.nextFinalTime(finalIntervals, player.currentPosition)
-                    ?.let { if (it != player.currentPosition) seekTo(it) }
+                EditorMath.nextFinalTime(finalIntervals, recordings.position(player))
+                    ?.let { if (it != recordings.position(player)) seekTo(it) }
             }
             player.play()
         }
@@ -3730,15 +3854,15 @@ private fun EditorScreen(
     LaunchedEffect(player, draft.finalPreviewEnabled, finalIntervals, editableRallies, previewEndMs, rallyLayout) {
         while (true) {
             delay(33)
-            val position = player.currentPosition.coerceAtLeast(0)
+            val position = recordings.position(player).coerceAtLeast(0)
             if (position < seed.gameStartMs) {
-                player.seekTo(seed.gameStartMs)
+                recordings.seek(player, seed.gameStartMs)
                 playbackPositionMs = seed.gameStartMs
                 continue
             }
             if (position >= seed.gameEndMs) {
                 player.pause()
-                if (position != seed.gameEndMs) player.seekTo(seed.gameEndMs)
+                if (position != seed.gameEndMs) recordings.seek(player, seed.gameEndMs)
                 playbackPositionMs = seed.gameEndMs
                 previewEndMs = null
                 continue
@@ -3757,10 +3881,10 @@ private fun EditorScreen(
                 val activeIndex = finalIntervals.indexOfLast { position >= it.startMs }
                 when {
                     finalIntervals.isEmpty() -> player.pause()
-                    activeIndex < 0 -> player.seekTo(finalIntervals.first().startMs)
+                    activeIndex < 0 -> recordings.seek(player, finalIntervals.first().startMs)
                     position >= finalIntervals[activeIndex].endMs -> {
                         val next = finalIntervals.getOrNull(activeIndex + 1)
-                        if (next == null) player.pause() else player.seekTo(next.startMs)
+                        if (next == null) player.pause() else recordings.seek(player, next.startMs)
                     }
                 }
             }
@@ -3951,7 +4075,7 @@ private fun EditorScreen(
     val timelineOptions: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (sourceAvailable == false) "Reconnect the recording to read its frame rate."
-                else "Cuts only. Relink the original recording in your editor if prompted.", color = Muted, fontSize = 12.sp)
+                else "Cuts only. Relink the original files in your editor if prompted.", color = Muted, fontSize = 12.sp)
             for (format in TimelineFormat.entries) {
                 val legacy = format == TimelineFormat.XML
                 OutlinedButton(
@@ -4176,7 +4300,7 @@ private fun EditorScreen(
                             player.setScrubbingModeEnabled(scrubbing)
                             if (!scrubbing) {
                                 // Finish on the exact requested frame after fast intermediate seeks.
-                                player.seekTo(playbackPositionMs)
+                                recordings.seek(player, playbackPositionMs)
                             }
                         },
                         onPlay = { start, end ->
@@ -4213,6 +4337,12 @@ private fun EditorScreen(
                         onNewServe = { rally, side ->
                             updateDraft { current ->
                                 val existing = rallyServeMarkers(rally, current.scoreTracking.serveMarkers)
+                                if (side == null) {
+                                    if (existing.isNotEmpty()) return@updateDraft current
+                                    return@updateDraft current.copy(scoreTracking = current.scoreTracking.copy(
+                                        removedModelMarkerIds = current.scoreTracking.removedModelMarkerIds + "serve-${rally.id}",
+                                    ))
+                                }
                                 current.copy(scoreTracking = current.scoreTracking.copy(
                                     serveMarkers = if (existing.isEmpty()) current.scoreTracking.serveMarkers +
                                         ServeMarker("serve-" + java.util.UUID.randomUUID(), rally.coreStartMs,
@@ -4453,7 +4583,7 @@ private fun EditorScreen(
                                         Button(
                                             enabled = !relinkingSource && !savingBeforeRelink,
                                             onClick = { saveAndRelink() },
-                                        ) { Text(if (savingBeforeRelink) "Saving edits…" else if (relinkingSource) "Validating…" else "Re-link video") }
+                                        ) { Text(if (savingBeforeRelink) "Saving edits…" else if (relinkingSource) "Validating…" else if (project.source.recordings.isNotEmpty()) "Re-link all ${project.source.recordings.size} videos" else "Re-link video") }
                                     }
                                 }
                             }
@@ -4721,7 +4851,7 @@ private fun EditorScreen(
                                             previewEndMs = null
                                             updateDraft { it.copy(finalPreviewEnabled = enabled) }
                                             if (enabled) {
-                                                EditorMath.nextFinalTime(finalIntervals, player.currentPosition)
+                                                EditorMath.nextFinalTime(finalIntervals, recordings.position(player))
                                                     ?.let(::seekTo)
                                             }
                                         },
@@ -4818,7 +4948,7 @@ private fun EditorScreen(
                                 saveAndRelink()
                             },
                         ) {
-                            Text(if (savingBeforeRelink) "Saving edits…" else if (relinkingSource) "Validating…" else "Re-link video")
+                            Text(if (savingBeforeRelink) "Saving edits…" else if (relinkingSource) "Validating…" else if (project.source.recordings.isNotEmpty()) "Re-link all ${project.source.recordings.size} videos" else "Re-link video")
                         }
                     }
                 }
@@ -4854,7 +4984,7 @@ private fun EditorScreen(
                             previewEndMs = null
                             updateDraft { it.copy(finalPreviewEnabled = enabled) }
                             if (enabled) {
-                                EditorMath.nextFinalTime(finalIntervals, player.currentPosition)?.let(::seekTo)
+                                EditorMath.nextFinalTime(finalIntervals, recordings.position(player))?.let(::seekTo)
                             }
                         },
                     )
@@ -7570,10 +7700,14 @@ private fun createModelFeedback(
     intervals: List<FinalCutInterval>,
 ): String {
     val analysis = ModelFeedbackExporter.loadAnalysis(context, project)
-    val fingerprint = ModelFeedbackExporter.sourceFingerprint(context, project)
-        ?: project.source.sampledFingerprint
+    val source = project.source
+    val portable = if (source.recordings.isEmpty() && RecordingTimeline.isPlaylist(source.uri)) {
+        source.copy(recordings = RecordingTimeline.identities(context, Uri.parse(source.uri)))
+    } else source
+    val fingerprint = if (portable.recordings.isNotEmpty()) null else
+        ModelFeedbackExporter.sourceFingerprint(context, project) ?: source.sampledFingerprint
     return ModelFeedbackExporter.createBundle(
-        project,
+        project.copy(source = portable),
         draft,
         intervals,
         analysis,

@@ -407,6 +407,7 @@ export function importModelFeedbackProject(
   );
   const analysis = analysisFromFeedback(feedback);
   const source = {
+    ...(feedback.source.recordings && { recordings: feedback.source.recordings }),
     name: feedback.source.file.name,
     size: feedback.source.file.sizeBytes,
     lastModified: feedback.source.file.lastModifiedMs,

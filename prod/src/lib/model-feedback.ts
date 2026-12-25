@@ -1,3 +1,4 @@
+import type { RecordingIdentity } from "./on-device/recording-list.ts";
 import {
   type CutDraft,
   DEFAULT_SUPPRESSION_SCOPE,
@@ -62,6 +63,7 @@ export type ModelFeedbackBundle = {
     projectId: string;
     analysisId: string;
     timelineCoordinates: "seconds-from-start-of-source";
+    recordings?: RecordingIdentity[];
     file: {
       name: string;
       sizeBytes: number;
@@ -332,6 +334,7 @@ export function createModelFeedbackBundle(
       projectId: analysis.recordingId,
       analysisId: analysis.id,
       timelineCoordinates: "seconds-from-start-of-source",
+      ...(analysis.source.recordings && { recordings: analysis.source.recordings }),
       file: {
         name: analysis.source.name,
         sizeBytes: analysis.source.size,

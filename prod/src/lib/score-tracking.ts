@@ -561,20 +561,16 @@ export function setPreviousPointIgnored(
 export function removeServeMarker(
   scoreTracking: ScoreTracking,
   markerId: string,
+  rallyId?: string,
 ): ScoreTracking {
-  const removed = scoreTracking.serveMarkers.find(
-    (marker) => marker.id === markerId,
-  );
-  return {
-    ...scoreTracking,
-    serveMarkers: scoreTracking.serveMarkers.filter(
-      (marker) => marker.id !== markerId,
-    ),
-    removedModelMarkerIds:
-      removed?.origin === "model"
-        ? [...new Set([...scoreTracking.removedModelMarkerIds, markerId])]
-        : scoreTracking.removedModelMarkerIds,
-  };
+  const removed = scoreTracking.serveMarkers.find(marker => marker.id === markerId);
+  if (!removed) return scoreTracking;
+  const serveMarkers = scoreTracking.serveMarkers.filter(marker => marker.id !== markerId);
+  const ids = new Set(scoreTracking.removedModelMarkerIds);
+  if (removed.origin === "model") ids.add(markerId);
+  const target = removed.rallyId ?? rallyId;
+  if (target && !serveMarkers.some(marker => marker.rallyId === target)) ids.add(`serve-${target}`);
+  return { ...scoreTracking, serveMarkers, removedModelMarkerIds: [...ids] };
 }
 
 export function addSideSwitchMarker(

@@ -108,6 +108,8 @@ internal object ScoreReducer {
             val candidate = storedCandidate.withNeuralRallyRecovery()
             val id = "serve-${candidate.id}"
             val existing = existingByRally[candidate.id]
+            // The user may have supplied a side while the model result was unavailable.
+            if (existing?.origin == ServeMarkerOrigin.MANUAL) return@forEach
             val wasCorrected = existing?.modelSide != null && existing.side != existing.modelSide
             if (candidate.verdict == ServingSideVerdict.NOT_SERVE && !wasCorrected) {
                 return@forEach
@@ -276,9 +278,12 @@ internal object ScoreReducer {
         val removed = tracking.serveMarkers.firstOrNull { it.id == markerId }
         return tracking.copy(
             serveMarkers = tracking.serveMarkers.filterNot { it.id == markerId },
-            removedModelMarkerIds = if (removed?.origin == ServeMarkerOrigin.MODEL) {
-                tracking.removedModelMarkerIds + markerId
-            } else tracking.removedModelMarkerIds,
+            removedModelMarkerIds = when {
+                removed?.origin == ServeMarkerOrigin.MODEL -> tracking.removedModelMarkerIds + markerId
+                removed?.rallyId != null && tracking.serveMarkers.none { it.id == "serve-${removed.rallyId}" } ->
+                    tracking.removedModelMarkerIds + "serve-${removed.rallyId}"
+                else -> tracking.removedModelMarkerIds
+            },
         )
     }
 

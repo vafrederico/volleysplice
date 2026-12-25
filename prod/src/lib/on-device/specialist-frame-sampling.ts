@@ -1,4 +1,4 @@
-import { createSparseVideoSource } from "./sparse-video-source.ts";
+import { recordingSource } from "./recording-samples.ts";
 
 import type { OpenedMedia } from "./media.ts";
 import {
@@ -87,7 +87,7 @@ export async function sampleSpecialistFramesSequentially(
     servingSide: new Map(),
     sideSwitch: new Map(),
   };
-  const sink = createSparseVideoSource(media.videoTrack, requested, media.decoderAcceleration, signal);
+  const sink = recordingSource(media, requested, media.decoderAcceleration, signal);
   const iterator = samplesAtTimestampsFromSequentialPass(
     sink,
     requested,

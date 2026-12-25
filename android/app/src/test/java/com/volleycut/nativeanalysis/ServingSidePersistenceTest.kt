@@ -34,6 +34,47 @@ class ServingSidePersistenceTest {
     }
 
     @Test
+    fun recordingOffsetsSurviveCacheValidationWithoutAcceptingChangedBoundaries() {
+        val base = jointProject(RallyModels.RECALL)
+        val input = requireNotNull(base.servingSide)
+        val cut = base.ranges.single().copy(endMs = 18_123)
+        val playlist = base.copy(
+            source = base.source.copy(uri = "volleysplice-recordings://local/12998/a/104034/b"),
+            media = AnalysisTypes.MediaInfo(117.032, 1920, 1080, 0, "video/avc", "audio/mp4a-latm"),
+            analysisWindow = AnalysisTypes.AnalysisWindow(0.0, 117.032),
+            ranges = listOf(cut),
+        )
+        fun restore(end: Double): NativeProject {
+            val output = input.copy(candidates = listOf(input.candidates.single().copy(intervalEnd = end)))
+            val project = playlist.copy(servingSide = output, servingSideCacheIdentity = ServingSideCache.identity(playlist))
+            return NativeProjectStore.normalizeStored(requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(project))))
+        }
+        val restored = restore(12.998 + 5.125)
+        assertEquals(ServingSideAnalysisStatus.READY, restored.servingSideStatus)
+        assertEquals(18.123, requireNotNull(restored.servingSide).candidates.single().intervalEnd, 0.0)
+        assertEquals(ServingSideAnalysisStatus.NOT_RUN, restore(18.124).servingSideStatus)
+    }
+
+    @Test
+    fun fractionalWebBoundsAreCheckedBeforeConversionToNativeMilliseconds() {
+        val project = jointProject(RallyModels.RECALL)
+        val draft = EditorMath.newDraft(requireNotNull(project.editorSeed()))
+        val bundle = ModelFeedbackExporter.createBundle(project, draft, EditorMath.finalIntervals(draft), null, null)
+        val inference = bundle.getJSONObject("initialInference")
+        val range = inference.getJSONArray("ranges").getJSONObject(0)
+        val interval = inference.getJSONObject("servingSide").getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("interval")
+        val end = range.getDouble("end") - 0.0004
+        range.put("end", end)
+        interval.put("end", end)
+        val imported = ModelFeedbackImporter.parse(bundle.toString()).project
+        assertEquals(project.ranges, imported.ranges)
+        assertEquals(project.servingSide!!.candidates, imported.servingSide!!.candidates)
+        interval.put("end", end - 0.00001)
+        assertTrue(runCatching { ModelFeedbackImporter.parse(bundle.toString()) }.isFailure)
+    }
+
+    @Test
     fun jointFeaturesAndEditedMarkersSurviveProjectAndFeedbackForEveryRallyModel() {
         val manifest = Files.readString(repositoryRoot().resolve("models/serving-side/joint-v1/manifest.json"))
         val digest = java.security.MessageDigest.getInstance("SHA-256")

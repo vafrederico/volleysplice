@@ -60,7 +60,7 @@ struct SavedProjectMenuItems: View {
 
 struct NewProjectWorkspace: View {
     @ObservedObject var model: WorkspaceModel
-    let chooseVideo: () -> Void, openSaved: () -> Void
+    let chooseVideo: (Bool) -> Void, openSaved: () -> Void
     @State private var settings = false
     @State private var awaitingAnalysis = false
     @AppStorage(GuidedTourStore.key) private var tourState = ""
@@ -77,7 +77,7 @@ struct NewProjectWorkspace: View {
                                 Button("Back to video setup") { awaitingAnalysis = false }
                                     .font(.system(size: 12)).frame(maxWidth: .infinity, minHeight: 40)
                             } else {
-                                intro
+                                if model.pendingClips.isEmpty { intro }
                                 sourceSetup(desktop: desktop)
                             }
                             VolleySpliceLegalFooter()
@@ -163,51 +163,87 @@ struct NewProjectWorkspace: View {
             Text(label).font(.system(size: 11, weight: .semibold))
         }.frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).padding(.horizontal, 10)
     }
+    private var recordingOrder: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Playback order").font(.headline)
+            ForEach(model.pendingClips.indices, id: \.self) { index in
+                Divider()
+                HStack(spacing: 2) {
+                    Text("\(index + 1)").monospacedDigit().foregroundStyle(SetupPalette.muted).frame(minWidth: 22)
+                    Text(model.pendingClips[index].filename).lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Button { model.pendingClips.swapAt(index, index - 1) } label: {
+                        Image(systemName: "chevron.up").frame(width: 40, height: 44)
+                    }.accessibilityLabel("Move video \(index + 1) up").disabled(index == 0)
+                    Button { model.pendingClips.swapAt(index, index + 1) } label: {
+                        Image(systemName: "chevron.down").frame(width: 40, height: 44)
+                    }.accessibilityLabel("Move video \(index + 1) down").disabled(index + 1 == model.pendingClips.count)
+                    Button { model.removeClip(index) } label: {
+                        Image(systemName: "xmark").frame(width: 40, height: 44)
+                    }.accessibilityLabel("Remove video \(index + 1)")
+                }.font(.system(size: 14, weight: .medium))
+            }
+            Divider()
+            Button { chooseVideo(true) } label: { Label("Add videos", systemImage: "plus") }
+                .frame(maxWidth: .infinity, minHeight: 44).guidedTourTarget("setup-source")
+            Text("Keep these originals available. Only export creates a combined video.")
+                .font(.footnote).foregroundStyle(SetupPalette.muted)
+            Button("Use \(model.pendingClips.count) videos", action: model.joinClips)
+                .buttonStyle(SetupActionButtonStyle(primary: true)).accessibilityIdentifier("joinRecordings")
+            Button("Start over", action: model.beginNewProject).frame(maxWidth: .infinity, minHeight: 40)
+        }.disabled(model.busy)
+    }
     private func sourceSetup(desktop: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("STEP 1 OF 3").font(.system(size: 11, weight: .bold)).foregroundStyle(SetupPalette.orange)
-            Text(model.sourceName ?? "Choose your game video").font(.headline).fixedSize(horizontal: false, vertical: true)
-            if model.sourceAccess?.photo != nil {
-                Text("Linked to the original recording in Camera Roll. Photos trims and filters are not applied.")
-                    .font(.footnote).foregroundStyle(SetupPalette.muted).accessibilityIdentifier("photoSourceLinked")
-            }
-            Text(model.media == nil ? "Pick a video from this device. Nothing will be uploaded." : "Ready to set up · your video stays on this device.")
-                .font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
-            Button(model.media == nil ? "Choose video" : "Choose a different video", action: chooseVideo)
-                .buttonStyle(SetupActionButtonStyle(primary: model.media == nil))
-                .disabled(model.busy).accessibilityIdentifier("chooseRecording").guidedTourTarget("setup-source")
-            if let media = model.media {
-                SetupGameWindow(player: model.player, duration: media.duration, sourceID: model.sourceName ?? "",
-                    start: $model.start, end: $model.end, desktop: desktop, enabled: !model.busy)
-                    .guidedTourTarget("setup-window")
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker("Rally detection", selection: $model.rallyModel) {
-                        ForEach(RallyModel.allCases, id: \.self) { option in
-                            Text(option.displayName).tag(option)
-                        }
-                    }.pickerStyle(.menu).accessibilityIdentifier("rallyModelSelector")
-                    Text(model.rallyModel.detail).font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
-                    if model.project != nil {
-                        Text("Running analysis again creates a separate project. Your current edits stay saved.")
-                            .font(.system(size: 11)).foregroundStyle(SetupPalette.muted)
-                    }
-                }.padding(10).overlay(RoundedRectangle(cornerRadius: 6).stroke(SetupPalette.rail)).disabled(model.busy)
-                Toggle(isOn: $model.generateSideSwitchMarkers) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Teams change court sides").font(.system(size: 13, weight: .semibold))
-                        Text("VolleySplice will find side switches for the optional scoreboard.").font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
-                    }
-                }.padding(10).overlay(RoundedRectangle(cornerRadius: 6).stroke(SetupPalette.rail))
-                    .disabled(model.busy).accessibilityIdentifier("generateSideSwitchMarkers")
-                Button("Find the rallies") { model.player.pause(); model.analyze(); awaitingAnalysis = model.error == nil }
-                    .buttonStyle(SetupActionButtonStyle(primary: true))
-                    .disabled(model.busy || !model.start.isFinite || !model.end.isFinite || model.end - model.start < 1)
-                    .accessibilityIdentifier("analyzeRecording").guidedTourTarget("setup-create")
-                Text("This may take a while for a long video. You can review another project while it runs.")
-                    .font(.system(size: 11)).foregroundStyle(SetupPalette.muted)
+            if !model.pendingClips.isEmpty {
+                recordingOrder
             } else {
-                Button("Open saved projects", action: openSaved).font(.system(size: 12))
-                    .frame(maxWidth: .infinity, minHeight: 40).accessibilityIdentifier("openSavedProjects")
+                Text(model.sourceName ?? "Choose your game video").font(.headline).fixedSize(horizontal: false, vertical: true)
+                if model.sourceAccess?.photo != nil {
+                    Text("Linked to the original recording in Camera Roll. Photos trims and filters are not applied.")
+                        .font(.footnote).foregroundStyle(SetupPalette.muted).accessibilityIdentifier("photoSourceLinked")
+                }
+                Text(model.media == nil ? "Choose one video or select several in playback order." : "Ready to set up · your video stays on this device.")
+                    .font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
+                Button(model.media == nil ? "Choose video" : "Choose a different video", action: { chooseVideo(false) })
+                    .buttonStyle(SetupActionButtonStyle(primary: model.media == nil))
+                    .disabled(model.busy).accessibilityIdentifier("chooseRecording").guidedTourTarget("setup-source")
+                if let media = model.media {
+                    Button { chooseVideo(true) } label: { Label("Add videos", systemImage: "plus") }
+                        .frame(maxWidth: .infinity, minHeight: 42).disabled(model.busy)
+                    SetupGameWindow(player: model.player, duration: media.duration, sourceID: model.sourceName ?? "",
+                        start: $model.start, end: $model.end, desktop: desktop, enabled: !model.busy)
+                        .guidedTourTarget("setup-window")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Rally detection", selection: $model.rallyModel) {
+                            ForEach(RallyModel.allCases, id: \.self) { option in
+                                Text(option.displayName).tag(option)
+                            }
+                        }.pickerStyle(.menu).accessibilityIdentifier("rallyModelSelector")
+                        Text(model.rallyModel.detail).font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
+                        if model.project != nil {
+                            Text("Running analysis again creates a separate project. Your current edits stay saved.")
+                                .font(.system(size: 11)).foregroundStyle(SetupPalette.muted)
+                        }
+                    }.padding(10).overlay(RoundedRectangle(cornerRadius: 6).stroke(SetupPalette.rail)).disabled(model.busy)
+                    Toggle(isOn: $model.generateSideSwitchMarkers) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Teams change court sides").font(.system(size: 13, weight: .semibold))
+                            Text("VolleySplice will find side switches for the optional scoreboard.").font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
+                        }
+                    }.padding(10).overlay(RoundedRectangle(cornerRadius: 6).stroke(SetupPalette.rail))
+                        .disabled(model.busy).accessibilityIdentifier("generateSideSwitchMarkers")
+                    Button("Find the rallies") { model.player.pause(); model.analyze(); awaitingAnalysis = model.error == nil }
+                        .buttonStyle(SetupActionButtonStyle(primary: true))
+                        .disabled(model.busy || !model.start.isFinite || !model.end.isFinite || model.end - model.start < 1)
+                        .accessibilityIdentifier("analyzeRecording").guidedTourTarget("setup-create")
+                    Text("This may take a while for a long video. You can review another project while it runs.")
+                        .font(.system(size: 11)).foregroundStyle(SetupPalette.muted)
+                } else {
+                    Button("Open saved projects", action: openSaved).font(.system(size: 12))
+                        .frame(maxWidth: .infinity, minHeight: 40).accessibilityIdentifier("openSavedProjects")
+                }
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(SetupPalette.rail))

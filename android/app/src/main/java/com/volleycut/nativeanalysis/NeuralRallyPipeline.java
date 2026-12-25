@@ -23,6 +23,14 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
     final JSONObject report=new JSONObject();
     private NeuralRallyScores scores;
     NeuralRallyScores scores() { return scores; }
+    // A playlist keeps only one temporal context window between decoders.
+    record Tail(double[] times, float[] features) {}
+    private boolean playlist;
+    private Tail previous, tail;
+    private AnalysisTypes.Interval crossing;
+    void continueFrom(Tail previous) { this.playlist = true; this.previous = previous; }
+    Tail tail() { return tail; }
+    AnalysisTypes.Interval crossing() { return crossing; }
     private SharedEmbeddingConsumer shared;
     record Embedding(double[] times, FloatBuffer tokens) {}
     private Embedding servingEmbedding;
@@ -233,6 +241,19 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
                 float[] probabilities=new float[n*4];
                 try(OrtSession temporal=env.createSession(model("-tcn-dynamic-fp32.onnx").toString(),options)) {
                     profile.put("neural/temporal_load",ms(stage));stage=System.nanoTime();
+                    if (playlist) {
+                        int rows = Math.min(n, 62);
+                        if (previous != null) {
+                            float[] head = fuse(times, contextual, tokens, qualityArr, meanArr, stdArr,
+                                    0, rows, tokenDim, mobile, samples, sampleStart);
+                            crossing = crossingInterval(env, temporal, previous, times, head, dimension,
+                                    config.getJSONObject("decoder"));
+                        }
+                        double[] offsets = Arrays.copyOfRange(times, n - rows, n);
+                        for (int i = 0; i < rows; i++) offsets[i] -= duration;
+                        tail = new Tail(offsets, fuse(times, contextual, tokens, qualityArr, meanArr, stdArr,
+                                n - rows, n, tokenDim, mobile, samples, sampleStart));
+                    }
                     for(int core=0;core<n;core+=128) {
                         int end=Math.min(n,core+128),left=Math.max(0,core-62),right=Math.min(n,end+62),count=right-left;
                         checkCancelled();
@@ -261,6 +282,32 @@ final class NeuralRallyPipeline implements AnalysisEngine.RallyOverride, Closeab
             }
         }catch(Exception error){throw new IOException("Neural pipeline failed",error);}
     }
+    // Re-evaluate the cut with the same temporal network and decoder used within a file.
+    // The start of the second recording is time zero in this local window.
+    private static AnalysisTypes.Interval crossingInterval(OrtEnvironment env, OrtSession temporal, Tail previous,
+            double[] times, float[] head, int dimension, JSONObject decoder) throws OrtException, JSONException {
+        int before = previous.times.length, after = head.length / dimension;
+        double[] joined = Arrays.copyOf(previous.times, before + after);
+        System.arraycopy(times, 0, joined, before, after);
+        FloatBuffer features = FloatBuffer.allocate(joined.length * dimension);
+        features.put(previous.features).put(head).rewind();
+        float[] scores = new float[joined.length * 4];
+        try (OnnxTensor input = OnnxTensor.createTensor(env, features, new long[]{1, joined.length, dimension});
+             OrtSession.Result result = temporal.run(Map.of("features", input))) {
+            FloatBuffer logits = ((OnnxTensor) result.get(0)).getFloatBuffer();
+            for (int i = 0; i < scores.length; i++) scores[i] = (float) (1 / (1 + Math.exp(-logits.get(i))));
+        }
+        double origin = joined[0];
+        for (int i = 0; i < joined.length; i++) joined[i] -= origin;
+        for (AnalysisTypes.Interval interval : decode(joined, scores, joined[joined.length - 1] + .125, decoder)) {
+            if (interval.start() + origin < 0 && interval.end() + origin > 0) {
+                return new AnalysisTypes.Interval(interval.start() + origin, interval.end() + origin,
+                        interval.confidence(), interval.agreement());
+            }
+        }
+        return null;
+    }
+
     static float[] fuse(double[] times,float[] contextual,FloatBuffer tokens,float[][] qualityArr,
             double[] meanArr,double[] stdArr,int left,int right,int tokenDim,boolean mobile,int samples,
             double sampleStart) throws IOException {

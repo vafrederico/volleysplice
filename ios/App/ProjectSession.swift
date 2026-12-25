@@ -14,12 +14,13 @@ enum ProjectSession {
         }
         var project = ProjectDocument(sourceName: sourceURL.lastPathComponent, durationMs: ms(result.media.duration), gameWindow: window, draft: draft)
         let properties = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        let source = ProjectArchive.source(projectId: project.id, name: sourceURL.lastPathComponent,
+        var source = ProjectArchive.source(projectId: project.id, name: sourceURL.lastPathComponent,
             sizeBytes: Int64(properties.fileSize ?? 0), lastModifiedMs: Int64((properties.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000),
             fingerprint: try ProjectArchive.sampledFingerprint(url: sourceURL), duration: result.media.duration,
             width: result.media.width, height: result.media.height, rotation: result.media.rotation,
             videoCodec: result.media.videoCodec ?? "unknown", audioCodec: result.media.audioCodec,
             gameWindow: window, roi: [result.roi.x, result.roi.y, result.roi.width, result.roi.height], rallyModel: rallyModel)
+        if let list = try RecordingTimeline.manifest(sourceURL) { source["recordings"] = list }
         var inference = ProjectArchive.initialInference(ranges: draft.cuts, rallyModel: rallyModel)
         if !rallyModel.isNeural {
             inference["productionComponents"] = .object([

@@ -11,6 +11,51 @@ final class RallyReviewTests: XCTestCase {
     private func presentation(_ draft: EditorDraft, cleanup: [SuppressionRegion] = []) -> EditorPresentation {
         .init(draft: draft, suggestions: cleanup, bounds: bounds, durationMs: bounds.endMs)
     }
+    func testRejectingServeKeepsOverlappingRalliesSeparateAfterReopening() throws {
+        var draft = EditorDraft(sourceRevision: "fixture", cuts: [
+            cut("A", 1000, 5000), cut("B", 5500, 9000), cut("C", 20000, 23000)])
+        draft.cuts[0].keepEndMs = 5700
+        draft.cuts[1].keepStartMs = 4800
+        draft.reviewedCutIds = ["A", "C"]
+        let score = ScoreTracking(enabled: true, serveMarkers: [
+            .init(id: "serve-A", timestampMs: 1000, side: .near, origin: .model, rallyId: "A"),
+            .init(id: "serve-B", timestampMs: 5500, side: .review, origin: .model, rallyId: "B"),
+            .init(id: "serve-C", timestampMs: 20000, side: .far, origin: .model, rallyId: "C")])
+        draft.scoreTracking = try score.jsonValue()
+        let before = presentation(draft)
+        XCTAssertEqual(before.groups.map(\.id), ["A", "B", "C"])
+        let target = before.groups[1]
+        var navigation = RallyDeckNavigation()
+        navigation.selectInBrowser(target)
+        XCTAssertEqual(navigation.selectedId, "B")
+        XCTAssertEqual(navigation.listCenterId, "B")
+        draft = RallyReview.decide(draft, rally: target, cleanup: [], keep: true)
+        draft.scoreTracking = try ScoreReducer.removeServe(score, markerId: "serve-B").jsonValue()
+        let reopened = presentation(try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(draft)))
+        XCTAssertEqual(reopened.groups.map(\.id), ["A", "B", "C"])
+        XCTAssertTrue(reopened.pendingConfidenceIds.isEmpty)
+        XCTAssertEqual(reopened.score.serveMarkers, score.serveMarkers.filter { $0.rallyId != "B" })
+        XCTAssertEqual(before.groups.map { RallyReview.noServeSelected(for: $0, tracking: reopened.score, candidates: []) },
+                       [false, true, false])
+    }
+
+    func testMissingServeIsNeutralUntilExplicitDecisionOrModelRejection() throws {
+        let rally = EditableRallyGroup(cuts: [cut("B", 5500, 9000)])
+        let score = ScoreTracking(enabled: true)
+        XCTAssertFalse(RallyReview.noServeSelected(for: rally, tracking: score, candidates: []))
+        var candidate: JSONValue = .object(["id": .string("B"), "verdict": .string("not-serve")])
+        XCTAssertTrue(RallyReview.noServeSelected(for: rally, tracking: score, candidates: [candidate]))
+        candidate["interval"] = .object(["agreement": .string("neural")])
+        XCTAssertFalse(RallyReview.noServeSelected(for: rally, tracking: score, candidates: [candidate]))
+        let manual = ScoreReducer.addServe(score, timestampMs: 5500, side: .near, rallyId: rally.id)
+        let predictions = ServingSideOutput(candidates: [
+            .init(id: "B", anchor: 5.5, intervalEnd: 9, side: .far, verdict: .far)])
+        XCTAssertEqual(try ScoreReducer.seedModelMarkers(manual, output: predictions).serveMarkers, manual.serveMarkers)
+        let rejected = ScoreReducer.removeServe(manual, markerId: try XCTUnwrap(manual.serveMarkers.first?.id))
+        XCTAssertTrue(RallyReview.noServeSelected(for: rally, tracking: rejected, candidates: []))
+        XCTAssertTrue(try ScoreReducer.seedModelMarkers(rejected, output: predictions).serveMarkers.isEmpty)
+    }
+
     func testDecisionSelectionFollowsRallyAcrossServeOnlyAndClipReviews() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [
             .init(id: "ready", coreStartMs: 1_000, coreEndMs: 4_000),

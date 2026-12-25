@@ -42,6 +42,7 @@ internal data class ProjectSource(
     val lastModified: Long,
     val mimeType: String,
     val sampledFingerprint: String? = null,
+    val recordings: List<RecordingIdentity> = emptyList(),
 )
 
 internal data class NativeProject(
@@ -253,7 +254,7 @@ internal object NativeProjectStore {
 
     @Synchronized
     fun complete(context: Context, id: String, result: AnalysisTypes.AnalysisResult,
-                 neuralScores: NeuralRallyScores? = null): NativeProject? {
+                 neuralScores: NeuralRallyScores? = null, parts: List<RecordingAnalysis> = emptyList()): NativeProject? {
         val current = get(context, id) ?: return null
         require(neuralScores == null || neuralScores.modelId == current.modelId)
         val completed = current.copy(
@@ -297,11 +298,13 @@ internal object NativeProjectStore {
             cacheMode = NativeFeatureCache.Mode.USE.wireName(),
             analysisMeasurements = replaceAnalysisMeasurement(
                 current.analysisMeasurements,
-                AnalysisRunMeasurements.fromResult(result),
+                if (parts.size > 1) AnalysisRunMeasurements.fromRecordings(parts)
+                else AnalysisRunMeasurements.fromResult(result),
             ),
             error = null,
             updatedAtMs = System.currentTimeMillis(),
-        ).withServingSideCacheIdentity()
+        ).let { if (parts.isNotEmpty() && RecordingTimeline.isPlaylist(Uri.parse(current.source.uri))) it.onTimeline(current, parts) else it }
+            .withServingSideCacheIdentity()
         return completed.also {
             save(context, it)
             EditorProjectStore.save(context, checkNotNull(it.editorSeed()))
@@ -371,9 +374,9 @@ internal object NativeProjectStore {
     }
 
     fun sourceAvailable(context: Context, project: NativeProject): Boolean = runCatching {
-        context.contentResolver.openFileDescriptor(Uri.parse(project.source.uri), "r")?.use {
-            it.fileDescriptor.valid()
-        } == true
+        RecordingTimeline.parts(Uri.parse(project.source.uri)).all { part ->
+            context.contentResolver.openFileDescriptor(part.uri, "r")?.use { it.fileDescriptor.valid() } == true
+        }
     }.getOrDefault(false)
 
     internal fun replacementMismatch(
@@ -381,6 +384,12 @@ internal object NativeProjectStore {
         replacement: ProjectSource,
         replacementMedia: AnalysisTypes.MediaInfo,
     ): String? = when {
+        project.source.recordings.isNotEmpty() -> {
+            val expected = project.source.recordings
+            if (expected.size != replacement.recordings.size || expected.zip(replacement.recordings).any { (a, b) ->
+                a.sampledFingerprint != b.sampledFingerprint || kotlin.math.abs(a.durationMs - b.durationMs) > 50
+            }) "Choose the original recordings for this project." else null
+        }
         project.source.size >= 0 && replacement.size >= 0 &&
             project.source.size != replacement.size ->
             "That file has a different byte size from the original recording."
@@ -409,7 +418,7 @@ internal object NativeProjectStore {
         replacementMismatch(project, replacement, replacementMedia)?.let {
             throw IllegalArgumentException(it)
         }
-        project.source.sampledFingerprint?.let { expected ->
+        project.source.sampledFingerprint?.takeIf { project.source.recordings.isEmpty() }?.let { expected ->
             val actual = ModelFeedbackExporter.sourceFingerprint(
                 context,
                 project.copy(source = replacement),
@@ -424,8 +433,9 @@ internal object NativeProjectStore {
             // explicit relink, then move into their own review identity too.
             draftNamespace = project.draftNamespace ?: project.id.takeIf { it.startsWith("import-") },
             source = replacement.copy(
-                sampledFingerprint = project.source.sampledFingerprint
-                    ?: replacement.sampledFingerprint,
+                sampledFingerprint = if (replacement.recordings.isEmpty()) project.source.sampledFingerprint
+                    ?: replacement.sampledFingerprint else null,
+                recordings = project.source.recordings.ifEmpty { replacement.recordings },
             ),
             featureCacheSource = project.featureCacheSource ?: project.source,
             updatedAtMs = System.currentTimeMillis(),
@@ -451,6 +461,12 @@ internal object NativeProjectStore {
     }
 
     fun source(context: Context, uri: Uri, fallbackName: String): ProjectSource {
+        if (RecordingTimeline.isPlaylist(uri)) {
+            val parts = RecordingTimeline.parts(uri)
+            val first = source(context, parts.first().uri, fallbackName)
+            return ProjectSource(uri.toString(), "${first.name.substringBeforeLast('.')} + ${parts.size - 1} more",
+                -1, -1, "application/vnd.volleysplice.recordings", recordings = RecordingTimeline.identities(context, uri))
+        }
         var name = fallbackName
         var size = -1L
         var modified = -1L
@@ -654,7 +670,7 @@ internal object NativeProjectStore {
     ): String {
         val analysisWindow = AnalysisTypes.AnalysisWindow.normalize(requestedWindow, durationSeconds)
         val sourceIdentity = listOf(
-            source.name,
+            if (source.uri.startsWith("volleysplice-recordings:")) source.uri else source.name,
             source.size.toString(),
             normalizedModified(source.lastModified).toString(),
             durationSeconds.toString(),
@@ -680,14 +696,7 @@ internal object NativeProjectStore {
         put("version", VERSION)
         put("id", project.id)
         put("draftNamespace", project.draftNamespace ?: JSONObject.NULL)
-        put("source", JSONObject().apply {
-            put("uri", project.source.uri)
-            put("name", project.source.name)
-            put("size", project.source.size)
-            put("lastModified", project.source.lastModified)
-            put("mimeType", project.source.mimeType)
-            put("sampledFingerprint", project.source.sampledFingerprint ?: JSONObject.NULL)
-        })
+        put("source", encodeSource(project.source))
         put("featureCacheSource", project.featureCacheSource?.let(::encodeSource) ?: JSONObject.NULL)
         put("media", JSONObject().apply {
             put("durationSeconds", project.media.durationSeconds())
@@ -762,15 +771,7 @@ internal object NativeProjectStore {
         val project = NativeProject(
             id = json.getString("id"),
             draftNamespace = if (json.isNull("draftNamespace")) null else json.getString("draftNamespace"),
-            source = ProjectSource(
-                uri = sourceJson.getString("uri"),
-                name = sourceJson.getString("name"),
-                size = sourceJson.optLong("size", -1),
-                lastModified = sourceJson.optLong("lastModified", -1),
-                mimeType = sourceJson.optString("mimeType"),
-                sampledFingerprint = if (sourceJson.isNull("sampledFingerprint")) null
-                    else sourceJson.optString("sampledFingerprint").takeIf(String::isNotBlank),
-            ),
+            source = decodeSource(sourceJson),
             featureCacheSource = featureCacheSource,
             media = AnalysisTypes.MediaInfo(
                 mediaJson.getDouble("durationSeconds"),
@@ -870,8 +871,19 @@ internal object NativeProjectStore {
             project.analysisWindow,
             project.media.durationSeconds(),
         )
-        val normalized = if (analysisWindow == project.analysisWindow) project
-            else project.copy(analysisWindow = analysisWindow)
+        val normalized = if (project.servingSide != null && RecordingTimeline.isPlaylist(project.source.uri)) {
+            // Early playlists added offsets in seconds. Restore only floating-point
+            // roundoff before the usual strict identity, ID and boundary checks.
+            fun canonical(t: Double): Double {
+                val ms = secondsToMs(t) / 1000.0
+                return if (kotlin.math.abs(t - ms) <= 2 * Math.ulp(t)) ms else t
+            }
+            val candidates = project.servingSide.candidates.map { candidate ->
+                candidate.copy(anchor = canonical(candidate.anchor), intervalStart = canonical(candidate.intervalStart),
+                    intervalEnd = canonical(candidate.intervalEnd))
+            }
+            project.copy(analysisWindow = analysisWindow, servingSide = project.servingSide.copy(candidates = candidates))
+        } else if (analysisWindow == project.analysisWindow) project else project.copy(analysisWindow = analysisWindow)
         if (!RallyModels.isSupported(normalized.modelId)) return normalized.copy(
             status = ProjectStatus.ERROR,
             error = "This saved rally model is unavailable. Start a new analysis and choose a supported model.",
@@ -956,6 +968,7 @@ internal object NativeProjectStore {
         put("lastModified", source.lastModified)
         put("mimeType", source.mimeType)
         put("sampledFingerprint", source.sampledFingerprint ?: JSONObject.NULL)
+        putRecordings(source.recordings)
     }
 
     private fun NativeProject.withServingSideCacheIdentity(): NativeProject = copy(
@@ -1007,6 +1020,7 @@ internal object NativeProjectStore {
 
     private fun decodeSource(json: JSONObject) = ProjectSource(
         uri = json.getString("uri"),
+        recordings = RecordingIdentity.read(json),
         name = json.getString("name"),
         size = json.optLong("size", -1),
         lastModified = json.optLong("lastModified", -1),

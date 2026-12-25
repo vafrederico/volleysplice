@@ -6,13 +6,24 @@ import CryptoKit
 final class SourceVideoAccess: @unchecked Sendable {
     let url: URL
     let photo: PhotoVideoSelection?
-    var filename: String { photo?.filename ?? url.lastPathComponent }
-    private let scoped: Bool
-    init(_ url: URL) { self.url = url; photo = nil; scoped = url.startAccessingSecurityScopedResource() }
-    init(photo: PhotoVideoSelection) {
-        self.photo = photo; url = photo.asset.url; scoped = false
+    let clips: [SourceVideoAccess]
+    let composition: AVComposition?
+    var filename: String {
+        if let first = clips.first { return "\(first.filename) + \(clips.count - 1) more" }
+        return photo?.filename ?? url.lastPathComponent
     }
-    func playerItem() -> AVPlayerItem { AVPlayerItem(asset: photo?.asset ?? AVURLAsset(url: url)) }
+    private let scoped: Bool
+    init(_ url: URL, clips: [SourceVideoAccess] = [], composition: AVComposition? = nil) {
+        self.clips = clips; self.composition = composition
+        self.url = url; photo = nil; scoped = url.startAccessingSecurityScopedResource()
+    }
+    init(photo: PhotoVideoSelection) {
+        self.photo = photo; url = photo.asset.url; scoped = false; clips = []; composition = nil
+    }
+    func playerItem() -> AVPlayerItem { AVPlayerItem(asset: composition as AVAsset? ?? photo?.asset ?? AVURLAsset(url: url)) }
+    func describe() async throws -> MediaDescription {
+        try await RecordingTimeline.$current.withValue(self) { try await MediaDecoder.describe(url) }
+    }
     deinit { if scoped { url.stopAccessingSecurityScopedResource() } }
 }
 
@@ -64,7 +75,7 @@ actor SourceVideoLibrary {
         } catch { }
     }
 
-    func resolve(name: String, fingerprint: String?) async throws -> SourceVideoAccess {
+    func resolve(name: String, fingerprint: String?, allowTimeline: Bool = true) async throws -> SourceVideoAccess {
         try Task.checkCancellation()
         var candidates: [URL] = []
         if let fingerprint {
@@ -95,6 +106,11 @@ actor SourceVideoLibrary {
                 let actual = try await Self.inspect(access)
                 try Task.checkCancellation()
                 guard fingerprint == nil || actual == fingerprint else { continue }
+                if url.pathExtension == "vclist" {
+                    guard allowTimeline, url.deletingLastPathComponent().standardizedFileURL.path ==
+                        folder.appendingPathComponent("Timelines").standardizedFileURL.path else { continue }
+                    return try await RecordingTimeline.reopen(url, library: self)
+                }
                 remember(access, fingerprint: actual)
                 return access
             } catch is CancellationError { throw CancellationError() }
@@ -129,10 +145,20 @@ actor SourceVideoLibrary {
 }
 
 /// Providers may download an iCloud original as part of coordination. The app
-/// never creates its own video copy. Hold read coordination until work drains.
+/// reads each original in place, including every item on a timeline. Hold coordination until work drains.
 enum CoordinatedSourceRead {
+    private static func coordinate<T: Sendable>(_ clips: ArraySlice<SourceVideoAccess>,
+        operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard let clip = clips.first else { return try await operation() }
+        return try await perform(clip) { _ in try await coordinate(clips.dropFirst(), operation: operation) }
+    }
     static func perform<T: Sendable>(_ access: SourceVideoAccess,
         operation: @escaping @Sendable (URL) async throws -> T) async throws -> T {
+        if !access.clips.isEmpty {
+            return try await coordinate(access.clips[...]) {
+                try await RecordingTimeline.$current.withValue(access) { try await operation(access.url) }
+            }
+        }
         let lifetime = FileCoordinationLifetime<T>()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()

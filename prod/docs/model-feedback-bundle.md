@@ -91,6 +91,10 @@ All timestamps are in seconds from the start of the original video, even when on
 
 - `sampled-sha256-v1` = SHA-256 of an 8-byte little-endian file size, followed by the first 1 MiB and last 1 MiB of the file (or the entire file if <= 2 MiB).
 
+For multi-video projects, schema v3 adds an optional ordered `source.recordings` array. Each entry contains the original basename in `name`, the file's `sampledFingerprint` using the algorithm above, and the video track length in `durationMs` rounded to milliseconds. Array order defines playback order. All analysis and review times remain relative to the start of the complete timeline. No device paths, access permissions or video bytes are required in this list.
+
+When the list is present, use it to match the selected originals by fingerprint, check their durations and restore the saved order. The top-level `source.file` can describe a local playlist with a platform-specific fingerprint. A single matching playlist file cannot replace the original recordings.
+
 Because matching relies on this fingerprint, you can reconnect the same video even after renaming or copying it with a new timestamp. External scripts can verify the fingerprint and seek straight to any feature or range timestamp; video bytes are never embedded in the JSON.
 
 Backward compatibility:

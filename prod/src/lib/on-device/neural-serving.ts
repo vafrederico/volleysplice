@@ -1,4 +1,4 @@
-import { createSparseVideoSource } from "./sparse-video-source";
+import { recordingSource } from "./recording-samples";
 import { runtimeAssetUrl } from "../runtime-assets";
 import { parseNeuralConfig, parseNeuralManifest, verifiedAsset } from "./rally-model";
 import { applyNeuralServingDecision, neuralServingDecision, neuralServingSelection, parseNeuralServingManifest,
@@ -41,7 +41,7 @@ export async function inferNeuralServingSideOutput(media: OpenedMedia, roi: Norm
       const times = servingEmbeddingTimes(specialist.candidates.map(candidate => candidate.anchor), media.info.duration);
       embedding = { times, tokens: new Float32Array(times.length * 3840), quality: new Float32Array(times.length * 6) } satisfies EmbeddingSequence;
       const targets = Array.from(times);
-      const sink = createSparseVideoSource(media.videoTrack, targets, media.decoderAcceleration, signal);
+      const sink = recordingSource(media, targets, media.decoderAcceleration, signal);
       let row = 0;
       for await (const sample of nearestSamplesAtTimestampsFromSequentialPass(sink, targets, () => signal?.throwIfAborted(), media.info.duration)) {
         if (!sample) throw new Error("The video decoder omitted a serving-side image sample.");

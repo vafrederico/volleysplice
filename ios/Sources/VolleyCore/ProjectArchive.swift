@@ -320,6 +320,16 @@ public enum ProjectArchive {
         let suggestions = try suppressionRegions(bundle)
         let analysisBounds = TimeRange(startMs: try ms(bundle["source"]?["gameWindow"]?["start"], "game start"),
                                        endMs: try ms(bundle["source"]?["gameWindow"]?["end"], "game end"))
+        // Corrections use milliseconds. Enclose the rounded edges and the original
+        // submillisecond source ranges when re-exporting an imported project.
+        if let duration = bundle["source"]?["media"]?["duration"]?.double,
+           let start = bundle["source"]?["gameWindow"]?["start"]?.double,
+           let end = bundle["source"]?["gameWindow"]?["end"]?.double {
+            let roundedEnd = Double(analysisBounds.endMs) / 1000
+            bundle["source"]?["media"]?["duration"] = .number(max(duration, roundedEnd))
+            bundle["source"]?["gameWindow"]?["start"] = .number(min(start, Double(analysisBounds.startMs) / 1000))
+            bundle["source"]?["gameWindow"]?["end"] = .number(max(end, roundedEnd))
+        }
         let intervals = EditorMath.finalIntervals(draft, suppression: suggestions, bounds: analysisBounds)
         let keptIds = Set(intervals.flatMap(\.cutIds))
         let excluded = draft.cuts.filter { $0.origin == .inferred && (!$0.included || !keptIds.contains($0.id)) }.map(\.id).sorted()
@@ -413,11 +423,27 @@ public enum ProjectArchive {
     public static func importData(_ data: Data, expectedFeatureNames: [String]? = nil) throws -> ProjectDocument {
         try importBundle(JSONDecoder().decode(JSONValue.self, from: data), expectedFeatureNames: expectedFeatureNames)
     }
+    public static func validateRecordings(_ items: JSONValue, duration: Double) throws {
+        guard let list = items.array, list.count >= 2 else { throw ProjectError.invalid("Invalid recording list") }
+        var total = 0.0
+        for entry in list {
+            guard let name = entry["name"]?.string, ProcessingJob.isFilename(name),
+                  let fingerprint = entry["sampledFingerprint"]?.string,
+                  fingerprint.range(of: "^sampled-sha256-v1:[0-9a-f]{64}$", options: .regularExpression) != nil,
+                  let ms = entry["durationMs"]?.double, ms > 0, ms.rounded() == ms else {
+                throw ProjectError.invalid("Invalid original video identity")
+            }
+            total += ms
+        }
+        guard abs(total - duration * 1000) <= Double(list.count) else { throw ProjectError.invalid("Recording durations do not match the timeline") }
+    }
+
     public static func importBundle(_ bundle: JSONValue, expectedFeatureNames: [String]? = nil) throws -> ProjectDocument {
         guard bundle["schema"]?.string == "volleycut-model-feedback", bundle["schemaVersion"]?.double == 3 else { throw ProjectError.invalid("Choose a VolleySplice model-feedback schema v3 file") }
         let source = try required(bundle["source"], "source")
         guard source["timelineCoordinates"]?.string == "seconds-from-start-of-source", source["videoBytesIncluded"]?.bool == false else { throw ProjectError.invalid("Feedback must use the original source timeline without embedded video") }
         let duration = try number(source["media"]?["duration"], "duration")
+        if let list = source["recordings"] { try validateRecordings(list, duration: duration) }
         let start = try number(source["gameWindow"]?["start"], "game start")
         let end = try number(source["gameWindow"]?["end"], "game end")
         guard duration > 0, start >= 0, end > start, end <= duration,

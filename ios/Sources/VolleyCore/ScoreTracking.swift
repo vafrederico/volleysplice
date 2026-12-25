@@ -261,7 +261,7 @@ public enum ScoreReducer {
             let candidate = storedCandidate.withNeuralRallyRecovery()
             let id = "serve-\(candidate.id)", existing = existingByRally[candidate.id]
             let corrected = existing?.modelSide != nil && existing?.side != existing?.modelSide
-            if candidate.verdict == .notServe && !corrected { continue }
+            if existing?.origin == .manual || (candidate.verdict == .notServe && !corrected) { continue }
             let modelSide: ServingSide = (candidate.verdict == .near || candidate.verdict == .far) ? candidate.side : .review
             if usedIds(tracking).contains(id) { continue }
             tracking.serveMarkers.append(.init(id: id, timestampMs: try scoreMilliseconds(candidate.anchor),
@@ -330,9 +330,9 @@ public enum ScoreReducer {
         for index in 1..<10_000 { let id = String(format: "%@%03d", prefix, index); if !used.contains(id) { return id } }
         return prefix + String(Int64(Date().timeIntervalSince1970 * 1000))
     }
-    public static func addServe(_ tracking: ScoreTracking, timestampMs: Int64, side: ServingSide) -> ScoreTracking {
+    public static func addServe(_ tracking: ScoreTracking, timestampMs: Int64, side: ServingSide, rallyId: String? = nil) -> ScoreTracking {
         guard timestampMs >= 0 else { return tracking }; var result = tracking
-        result.serveMarkers.append(.init(id: nextMarkerId(prefix: "S", tracking: tracking), timestampMs: timestampMs, side: side))
+        result.serveMarkers.append(.init(id: nextMarkerId(prefix: "S", tracking: tracking), timestampMs: timestampMs, side: side, rallyId: rallyId))
         result.serveMarkers.sort(by: serveOrder); return result
     }
     public static func addSideSwitch(_ tracking: ScoreTracking, timestampMs: Int64, rallyId: String? = nil) -> ScoreTracking {
@@ -343,8 +343,13 @@ public enum ScoreReducer {
     }
     public static func removeServe(_ tracking: ScoreTracking, markerId: String) -> ScoreTracking {
         var result = tracking
-        if tracking.serveMarkers.first(where: { $0.id == markerId })?.origin == .model { result.removedModelMarkerIds.insert(markerId) }
-        result.serveMarkers.removeAll { $0.id == markerId }; return result
+        guard let marker = tracking.serveMarkers.first(where: { $0.id == markerId }) else { return result }
+        result.serveMarkers.removeAll { $0.id == markerId }
+        if marker.origin == .model { result.removedModelMarkerIds.insert(markerId) }
+        if let id = marker.rallyId, !result.serveMarkers.contains(where: { $0.rallyId == id }) {
+            result.removedModelMarkerIds.insert("serve-\(id)")
+        }
+        return result
     }
     public static func removeSideSwitch(_ tracking: ScoreTracking, markerId: String) -> ScoreTracking {
         var result = tracking

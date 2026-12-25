@@ -81,6 +81,12 @@ try {
     await act(async () => root.render(null));
     const project = structuredClone(baseProject);
     project.id += `-${scenario.name}`;
+    if (scenario.name === "source-edge") {
+      project.source.recordings = [
+        { name: "a.mp4", sampledFingerprint: "sampled-sha256-v1:" + "a".repeat(64), durationMs: 400 },
+        { name: "b.mp4", sampledFingerprint: "sampled-sha256-v1:" + "b".repeat(64), durationMs: 603 },
+      ];
+    }
     project.analysis.intervals[0].start = scenario.start;
     project.analysis.intervals[0].end = scenario.end;
     if (scenario.padding === 0) project.analysis.intervals.push({ ...project.analysis.intervals[0], id: "R002", start: .99, end: 1 });
@@ -113,6 +119,15 @@ try {
     const imported = (await store.listProjects()).find(p => p.importedFeedback?.originalProjectId === project.id);
     assert.equal(imported.reviewDraft.cuts[0].keepEnd, exported.corrections.correctedRanges[0].keepEnd);
     const reexported = await download();
+    assert.deepEqual(exported.source.recordings, project.source.recordings);
+    assert.deepEqual(imported.source.recordings, project.source.recordings);
+    assert.deepEqual(reexported.source.recordings, project.source.recordings);
+    if (project.source.recordings) {
+      const { importModelFeedbackProject } = await server.ssrLoadModule("/src/lib/model-feedback-import.ts");
+      const invalid = structuredClone(exported);
+      invalid.source.recordings[1].durationMs = 1;
+      assert.throws(() => importModelFeedbackProject(JSON.stringify(invalid)), /recordings/);
+    }
     assert.deepEqual(reexported.finalExportIntervals, exported.finalExportIntervals, "Save/open/save must preserve exact fractional bounds");
     assert.deepEqual(reexported.corrections.scoreTracking, exported.corrections.scoreTracking, "The core's serve and completed point remain included");
     assert.equal(document.body.textContent.includes("Could not open that saved project"), false);

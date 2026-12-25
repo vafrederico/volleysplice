@@ -354,7 +354,7 @@ enum SpecialistFrameDecoder {
             else { groups.append([time]) }
         }
         var result = Samples(); result.segments = groups.count
-        let asset = AVURLAsset(url: url)
+        let asset = RecordingTimeline.asset(url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AnalysisError.invalid("Missing specialist video track") }
         let outputSettings = try await AnalysisVideoColor.outputSettings(for: track)
         for group in groups {

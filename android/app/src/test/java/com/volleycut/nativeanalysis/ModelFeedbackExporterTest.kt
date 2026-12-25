@@ -13,6 +13,25 @@ import java.util.Base64
 
 class ModelFeedbackExporterTest {
     @Test
+    fun recordingOrderAndFingerprintsSurviveExportImportAndLocalStorage() {
+        val clips = listOf(
+            RecordingIdentity("A.mp4", "sampled-sha256-v1:" + "a".repeat(64), 12_000),
+            RecordingIdentity("B.mp4", "sampled-sha256-v1:" + "b".repeat(64), 18_000),
+        )
+        val original = project().let { it.copy(source = it.source.copy(recordings = clips)) }
+        val draft = EditorDraft(sourceRevision = "fixture", updatedAtMs = original.updatedAtMs, cuts = emptyList())
+        val bundle = ModelFeedbackExporter.createBundle(original, draft, emptyList(), null, null)
+        assertFalse(bundle.toString().contains("content://"))
+        val imported = ModelFeedbackImporter.parse(bundle.toString()).project
+        val saved = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported)))
+        assertEquals(clips, saved.source.recordings)
+        assertNull(NativeProjectStore.replacementMismatch(saved, original.source, original.media))
+        assertTrue(NativeProjectStore.replacementMismatch(saved, original.source.copy(recordings = clips.reversed()), original.media) != null)
+        bundle.getJSONObject("source").getJSONArray("recordings").getJSONObject(0).put("durationMs", 300)
+        assertTrue(runCatching { ModelFeedbackImporter.parse(bundle.toString()) }.isFailure)
+    }
+
+    @Test
     fun eachRallyModelKeepsItsIdentityThroughExportAndImport() {
         for (model in RallyModels.OPTIONS) {
             val original = project().let { value -> value.copy(

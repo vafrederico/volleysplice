@@ -488,6 +488,7 @@ export async function extractAudioFeatures(
   analysisWindow: AnalysisWindow,
   runtimeVariant: OnDeviceRuntimeVariant = "linear-v1",
   onProgress?: (progress: AnalysisProgress) => void,
+  samples?: AsyncIterable<import("mediabunny").AudioSample>,
 ): Promise<Float32Array> {
   const columns = AUDIO_FEATURE_NAMES.length;
   const output = new Float32Array(times.length * columns);
@@ -536,7 +537,7 @@ export async function extractAudioFeatures(
   let lastProgress = -1;
   let frames: AudioFrameFeatures;
   try {
-    for await (const sample of sink.samples(analysisWindow.start)) {
+    for await (const sample of samples ?? sink.samples(analysisWindow.start)) {
       try {
         if (sample.timestamp >= analysisWindow.end) break;
         accumulator.push(sample, -analysisWindow.start);

@@ -1,3 +1,4 @@
+import { validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
 import type { NeuralRallyScores, OnDeviceSideSwitchOutput } from "./on-device/types";
 import { parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
 import {
@@ -71,6 +72,7 @@ export type ParsedModelFeedback = {
     projectId: string;
     analysisId: string;
     timelineCoordinates: "seconds-from-start-of-source";
+    recordings?: RecordingIdentity[];
     file: {
       name: string;
       sizeBytes: number;
@@ -1061,6 +1063,10 @@ export function parseModelFeedback(value: unknown): ParsedModelFeedback {
   const featureRoi = object(source.featureRoi, "bundle.source.featureRoi");
   const duration = nonNegative(media.duration, "bundle.source.media.duration");
   if (duration <= 0) fail("bundle.source.media.duration", "must be positive");
+  const recordings = source.recordings;
+  if (recordings !== undefined && !validRecordings(recordings, duration)) {
+    fail("bundle.source.recordings", "invalid original video list or duration");
+  }
   const windowStart = nonNegative(
     gameWindow.start,
     "bundle.source.gameWindow.start",
@@ -1589,6 +1595,8 @@ export function parseModelFeedback(value: unknown): ParsedModelFeedback {
       projectId: string(source.projectId, "bundle.source.projectId"),
       analysisId: string(source.analysisId, "bundle.source.analysisId"),
       timelineCoordinates: "seconds-from-start-of-source",
+      ...(recordings && { recordings: recordings.map(({ name, sampledFingerprint, durationMs }) =>
+        ({ name, sampledFingerprint, durationMs })) }),
       file: {
         name: string(file.name, "bundle.source.file.name"),
         sizeBytes: integer(file.sizeBytes, "bundle.source.file.sizeBytes"),

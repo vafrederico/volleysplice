@@ -30,6 +30,9 @@ import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isNeuralModelId, isRallyModel
 import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
 import { type OpenedMedia, openLocalMedia } from "@/lib/on-device/media";
+import { recordingList } from "@/lib/on-device/recordings";
+import { recordingsFor } from "@/lib/on-device/recording-list";
+import { previewUrl as sourcePreview, releasePreview, position, advance } from "@/lib/on-device/recording-player";
 import { videoProcessingWarning } from "@/lib/on-device/video-codecs";
 import {
   analyzeOpenedMedia,
@@ -246,7 +249,7 @@ const LANDING_COPY: {
 } = {
   kicker: "Bump. Set. Splice.",
   title: <>Choose the game.<br /><em>VolleySplice finds the rallies.</em></>,
-  description: "Choose a game video from this device, confirm the part of the recording to analyze, then let VolleySplice prepare the review timeline.",
+  description: "Choose a recording or join several sets into one match. Set the game window, then let VolleySplice prepare your review timeline.",
   steps: ["Choose video", "Set game window", "Analyze locally", "Review rallies"],
 };
 
@@ -291,6 +294,9 @@ function WebApp() {
   const [, setFilesRevision] = useState(0);
 
   const [workState, setWorkState] = useState<WorkState>("empty");
+  const [clips, setClips] = useState<File[]>([]);
+  const [joinPercent, setJoinPercent] = useState<number | null>(null);
+  const joinController = useRef<AbortController | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [candidate, setCandidate] = useState<Pick<OpenedMedia, "info" | "decoderAcceleration"> | null>(null);
   const info = candidate?.info;
@@ -344,7 +350,7 @@ function WebApp() {
     "AudioDecoder" in window &&
     "VideoFrame" in window;
   const secureContext = window.isSecureContext;
-  const busy = workState === "opening" || feedbackImporting || checkingProjectSource;
+  const busy = joinPercent !== null || workState === "opening" || feedbackImporting || checkingProjectSource;
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? null;
   const selectedSourceFile = selectedProjectId
@@ -374,7 +380,7 @@ function WebApp() {
     filesRef.current.delete(id);
     validatedSourcesRef.current.delete(id);
     const url = videoUrlsRef.current.get(id);
-    if (url) URL.revokeObjectURL(url);
+    if (url) releasePreview(url);
     videoUrlsRef.current.delete(id);
     setFilesRevision((current) => current + 1);
   }
@@ -470,12 +476,12 @@ function WebApp() {
 
   function linkSourceFile(projectIdToLink: string, sourceFile: File, project: VolleySpliceProject) {
     const previousUrl = videoUrlsRef.current.get(projectIdToLink);
-    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    if (previousUrl) releasePreview(previousUrl);
     filesRef.current.set(projectIdToLink, sourceFile);
     validatedSourcesRef.current.set(projectIdToLink, { source: project.source, instanceId: project.instanceId });
     videoUrlsRef.current.set(
       projectIdToLink,
-      URL.createObjectURL(sourceFile),
+      sourcePreview(sourceFile),
     );
     setFilesRevision((current) => current + 1);
   }
@@ -702,12 +708,16 @@ function WebApp() {
   );
 
   function replacePreviewUrl(next: string | null) {
-    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    if (previewUrlRef.current) releasePreview(previewUrlRef.current);
     previewUrlRef.current = next;
     setPreviewUrl(next);
   }
 
   function resetCandidate() {
+    joinController.current?.abort();
+    joinController.current = null;
+    setJoinPercent(null);
+    setClips([]);
     candidateRevisionRef.current += 1;
     replacePreviewUrl(null);
     setFile(null);
@@ -725,7 +735,7 @@ function WebApp() {
     candidateRevisionRef.current += 1;
     setSelectedProjectId(projectIdToSelect);
     setError(null);
-    if (projectIdToSelect === null) resetCandidate();
+    if (projectIdToSelect === null || clips.length) resetCandidate();
   }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: replaceProjects only writes through stable state setters and a ref.
@@ -853,17 +863,62 @@ function WebApp() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      joinController.current?.abort();
       activeAbortRef.current?.abort();
       activeMediaRef.current?.input.dispose();
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-      for (const url of videoUrlsRef.current.values()) URL.revokeObjectURL(url);
+      if (previewUrlRef.current) releasePreview(previewUrlRef.current);
+      for (const url of videoUrlsRef.current.values()) releasePreview(url);
       videoUrlsRef.current.clear();
     };
   }, []);
 
+  function changeClips(next: File[]) {
+    resetCandidate();
+    if (next.length === 1) void chooseFile(next[0]);
+    else setClips(next);
+  }
+
+  function pickVideos(input: HTMLInputElement, append: boolean) {
+    const picked = Array.from(input.files ?? []);
+    input.value = "";
+    if (!picked.length) return;
+    const current = clips.length ? clips : file ? recordingsFor(file)?.map(item => item.file) ?? [file] : [];
+    changeClips(append ? [...current, ...picked] : picked);
+  }
+
+  async function joinVideos() {
+    if (busy || clips.length < 2) return;
+    const controller = new AbortController();
+    joinController.current = controller;
+    setError(null);
+    setJoinPercent(0);
+    try {
+      let lastPercent = 0;
+      const joined = await recordingList(clips, controller.signal, fraction => {
+        const percent = Math.min(99, Math.floor(fraction * 100));
+        if (percent <= lastPercent || controller.signal.aborted) return;
+        lastPercent = percent;
+        setJoinPercent(percent);
+      });
+      if (!controller.signal.aborted) {
+        setClips([]);
+        await chooseFile(joined);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted && !(cause instanceof DOMException && cause.name === "AbortError")) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      if (joinController.current === controller) {
+        joinController.current = null;
+        setJoinPercent(null);
+      }
+    }
+  }
+
   async function chooseFile(selected: File | null) {
     if (!selected) return;
-    candidateRevisionRef.current += 1;
+    const revision = ++candidateRevisionRef.current;
     if (safariUnsupported) {
       setError(
         "Safari is not supported. Open VolleySplice in Google Chrome on your desktop computer instead.",
@@ -894,16 +949,18 @@ function WebApp() {
       detail: "Getting your video ready",
     });
     setWorkState("opening");
-    replacePreviewUrl(URL.createObjectURL(selected));
+    replacePreviewUrl(sourcePreview(selected));
 
     let opened: OpenedMedia | null = null;
     try {
       opened = await openLocalMedia(selected);
+      if (revision !== candidateRevisionRef.current) return;
       setCandidate({ info: opened.info, decoderAcceleration: opened.decoderAcceleration });
       setAnalysisWindow({ start: 0, end: opened.info.duration });
       setCandidateProgress(null);
       setWorkState("ready");
     } catch (cause) {
+      if (revision !== candidateRevisionRef.current) return;
       setError(cause instanceof Error ? cause.message : String(cause));
       setCandidateProgress(null);
       setWorkState("error");
@@ -977,7 +1034,7 @@ function WebApp() {
   }
 
   function markGameBoundary(side: "start" | "end") {
-    setGameBoundary(side, candidateVideoRef.current?.currentTime ?? 0);
+    setGameBoundary(side, candidateVideoRef.current ? position(candidateVideoRef.current) : 0);
   }
 
   async function createAndQueueProject() {
@@ -1426,7 +1483,7 @@ function WebApp() {
     filesRef.current.delete(selectedProject.id);
     validatedSourcesRef.current.delete(selectedProject.id);
     const linkedVideoUrl = videoUrlsRef.current.get(selectedProject.id);
-    if (linkedVideoUrl) URL.revokeObjectURL(linkedVideoUrl);
+    if (linkedVideoUrl) releasePreview(linkedVideoUrl);
     videoUrlsRef.current.delete(selectedProject.id);
     setFilesRevision((current) => current + 1);
     replaceProjects(
@@ -1686,48 +1743,97 @@ function WebApp() {
             <section className={styles.importCard} data-tour="source-picker">
             <div>
               <p>STEP 1 OF 3</p>
-              <h2>{file?.name ?? "Choose your game video"}</h2>
-              <p>
-                {file
-                  ? `${compactBytes(file.size)} · ${fileStatus}`
-                  : "Pick a video from this device. Nothing will be uploaded."}
-              </p>
+              {clips.length ? (
+                <>
+                  <h2>Playback order</h2>
+                  <ol className={styles.recordings}>
+                    {clips.map((clip, index) => {
+                      const move = (to: number) => {
+                        const next = [...clips];
+                        next.splice(to, 0, ...next.splice(index, 1));
+                        changeClips(next);
+                      };
+                      return (
+                        <li key={index}>
+                          <span>{index + 1}</span>
+                          <strong title={clip.name}>{clip.name}</strong>
+                          <span>{compactBytes(clip.size)}</span>
+                          <button disabled={busy || index === 0} aria-label={`Move video ${index + 1} up`} onClick={() => move(index - 1)}>↑</button>
+                          <button disabled={busy || index === clips.length - 1} aria-label={`Move video ${index + 1} down`} onClick={() => move(index + 1)}>↓</button>
+                          <button disabled={busy} aria-label={`Remove video ${index + 1}`} onClick={() => changeClips(clips.filter((_, i) => i !== index))}>×</button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  <p>Keep these originals available. Only export creates a combined video.</p>
+                </>
+              ) : (
+                <>
+                  <h2>{file?.name ?? "Choose your game video"}</h2>
+                  <p>
+                    {file
+                      ? `${compactBytes(recordingsFor(file)?.reduce((sum, item) => sum + item.file.size, 0) ?? file.size)} · ${fileStatus}`
+                      : "Choose one video or select several in playback order."}
+                  </p>
+                </>
+              )}
             </div>
             <div className={styles.importActions}>
-              <label
-                className={styles.fileButton}
-                data-disabled={busy || safariUnsupported || undefined}
-              >
-                {file ? "Choose a different video" : "Choose video"}
-                <input
-                  type="file"
-                  accept={VIDEO_FILE_ACCEPT}
-                  disabled={busy || safariUnsupported}
-                  onChange={(event) =>
-                    void chooseFile(event.currentTarget.files?.[0] ?? null)
-                  }
-                />
-              </label>
-              <details className={styles.resumeDetails}>
-                <summary>Open a saved project</summary>
+              {clips.length ? (
+                <>
+                  <button type="button" className={styles.fileButton} disabled={busy} onClick={joinVideos}>
+                    {joinPercent === null ? `Use ${clips.length} videos` : `Opening videos · ${joinPercent}%`}
+                  </button>
+                  {joinPercent !== null && (
+                    <button className={styles.startOver} onClick={() => joinController.current?.abort()}>Cancel</button>
+                  )}
+                </>
+              ) : (
                 <label
-                  className={`${styles.fileButton} ${styles.feedbackButton}`}
-                  data-disabled={busy || undefined}
+                  className={styles.fileButton}
+                  data-disabled={busy || safariUnsupported || undefined}
                 >
-                  {feedbackImporting ? "Opening…" : "Choose project file"}
+                  {file ? "Choose a different video" : "Choose video"}
                   <input
                     type="file"
-                    accept="application/json,.json"
-                    disabled={busy}
-                    onChange={(event) => {
-                      const input = event.currentTarget;
-                      const feedbackFile = input.files?.[0] ?? null;
-                      input.value = "";
-                      void importFeedback(feedbackFile);
-                    }}
+                    accept={VIDEO_FILE_ACCEPT}
+                    disabled={busy || safariUnsupported}
+                    multiple
+                    onChange={event => pickVideos(event.currentTarget, false)}
                   />
                 </label>
-              </details>
+              )}
+              {(file || clips.length > 0) && (
+                <label className={`${styles.fileButton} ${styles.feedbackButton}`} data-disabled={busy || undefined}>
+                  + Add videos
+                  <input type="file" accept={VIDEO_FILE_ACCEPT} multiple disabled={busy}
+                    onChange={event => pickVideos(event.currentTarget, true)} />
+                </label>
+              )}
+              {clips.length ? (
+                <button className={styles.startOver} disabled={busy} onClick={resetCandidate}>Start over</button>
+              ) : (
+                <details className={styles.resumeDetails}>
+                  <summary>Open a saved project</summary>
+                  <label
+                    className={`${styles.fileButton} ${styles.feedbackButton}`}
+                    data-disabled={busy || undefined}
+                  >
+                    {feedbackImporting ? "Opening…" : "Choose project file"}
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      disabled={busy}
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        const feedbackFile = input.files?.[0] ?? null;
+                        input.value = "";
+                        void importFeedback(feedbackFile);
+                      }}
+                    />
+                  </label>
+                </details>
+              )}
             </div>
             </section>
           </div>
@@ -1752,7 +1858,8 @@ function WebApp() {
                       if (!event.currentTarget.seeking)
                         resumePreviewAfterSeek.current = false;
                     }}
-                    onEnded={() => {
+                    onEnded={event => {
+                      if (advance(event.currentTarget)) return;
                       resumePreviewAfterSeek.current = false;
                     }}
                     onSeeked={(event) => {
@@ -1993,15 +2100,13 @@ function WebApp() {
               </button>
             ) : (
               <label className={styles.fileButton}>
-                Choose original video
+                {selectedProject.source.recordings ? "Choose all " + selectedProject.source.recordings.length + " original videos" : "Choose original video"}
                 <input
                   type="file"
                   accept={VIDEO_FILE_ACCEPT}
+                  multiple
                   onChange={(event) =>
-                    void attachSource(
-                      selectedProject,
-                      event.currentTarget.files?.[0] ?? null,
-                    ).catch((cause) => {
+                    void recordingList(Array.from(event.currentTarget.files ?? []), undefined, undefined, selectedProject.source.recordings).then(file => attachSource(selectedProject, file)).catch((cause) => {
                       setError(
                         `Could not reconnect the video: ${cause instanceof Error ? cause.message : String(cause)}`,
                       );

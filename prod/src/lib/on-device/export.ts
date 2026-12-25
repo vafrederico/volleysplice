@@ -1,16 +1,15 @@
 import {
   AppendOnlyStreamTarget,
-  AudioSampleSink,
   AudioSampleSource,
   Mp4OutputFormat,
   Output,
   StreamTarget,
   VideoSample,
-  VideoSampleSink,
   VideoSampleSource,
   type StreamTargetChunk,
 } from "mediabunny";
 
+import { audioSamples, videoSamples } from "./recording-samples";
 import { openLocalMedia } from "./media";
 import { selectExportEncoders } from "./export-encoders";
 import { videoProcessingWarning } from "./video-codecs";
@@ -199,10 +198,12 @@ export async function exportRawQualityReel(
     codec: "avc",
     ...encoders.video,
     keyFrameInterval: 2,
+    ...(media.parts && { sizeChangeBehavior: "passThrough" as const,
+      transform: { width: media.info.width, height: media.info.height, fit: "contain" as const } }),
   });
   // Overlay frames are rendered in display orientation, so rotation is baked in.
   output.addVideoTrack(videoSource, {
-    rotation: preparedScoreOverlay ? 0 : media.info.rotation,
+    rotation: preparedScoreOverlay || media.parts ? 0 : media.info.rotation,
   });
   const audioSource = media.audioTrack
     ? new AudioSampleSource({ codec: "aac", quality: encoders.audioQuality })
@@ -246,7 +247,6 @@ export async function exportRawQualityReel(
     progressTimer = window.setInterval(emitProgress, 500);
 
     const videoPump = async () => {
-      const sink = new VideoSampleSink(media.videoTrack, { hardwareAcceleration: media.decoderAcceleration });
       const overlaySurface = preparedScoreOverlay
         ? createExportCanvas(media.info.width, media.info.height)
         : null;
@@ -255,7 +255,7 @@ export async function exportRawQualityReel(
         for (const interval of intervals) {
           let first = true;
           const clipDuration = interval.end - interval.start;
-          for await (const sample of sink.samples(interval.start, interval.end)) {
+          for await (const sample of videoSamples(media, interval.start, interval.end)) {
             try {
               const timing = clipSampleToInterval(sample.timestamp, sample.duration, interval);
               if (!timing) continue;
@@ -322,11 +322,10 @@ export async function exportRawQualityReel(
 
     const audioPump = async () => {
       if (!audioSource || !media.audioTrack) return;
-      const sink = new AudioSampleSink(media.audioTrack);
       let outputOffset = 0;
       try {
         for (const interval of intervals) {
-          for await (const sample of sink.samples(interval.start, interval.end)) {
+          for await (const sample of audioSamples(media, interval.start, interval.end)) {
             let outgoing = sample;
             try {
               const firstFrame = Math.max(

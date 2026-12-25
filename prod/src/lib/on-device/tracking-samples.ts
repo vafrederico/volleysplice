@@ -8,7 +8,7 @@ import { copyPlayerCrop } from "./neural-image";
 import { NeuralWorkerClient } from "./neural-worker-client";
 import { decodePlayers, type PlayerObservation } from "./player-switch-model";
 import { nearestSamplesAtTimestampsFromSequentialPass } from "./sequential-samples";
-import { createSparseVideoSource } from "./sparse-video-source";
+import { recordingSource } from "./recording-samples";
 import type { NormalizedRoi } from "./types";
 import { loadOpenCv } from "./visual-features";
 
@@ -105,7 +105,7 @@ async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWi
       let end = first + 1;
       while (end < times.length && times[end] - times[end - 1] <= 5) end++;
       const targets = times.slice(first, end);
-      const sink = createSparseVideoSource(media.videoTrack, targets, media.decoderAcceleration, signal);
+      const sink = recordingSource(media, targets, media.decoderAcceleration, signal);
       const limit = Math.min(window.end, targets[targets.length - 1] + (ball ? .1 : .5));
       const samples = nearestSamplesAtTimestampsFromSequentialPass(sink, targets, () => signal?.throwIfAborted(), limit, hdr);
       let i = first;

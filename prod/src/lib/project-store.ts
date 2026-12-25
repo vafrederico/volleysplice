@@ -1,3 +1,4 @@
+import { matchesRecordings, recordingFingerprints, recordingsFor, validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
 import {
   type AnalysisWindow,
   fullAnalysisWindow,
@@ -35,6 +36,7 @@ export type ProjectSource = {
   lastModified: number;
   type: string;
   fingerprint?: string;
+  recordings?: RecordingIdentity[];
 };
 
 export type ProjectStatus =
@@ -139,11 +141,16 @@ function hashText(value: string): string {
 }
 
 export function projectSource(file: File): ProjectSource {
+  const recordings = recordingsFor(file)?.map(item => ({
+    name: item.file.name, sampledFingerprint: item.sampledFingerprint, durationMs: Math.round(item.duration * 1000),
+  }));
   return {
+    ...(recordings && { recordings }),
     name: file.name,
     size: file.size,
     lastModified: file.lastModified,
     type: file.type,
+    ...(recordingFingerprints.has(file) && { fingerprint: recordingFingerprints.get(file) }),
   };
 }
 
@@ -158,7 +165,8 @@ export function retainProjectSource(
 export function sameProjectSource(left: ProjectSource, right: ProjectSource): boolean {
   return left.name === right.name && left.size === right.size &&
     left.lastModified === right.lastModified && left.type === right.type &&
-    left.fingerprint === right.fingerprint;
+    left.fingerprint === right.fingerprint &&
+    JSON.stringify(left.recordings) === JSON.stringify(right.recordings);
 }
 
 export class ProjectSourceConflictError extends Error {
@@ -237,9 +245,10 @@ function projectSetupIdentity(setup: ProjectSetup): string {
   const { source, info, rallyModel, sideSwitchEnabled } = setup;
   const roi = canonicalProjectRoi(setup.roi);
   const window = normalizeAnalysisWindow(setup.analysisWindow, info.duration);
-  // Fixed field order also ignores optional source fingerprints acquired later.
+  // A list has an ordered fingerprint at creation. Ordinary files can acquire theirs later.
   return JSON.stringify([
     source.name, source.size, source.lastModified, source.type,
+    ...(source.type === "application/vnd.volleysplice.recordings" ? [source.fingerprint] : []),
     info.duration, info.width, info.height, info.rotation ?? 0,
     info.mimeType, info.videoCodec, info.videoCodecString ?? null,
     info.canDecodeVideo, info.hasAudio, info.audioCodec ?? null,
@@ -330,6 +339,7 @@ export async function sourceCanReconnectFile(
   source: ProjectSource,
   file: File,
 ): Promise<boolean> {
+  if (source.recordings) return matchesRecordings(source.recordings, recordingsFor(file));
   // Legacy projects have only metadata. Once a fingerprint exists it is the
   // authority, even when all metadata still matches a replaced local file.
   if (source.fingerprint === undefined) return sourceMatchesFile(source, file);
@@ -653,6 +663,7 @@ function validProject(value: unknown): value is VolleySpliceProject {
       (typeof project.source.fingerprint === "string" &&
         /^sampled-sha256-v1:[0-9a-f]{64}$/.test(project.source.fingerprint))) &&
     validInfo(project.info) &&
+    (project.source.recordings === undefined || validRecordings(project.source.recordings, project.info.duration)) &&
     (project.analysisWindow === undefined ||
       validAnalysisWindow(project.analysisWindow, project.info.duration)) &&
     validRoi(project.roi) &&

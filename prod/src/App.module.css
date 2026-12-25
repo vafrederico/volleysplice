@@ -142,6 +142,34 @@
 }
 .fileButton input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .fileButton[data-disabled="true"] { color: #758078; border-color: var(--rule); background: var(--panel-2); cursor: wait; }
+.importCard > div:first-child { min-width: 0; }
+.importActions .fileButton { font-size: 13px; font-weight: 750; }
+.importActions .startOver { font-size: 13px; font-weight: 650; }
+.fileButton:focus-within { outline: 2px solid var(--ink); outline-offset: 3px; }
+.recordings { margin: 14px 0; padding: 0; border-bottom: 1px solid var(--rule); }
+.recordings li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto repeat(3, 42px);
+  align-items: center;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+}
+.recordings strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recordings span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin-right: 12px; }
+.recordings button, .startOver {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  min-height: 42px;
+  font-size: 20px;
+}
+.recordings button:enabled:hover, .startOver:enabled:hover { background: var(--panel-2); }
+.recordings button:disabled, .importActions button:disabled { opacity: .38; cursor: default; }
+@media (max-width: 540px) {
+  .recordings li { grid-template-columns: 20px minmax(0, 1fr) repeat(3, 40px); }
+  .recordings span:nth-child(3) { display: none; }
+}
 .importActions { display: grid; min-width: 220px; gap: 8px; }
 .feedbackButton { color: var(--ink); border-color: var(--rule); background: var(--panel-2); }
 .resumeDetails { color: var(--muted); font-size: 11px; }
@@ -270,6 +298,8 @@
 .progressCard > p { grid-column: 1 / -1; color: var(--muted); line-height: 1.5; }
 
 @media (max-width: 900px) {
+  .sourceStart:has(.recordings) .hero { display: none; }
+  .sourceStart:has(.recordings) .importCard { margin-bottom: 72px; }
   .workspace { grid-template-columns: 1fr; }
   .viewer { border-right: 0; border-bottom: 1px solid var(--rule); }
 }
@@ -280,8 +310,9 @@
   .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pipeline span:nth-child(2) { border-right: 0; }
   .pipeline span:nth-child(-n+2) { border-bottom: 1px solid var(--rule); }
-  .importCard { padding: 20px 18px; grid-template-columns: 1fr; gap: 18px; }
+  .importCard { padding: 20px 18px; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .importActions { min-width: 0; }
+  .recordings button { min-height: 46px; }
   .inspector { padding: 18px; }
   .gameBoundaryGrid,
   .roiGrid { grid-template-columns: 1fr; }

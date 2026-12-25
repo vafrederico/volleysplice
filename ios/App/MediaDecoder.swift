@@ -40,7 +40,7 @@ struct MediaDescription: Codable, Sendable {
 /// Used on the device. The lab Mac has no GPU acceleration and runs math tests only.
 enum MediaDecoder {
     static func describe(_ url: URL) async throws -> MediaDescription {
-        let asset = AVURLAsset(url: url)
+        let asset = RecordingTimeline.asset(url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw AnalysisError.invalid("No video track")
         }
@@ -853,7 +853,7 @@ enum MediaDecoder {
     static func frames(url: URL, end: Double, targets: [Double], minimumPTS: Double? = nil,
                        seekFrom: Double? = nil, consume: (Double, Double, CVPixelBuffer) throws -> Void) async throws {
         guard !targets.isEmpty else { return }
-        let asset = AVURLAsset(url: url)
+        let asset = RecordingTimeline.asset(url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw AnalysisError.invalid("No video track") }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: try await AnalysisVideoColor.outputSettings(for: track))
@@ -905,7 +905,7 @@ enum MediaDecoder {
 
     static func audio(url: URL, times: [Double], start: Double, end: Double,
                       progress: @Sendable (Double, String) -> Void) async throws -> [Float] {
-        let asset = AVURLAsset(url: url)
+        let asset = RecordingTimeline.asset(url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
             return [Float](repeating: 0, count: times.count * 27)
         }

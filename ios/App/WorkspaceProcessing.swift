@@ -29,7 +29,7 @@ import Foundation
         }
     }
     func enqueueAnalysis() {
-        guard let source, let media, !busy, start.isFinite, end.isFinite,
+        guard pendingClips.isEmpty, let source, let media, !busy, start.isFinite, end.isFinite,
               start >= 0, end > start, end <= media.duration else {
             error = "Choose a recording and valid game bounds"; return
         }
@@ -143,13 +143,16 @@ import Foundation
         let cached = cacheFolder
         let region = AnalysisRegion(x: settings.roi[0], y: settings.roi[1], width: settings.roi[2], height: settings.roi[3])
         let progress = progressRelay(for: job)
+        let timeline = RecordingTimeline.current
         let child = Task.detached(priority: .userInitiated) {
-            try await AnalysisPipeline.analyze(url: sourceURL, roi: region, start: Double(settings.startMs) / 1000,
-                end: Double(settings.endMs) / 1000, cacheFolder: cached, rallyModel: settings.rallyModel,
-                prepareScore: settings.prepareScores, generateSideSwitchMarkers: settings.generateSideSwitchMarkers ?? true,
-                stepProgress: { progress.step($0) }) { value, detail in
-                    progress.overall(value, detail)
-                }
+            try await RecordingTimeline.$current.withValue(timeline) {
+                try await AnalysisPipeline.analyze(url: sourceURL, roi: region, start: Double(settings.startMs) / 1000,
+                    end: Double(settings.endMs) / 1000, cacheFolder: cached, rallyModel: settings.rallyModel,
+                    prepareScore: settings.prepareScores, generateSideSwitchMarkers: settings.generateSideSwitchMarkers ?? true,
+                    stepProgress: { progress.step($0) }) { value, detail in
+                        progress.overall(value, detail)
+                    }
+            }
         }
         let output: AnalysisResult
         do {
@@ -205,10 +208,13 @@ import Foundation
     private func processScores(_ job: ProcessingJob, sourceURL: URL) async throws -> ProcessingJobResult {
         let snapshot = try await queue.inputSnapshot(job), cache = cacheFolder
         let progress = progressRelay(for: job)
+        let timeline = RecordingTimeline.current
         let child = Task.detached(priority: .userInitiated) {
-            try await ScoreAnalysis.prepare(project: snapshot, source: sourceURL, cacheFolder: cache,
-                stepProgress: { progress.step($0) }) { value, detail in
-                progress.overall(value, detail)
+            try await RecordingTimeline.$current.withValue(timeline) {
+                try await ScoreAnalysis.prepare(project: snapshot, source: sourceURL, cacheFolder: cache,
+                    stepProgress: { progress.step($0) }) { value, detail in
+                    progress.overall(value, detail)
+                }
             }
         }
         let scores: ScoreAnalysis.Result

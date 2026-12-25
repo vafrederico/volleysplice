@@ -1111,20 +1111,21 @@ class RallyReviewUiInstrumentedTest {
 
     @Test
     fun notAServeIsVisibleForAssignedAndUnresolvedServesAndPersists() = withProject { f ->
-        compose.onNodeWithText("Not a serve").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Not a serve").performScrollTo().assertIsDisplayed().performClick()
         awaitDraft(f) { it.scoreTracking.serveMarkers.none { m -> m.id == "S1" } }
         compose.onNodeWithText("Not a serve").assertIsSelected()
         pill("Editor").performClick()
         pill("Rallies").performClick()
         compose.onNodeWithText("Not a serve").assertIsSelected()
-        compose.onNodeWithText("Near").performClick()
+        compose.onNodeWithText("Near").performScrollTo().performClick()
         awaitDraft(f) { it.scoreTracking.serveMarkers.any { m -> m.rallyId == "R001" && m.side == ServingSide.NEAR } }
-        compose.onNodeWithText("Not a serve").performClick()
+        compose.onNodeWithText("Not a serve").performScrollTo().performClick()
         awaitDraft(f) { it.scoreTracking.serveMarkers.none { m -> m.rallyId == "R001" } }
-        compose.onNodeWithText("Keep").performClick()
-        compose.onNodeWithTag("rally-next-review").performClick()
-        compose.onNodeWithText("Rally 2").assertIsDisplayed()
-        compose.onNodeWithText("Not a serve").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Keep").performScrollTo().performClick()
+        compose.onNodeWithTag("rally-next-review").performScrollTo().performClick()
+        compose.onNodeWithText("Rally 2").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Not a serve").assertIsNotSelected()
+        compose.onNodeWithText("Not a serve").performScrollTo().assertIsDisplayed().performClick()
         awaitDraft(f) { it.scoreTracking.serveMarkers.isEmpty() }
         compose.onNodeWithContentDescription("Serving side options").assertDoesNotExist()
         compose.onNodeWithText("Not a serve").assertIsSelected()

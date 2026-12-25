@@ -102,6 +102,54 @@ try {
   await act(async () => root.render(React.createElement(App)));
   await waitFor(() => document.querySelector('.td-reconnect:has(input[type="file"])'));
   await select("__new__"); await waitFor(() => document.querySelector('input[type="file"][accept^="video/"]'));
+  // Exercise actual setup controls, ordered source references, and the resulting probe.
+  await choose(original);
+  const add = async (...files) => {
+    const input = [...document.querySelectorAll("input[type=file]")]
+      .find(field => field.parentElement.textContent.includes("Add videos"));
+    assert.ok(input.multiple);
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+  };
+  const click = async label => {
+    const button = [...document.querySelectorAll("button")]
+      .find(node => node.getAttribute("aria-label") === label || node.textContent === label);
+    assert.ok(button && !button.disabled, label);
+    await act(async () => button.click());
+  };
+  const second = new File([bytes], "Set 2.mp4", { type: original.type });
+  await add(second, new File([bytes], "Set 3.mp4"));
+  assert.equal(document.querySelector('[data-tour="source-create"]'), null);
+  await click("Move video 2 up");
+  await click("Remove video 3");
+  assert.deepEqual([...document.querySelectorAll("ol strong")].map(node => node.textContent), [second.name, original.name]);
+  await add();
+  await click("Remove video 2");
+  await waitFor(() => document.querySelector('[data-tour="source-create"]'));
+  assert.ok(document.body.textContent.includes(second.name));
+  await add(original);
+  let saves = 0;
+  window.showSaveFilePicker = async () => { saves++; throw new Error("Unexpected pre-export write"); };
+  await click("Use 2 videos");
+  await waitFor(() => document.querySelector('[data-tour="source-create"]'));
+  assert.equal(saves, 0);
+  delete window.showSaveFilePicker;
+  assert.equal(urls.at(-2), second);
+  assert.equal(urls.at(-1), original);
+  const { recordingList } = await server.ssrLoadModule("/src/lib/on-device/recordings.ts");
+  const ordered = await recordingList([second, original]);
+  const probe = await openLocalMedia(ordered);
+  assert.ok(Math.abs(probe.info.duration - info.duration * 2) < 0.05);
+  assert.equal(probe.parts.length, 2);
+  assert.equal(probe.info.audioCodec, "aac");
+  probe.input.dispose();
+  assert.notEqual(await store.sourceFileFingerprint(ordered), await store.sourceFileFingerprint(await recordingList([original, second])));
+  const firstOrder = store.projectSource(await recordingList([original, second, original]));
+  const secondOrder = store.projectSource(await recordingList([original, original, second]));
+  assert.equal(firstOrder.name, secondOrder.name);
+  assert.equal(firstOrder.size, secondOrder.size);
+  assert.notEqual(store.projectId(firstOrder, info), store.projectId(secondOrder, info));
+  console.log("Source order, removal, no intermediate save, and combined duration passed.");
   const immutableBefore = await savedProject(project.id);
   await choose(replacement);
   const beforeRejectedReuse = urls.length;

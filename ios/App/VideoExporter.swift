@@ -59,7 +59,7 @@ struct VideoExportResult: Sendable {
             if destinationAccess { destination.deletingLastPathComponent().stopAccessingSecurityScopedResource() }
         }
         let parent = destination.deletingLastPathComponent()
-        let asset = AVURLAsset(url: source)
+        let asset = RecordingTimeline.asset(source)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withStaging(in: parent, source: source) { staging in

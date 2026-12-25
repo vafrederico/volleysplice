@@ -1,3 +1,7 @@
+import { retainNeuralServeCandidate } from "@/lib/on-device/serving-side-policy";
+import { projectSource } from "@/lib/project-store";
+import { recordingList } from "@/lib/on-device/recordings";
+import { advance, hasNext, position, seek as seekVideo } from "@/lib/on-device/recording-player";
 import {
   useCallback,
   useEffect,
@@ -409,8 +413,8 @@ function usePrototype(
     setPlayheadValue(target);
     setSeekRequest((current) => ({ revision: current.revision + 1, target }));
     const video = videoElementRef.current;
-    if (video && video.readyState > 0 && Math.abs(video.currentTime - target) > 0.01) {
-      video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : gameEnd, target);
+    if (video && video.readyState > 0 && Math.abs(position(video) - target) > 0.01) {
+      seekVideo(video, Math.min(gameEnd, target));
     }
   }
 
@@ -888,9 +892,12 @@ function usePrototype(
   );
 
   async function chooseVideo(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
+    const originals = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    if (!file) return;
+    if (!originals.length) return;
+    let file: File;
+    try { file = await recordingList(originals, undefined, undefined, review.productAnalysis?.source?.recordings); }
+    catch (error) { setSourceStatus(String(error)); return; }
     if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) {
       setSourceStatus("That file does not look like a supported video. Choose MP4, MOV, WebM, or MKV.");
       return;
@@ -1254,14 +1261,21 @@ function usePrototype(
     setScoreMessage(`Serve marker added at ${formatTime(playhead)} on the ${servingSide} court. The previous rally was recalculated.`);
   }
 
+  function noServeSelected(clipId: string) {
+    return removedModelMarkerIds.includes(`serve-${clipId}`) ||
+      review.productAnalysis?.servingSide?.candidates.some(candidate =>
+        candidate.id === clipId && retainNeuralServeCandidate(candidate).verdict === "not-serve") === true;
+  }
+
   function setRallyServe(clipId: string, side: Side | null, markerId?: string) {
     const clip = clips.find(clip => clip.id === clipId);
     if (!clip || !scoreEnabled) return;
     const marker = markerId ? scoreMarkers.find(marker => marker.id === markerId)
       : scoreMarkers.find(marker => marker.rallyId === clipId || (!marker.rallyId && marker.timestamp >= clip.start && marker.timestamp <= clip.end));
+    if (markerId && !marker) return;
     if (side === null) {
-      if (!marker) return;
-      removeServeById(marker.id);
+      if (marker) removeServeById(marker.id, clipId);
+      else setRemovedModelMarkerIds(ids => [...new Set([...ids, `serve-${clipId}`])]);
     } else if (marker) updateScoreMarkerSide(marker.id, side);
     else {
       let sequence = 1;
@@ -1272,8 +1286,8 @@ function usePrototype(
     }
   }
 
-  function removeServeById(id: string) {
-    const next = removeServeMarker(workingDraft.scoreTracking, id);
+  function removeServeById(id: string, rallyId?: string) {
+    const next = removeServeMarker(workingDraft.scoreTracking, id, rallyId);
     setScoreMarkers(next.serveMarkers);
     setRemovedModelMarkerIds(next.removedModelMarkerIds);
     setSelectedScoreMarkerId("");
@@ -1418,13 +1432,13 @@ function usePrototype(
       setExportProgress(0);
       setExportStatus("Reading source timing…");
       try {
-        const { timelineSource } = await import("@/lib/on-device/media");
-        const source = await timelineSource(review.sourceFile);
-        if (!timelinesHaveMatchingDuration(source.duration, review.duration)) {
+        const { timelineSources } = await import("@/lib/on-device/media");
+        const sources = await timelineSources(review.sourceFile);
+        if (!timelinesHaveMatchingDuration(sources.reduce((sum, source) => sum + source.duration, 0), review.duration)) {
           throw new Error("Reconnect the original recording to match the reviewed cuts.");
         }
-        const xml = editorTimeline(exportKind, source, finalIntervals);
-        const filename = `${source.name.replace(/\.[^.]+$/, "")}-highlights.${exportKind}`;
+        const xml = editorTimeline(exportKind, sources, finalIntervals);
+        const filename = `${sources[0].name.replace(/\.[^.]+$/, "")}-highlights.${exportKind}`;
         downloadText(xml, filename, "application/xml");
         setExportProgress(100);
         setExportStatus(`Downloaded ${filename}`);
@@ -1449,8 +1463,10 @@ function usePrototype(
         return;
       }
       try {
+        const analysis = review.productAnalysis;
+        const recordings = analysis.source.recordings ?? (review.sourceFile && projectSource(review.sourceFile).recordings);
         const bundle = createModelFeedbackBundle(
-          review.productAnalysis,
+          recordings ? { ...analysis, source: { ...analysis.source, recordings } } : analysis,
           workingDraft,
           finalIntervals,
         );
@@ -1479,6 +1495,7 @@ function usePrototype(
     scoreRecovery: review.scoreRecovery,
     stage, setStage, dark, setDark, helpOpen, setHelpOpen,
     fileName, expectedSourceName, needsSource, sourceStatus, gameStart, gameEnd,
+    recordings: review.productAnalysis?.source?.recordings,
     videoUrl,
     windowError, updateGameStart, updateGameEnd,
     cropCourt, setCropCourt, detectSwitches, setDetectSwitches,
@@ -1528,7 +1545,7 @@ function usePrototype(
     reviewNextSuppression, applySuppressionToSimilar,
     chooseServingSide, updateScoreMarkerSide, setScoreMarkerReplay,
     selectScoreMarker, selectSideSwitch,
-    addServeAtPlayhead, addSideSwitchAtPlayhead, addSideSwitchBeforeRally, removeSideSwitchById, setRallyServe, removeServeById,
+    addServeAtPlayhead, addSideSwitchAtPlayhead, addSideSwitchBeforeRally, removeSideSwitchById, noServeSelected, setRallyServe, removeServeById,
     removeLastScoreMarker, toggleLastPointReplay, removeSelectedEvent,
     downloadChapters, copyChapters, prepareExport,
   };
@@ -1716,14 +1733,17 @@ function ReconnectNotice({ state }: { state: Prototype }) {
       <div>
         <strong>Reconnect the original video</strong>
         <span>
-          Choose {state.expectedSourceName}. The live app verifies the saved fingerprint,
-          size, and duration, so a different video remains disconnected. You can still save the project or download chapters.
+          {state.recordings
+            ? "Choose all " + state.recordings.length + " original videos in any order. The saved fingerprints restore playback order."
+            : <>Choose {state.expectedSourceName}. The live app verifies the saved fingerprint,
+              size, and duration, so a different video remains disconnected.</>}
+          {" "}You can still save the project or download chapters.
         </span>
         <small>{state.sourceStatus}</small>
       </div>
       <label className="td-secondary-button">
         Choose matching source
-        <input type="file" accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
+        <input type="file" multiple accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
       </label>
     </aside>
   );
@@ -1773,7 +1793,7 @@ function SourceSetup({ state, intro }: { state: Prototype; intro?: ReactNode }) 
           <div className="td-inline-actions">
             <label className="td-primary-button">
               Choose video
-              <input type="file" accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
+              <input type="file" multiple accept={VIDEO_FILE_ACCEPT} onChange={state.chooseVideo} />
             </label>
             <label className="td-secondary-button">
               Import project
@@ -1892,8 +1912,8 @@ function VideoStage({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !state.videoUrl) return;
-    if (Math.abs(video.currentTime - state.seekTarget) > 0.01) {
-      video.currentTime = Math.min(video.duration || state.gameEnd, state.seekTarget);
+    if (Math.abs(position(video) - state.seekTarget) > 0.01) {
+      seekVideo(video, Math.min(state.gameEnd, state.seekTarget));
     }
   }, [state.gameEnd, state.seekRequest, state.videoUrl]);
 
@@ -1907,7 +1927,7 @@ function VideoStage({
     const video = videoRef.current;
     if (!video || !state.videoUrl) return;
     if (state.playing) {
-      if (playbackRange && (video.currentTime < playbackRange.start || video.currentTime >= playbackRange.end - .04)) video.currentTime = playbackRange.start;
+      if (playbackRange && (position(video) < playbackRange.start || position(video) >= playbackRange.end - .04)) seekVideo(video, playbackRange.start);
       void video.play().catch(() => state.setPlaying(false));
     } else {
       video.pause();
@@ -1915,11 +1935,11 @@ function VideoStage({
   }, [state.playing, state.setPlaying, state.videoUrl, playbackRange?.start, playbackRange?.end]);
 
   function updateFromVideo(video: HTMLVideoElement) {
-    let next = video.currentTime;
+    let next = position(video);
     if (playbackRange && next >= playbackRange.end) {
       video.pause();
       next = playbackRange.end;
-      video.currentTime = next;
+      seekVideo(video, next);
       state.setPlaying(false);
     }
     if (state.finalPreview) {
@@ -1927,7 +1947,7 @@ function VideoStage({
       if (!ranges.some((range) => range.start <= next && next < range.end)) {
         next = ranges.find((range) => range.start > next)?.start ?? ranges[0]?.start ?? state.gameStart;
       }
-      if (Math.abs(video.currentTime - next) > 0.04) video.currentTime = next;
+      if (Math.abs(position(video) - next) > 0.04) seekVideo(video, next);
     }
     state.trackPlayhead(Math.max(state.gameStart, Math.min(state.gameEnd, next)));
   }
@@ -1943,26 +1963,32 @@ function VideoStage({
             preload="metadata"
             aria-label={`${state.fileName} review video`}
             onLoadedMetadata={(event) => {
-              event.currentTarget.currentTime = Math.min(
-                event.currentTarget.duration,
-                state.playhead,
-              );
+              if (event.currentTarget.src === state.videoUrl && event.currentTarget.dataset.initialized !== state.videoUrl) {
+                event.currentTarget.dataset.initialized = state.videoUrl;
+                seekVideo(event.currentTarget, state.playhead);
+              }
               event.currentTarget.playbackRate = state.playbackRate;
             }}
             onTimeUpdate={(event) => updateFromVideo(event.currentTarget)}
             onPlay={() => state.setPlaying(true)}
-            onPause={() => state.setPlaying(false)}
-            onEnded={() => state.setPlaying(false)}
+            onPause={event => {
+              if (event.currentTarget.paused && !(event.currentTarget.ended && hasNext(event.currentTarget))) state.setPlaying(false);
+            }}
+            onEnded={event => {
+              if ((playbackRange && position(event.currentTarget) >= playbackRange.end) || !advance(event.currentTarget)) state.setPlaying(false);
+            }}
             onClick={() => state.setPlaying(!state.playing)}
           />
         ) : (
           <section className="td-video-reconnect" data-tour="rw-reconnect" aria-labelledby="td-video-reconnect-title">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 9h18M3 15h18M7 5v14M17 5v14" /></svg>
             <h2 id="td-video-reconnect-title">Reconnect your video</h2>
-            <p>Your project and edits are saved. Choose the original video to watch your clips.</p>
-            <strong className="td-video-reconnect-filename">{state.expectedSourceName}</strong>
+            <p>Your project and edits are saved. Select the original video or all recordings in playback order.</p>
+            <strong className="td-video-reconnect-filename">{state.recordings
+              ? "Select all " + state.recordings.length + " originals in any order: " + state.recordings.map(item => item.name).join(", ")
+              : state.expectedSourceName}</strong>
             <button type="button" onClick={() => reconnectInput.current?.click()}>Reconnect video</button>
-            <input ref={reconnectInput} type="file" accept={VIDEO_FILE_ACCEPT} aria-label="Original video to reconnect" hidden onChange={state.chooseVideo} />
+            <input ref={reconnectInput} type="file" multiple accept={VIDEO_FILE_ACCEPT} aria-label="Original video to reconnect" hidden onChange={state.chooseVideo} />
             <p className="td-video-reconnect-status" role="status">{state.sourceStatus}</p>
           </section>
         )}
@@ -2413,7 +2439,7 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
             </div>
           )}
           {timeline && <p className="td-info-box">{state.finalIntervals.length
-            ? "Cuts only, without video or score graphics. Import the timeline and relink the original recording if prompted."
+            ? "Cuts only, without video or score graphics. Import the timeline and relink the original files if prompted."
             : "Include at least one clip to export a timeline."}</p>}
           {state.exportKind === "feedback" && <p className="td-info-box">Includes the review decisions, rally ranges, excluded footage, score-marker edits, and analysis needed to reopen this project. It does not include the source video.</p>}
           <div className="td-export-actions">

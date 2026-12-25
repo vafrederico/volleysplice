@@ -30,7 +30,7 @@ export function scoreTrackingWithServingSideOutput(
     const wasCorrected = Boolean(
       existing?.modelSide && existing.side !== existing.modelSide,
     );
-    if (candidate.verdict === "not-serve" && !wasCorrected) continue;
+    if (existing?.origin === "manual" || (candidate.verdict === "not-serve" && !wasCorrected)) continue;
     const modelSide =
       candidate.verdict === "review" || candidate.verdict === "not-serve"
         ? "review"

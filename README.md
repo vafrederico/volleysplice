@@ -21,11 +21,17 @@ Formerly VolleyCut. See [brand assets and compatibility notes](docs/brand.md).
 
 Model suggestions and confidence scores are editing aids, not ground truth or calibrated probabilities. Always check the proposed cuts before exporting.
 
+### Joining recordings
+
+When starting a project, choose several videos at once or use **Add videos** after choosing one. Move or remove clips in **Playback order**, then choose **Use videos**. Set the game window on the combined timeline. Only export creates a combined MP4.
+
+Keep all the original recordings available for playback, analysis and export. When a saved project asks for the recordings, choose all the originals together. New project exports include the ordered filenames, durations and content fingerprints so the editor can restore playback order even if files are renamed or selected out of order.
+
 ### Continue editing in another video editor
 
-In **Export**, choose **XML** (legacy Final Cut Pro XML for Premiere Pro, DaVinci Resolve, Filmora and OpenShot) or **FCPXML** (Final Cut Pro for Mac and Resolve). Keep the original recording connected so VolleySplice can read its timing and audio tracks. Transfer the timeline file and the original recording to the editing computer, import the timeline and relink the recording if prompted.
+In **Export**, choose **XML** (legacy Final Cut Pro XML for Premiere Pro, DaVinci Resolve, Filmora and OpenShot) or **FCPXML** (Final Cut Pro for Mac and Resolve). Keep the originals connected so VolleySplice can read their timing and audio tracks. Transfer the timeline and all original recordings to the editing computer. Import the timeline and relink the media if prompted.
 
-Both formats preserve the reviewed ranges, padding and joins as consecutive editable clips. They contain the source filename and edit instructions only. No video is rendered and score graphics are omitted. Cuts snap to the nearest frame at the estimated source rate. Check timing with variable-frame-rate footage or recordings with nonzero embedded timecode.
+Both formats preserve the reviewed ranges, padding and joins as consecutive editable clips. Cuts spanning recordings split at the file boundary. Each piece refers to its original filename and local in and out points. Use distinct filenames so the editor can identify each recording. No video is rendered and score graphics are omitted. Cuts snap to the nearest frame at the estimated source rate. Check timing with variable-frame-rate footage or recordings with nonzero embedded timecode.
 
 In OpenShot 4.3, choose a project profile that matches the recording’s frame rate before importing the XML. OpenShot uses the project frame rate to interpret the cut points.
 

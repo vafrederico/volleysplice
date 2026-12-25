@@ -5,6 +5,24 @@ import FoundationXML
 @testable import VolleyCore
 
 final class ExportTimelineTests: XCTestCase {
+    func testTimelineSplitsAcrossOriginalsWithMixedFrameRatesAndSilentMiddle() throws {
+        let a = EditorTimeline.Source(name: "A.mp4", durationMs: 5000, fps: 30, width: 1280, height: 720, channels: 2, sampleRate: 48000)
+        let b = EditorTimeline.Source(name: "B.mp4", durationMs: 5000, fps: 60, width: 720, height: 1280, channels: 0, sampleRate: 0)
+        let c = EditorTimeline.Source(name: "C.mp4", durationMs: 5000, fps: 25, width: 1280, height: 720, channels: 1, sampleRate: 44100)
+        let timeline = EditorTimeline(sources: [a, b, c])
+        let cuts: [FinalCutInterval] = [.init(startMs: 4000, endMs: 11000), .init(startMs: 12000, endMs: 13000)]
+        let xml = try timeline.render(.xml, intervals: cuts)
+        XCTAssertTrue(XMLParser(data: Data(xml.utf8)).parse())
+        XCTAssertTrue(xml.contains("<start>30</start><end>180</end><in>0</in><out>300</out>"))
+        XCTAssertTrue(xml.contains("<start>210</start><end>240</end><in>50</in><out>75</out>"))
+        XCTAssertTrue(xml.contains("<linkclipref>clip-3-1</linkclipref><mediatype>audio</mediatype><trackindex>1</trackindex><clipindex>2</clipindex>"))
+        XCTAssertFalse(xml.contains("clip-2-1"))
+        let fcpxml = try timeline.render(.fcpxml, intervals: cuts)
+        XCTAssertTrue(fcpxml.contains("ref=\"r6\" name=\"C.mp4\" offset=\"210/30s\" start=\"50/25s\" duration=\"30/30s\""))
+        XCTAssertTrue(fcpxml.contains("frameDuration=\"1/60s\" width=\"720\" height=\"1280\""))
+        XCTAssertThrowsError(try EditorTimeline(sources: [a, a]).render(.xml, intervals: cuts))
+    }
+
     func testTimelineFilesUseSourceFramesAndContiguousOffsets() throws {
         let source = EditorTimeline(name: "folder/A & B#.mov", durationMs: 30000, fps: 29.97,
                                     width: 1080, height: 1920, channels: 2, sampleRate: 48000)

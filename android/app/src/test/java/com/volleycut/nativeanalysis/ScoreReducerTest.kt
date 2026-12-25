@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScoreReducerTest {
+    @Test fun recoveredModelDoesNotDuplicateManualRallyChoices() {
+        val manual = ServeMarker("manual", 1000, ServingSide.FAR, ServeMarkerOrigin.MANUAL, rallyId = "R001")
+        val input = ScoreTracking(serveMarkers = listOf(manual))
+        val recovered = ScoreReducer.seedModelMarkers(input, output(ServingSideVerdict.NEAR))
+        assertEquals(listOf(manual), recovered.serveMarkers)
+        val removed = ScoreReducer.removeServe(recovered, manual.id)
+        assertTrue(ScoreReducer.seedModelMarkers(removed, output(ServingSideVerdict.NEAR)).serveMarkers.isEmpty())
+    }
+
     @Test
     fun firstServeEstablishesServerAndLaterServesAwardPreviousRallies() {
         val tracking = tracking(

@@ -103,7 +103,10 @@ try {
   assert.ok(document.querySelector('[aria-label="All rallies browser"]'), "R does nothing when Next review is absent");
   await click("Open rally 2");
   await click("Edit rally 2");
+  assert.equal(button("Not a serve").getAttribute("aria-pressed"), "false", "absent predictions are neutral");
   await click("Not a serve");
+  assert.equal(button("Not a serve").getAttribute("aria-pressed"), "true");
+  assert.ok(saved.scoreTracking.removedModelMarkerIds.includes("serve-R002"));
   const moreTools = document.querySelector(".rw-more");
   const replayCheckbox = () => document.querySelector('.rw-more input[type="checkbox"]');
   assert.equal(moreTools.open, false);
@@ -316,5 +319,33 @@ try {
   assert.equal(button("Play").disabled, true, "losing the source stops active playback");
   assert.equal(button("Pause"), undefined);
   assert.ok(document.querySelector(".td-video-reconnect"));
+  window.localStorage.removeItem("volleysplice:review-workspace");
+  const adjacent = { ...seed, rallies: [...seed.rallies, { id: "R003", start: 41, end: 49, confidence: .8, included: true }] };
+  const overlap = applyPaddingToCachedCuts(createCutDraft(adjacent), 2, 2, seed.duration);
+  overlap.scoreTracking.enabled = true;
+  overlap.scoreTracking.serveMarkers = adjacent.rallies.map(({ id, start }) => ({
+    id: "serve-" + id, timestamp: start, rallyId: id, side: "near", origin: "model", ignorePreviousPoint: false,
+  }));
+  async function openThird(value, key) {
+    await act(async () => root.render(React.createElement(RallyDesk, { key,
+      review: { ...review, draft: value, modelDraft: overlap, draftSeed: adjacent } })));
+    if (!button("Open rally 3")) await click("All rallies (3) →");
+    await click("Open rally 3");
+    await click("Edit rally 3");
+    assert.match(document.querySelector(".rw-bound-head h2").textContent, /Rally 3/);
+  }
+  await openThird(overlap, "overlap");
+  await click("Keep");
+  await click("Not a serve");
+  assert.deepEqual(saved.scoreTracking.serveMarkers, overlap.scoreTracking.serveMarkers.slice(0, 2));
+  assert.deepEqual(saved.reviewedCutIds, ["R003"]);
+  const { restoreProjectReviewDraft } = await server.ssrLoadModule("/src/lib/review-draft-persistence.ts");
+  const restored = restoreProjectReviewDraft({ reviewDraft: saved, analysis: {} }, adjacent, null);
+  await openThird(restored, "restored");
+  assert.equal(button("Not a serve").getAttribute("aria-pressed"), "true");
+  await click("Far");
+  assert.equal(button("Not a serve").getAttribute("aria-pressed"), "false");
+  await click("Not a serve");
+  assert.deepEqual(saved.scoreTracking.serveMarkers, overlap.scoreTracking.serveMarkers.slice(0, 2));
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");
 } finally { await act(async () => root.unmount()); dom.window.close(); await server.close(); }

@@ -111,7 +111,7 @@ try {
     queueVideoExport() { assert.fail("Timeline export must not render video"); } };
   await act(async () => root.render(React.createElement(RallyDesk, { review, key: "timeline" })));
   await click(button("Export"));
-  for (const format of ["xml", "fcpxml"]) {
+  async function downloadTimeline(format) {
     downloadedBlob = undefined;
     await click(document.querySelector(`input[value="${format}"]`));
     await click(button("Download " + format.toUpperCase()));
@@ -122,6 +122,10 @@ try {
     assert.equal(download, "A & B#-highlights." + format);
     const doc = new window.DOMParser().parseFromString(await downloadedBlob.text(), "application/xml");
     assert.equal(doc.querySelector("parsererror"), null);
+    return doc;
+  }
+  for (const format of ["xml", "fcpxml"]) {
+    const doc = await downloadTimeline(format);
     if (format === "xml") {
       assert.equal(doc.querySelector("pathurl").textContent, "file://localhost/A%20%26%20B%23.mp4");
       const clips = doc.querySelectorAll("sequence > media > video > track > clipitem");
@@ -136,6 +140,27 @@ try {
       assert.equal(doc.querySelector("asset").getAttribute("name"), sourceFile.name);
     }
   }
+  const { originals } = await server.ssrLoadModule("/src/lib/on-device/recording-list.ts");
+  const playlist = new File([], "playlist");
+  const names = [sourceFile.name, "B.mp4", "C.mp4"];
+  originals.set(playlist, names.map((name, i) => ({
+    file: new File([sourceFile], name, { type: sourceFile.type }), start: i * 20, duration: 20,
+  })));
+  const joinedSeed = { ...seed, rallies: seed.rallies.map((rally, i) =>
+    ({ ...rally, start: 18 + i * 20, end: 22 + i * 20 })) };
+  const joinedDraft = applyPaddingToCachedCuts(createCutDraft(joinedSeed), 0, 0, 60);
+  const joinedReview = { ...review, sourceFile: playlist, duration: 60, gameEnd: 60,
+    draft: joinedDraft, modelDraft: joinedDraft, draftSeed: joinedSeed };
+  await act(async () => root.render(React.createElement(RallyDesk, { review: joinedReview, key: "joined" })));
+  await click(button("Export"));
+  const xml = await downloadTimeline("xml");
+  const pieces = [...xml.querySelectorAll("sequence > media > video > track > clipitem")];
+  assert.deepEqual(pieces.map(p => p.querySelector("name").textContent), [names[0], names[1], names[1], names[2]]);
+  assert.deepEqual(pieces.map(p => p.querySelector("in").textContent), ["180", "0", "180", "0"]);
+  const fcp = await downloadTimeline("fcpxml");
+  assert.deepEqual([...fcp.querySelectorAll("asset")].map(a => a.getAttribute("name")), names);
+  assert.deepEqual([...fcp.querySelectorAll("asset-clip")].map(a => a.getAttribute("offset")),
+    ["0s", "20/10s", "40/10s", "60/10s"]);
   console.log("Rally Desk XML and FCPXML timeline downloads passed.");
   console.log("Rally Desk chapters: default credit, toggle, preview, clipboard, download, serve filtering, and empty export passed.");
 } finally {

@@ -127,6 +127,7 @@ internal object ModelFeedbackExporter {
                 put("projectId", project.id)
                 put("analysisId", "${project.id}-${project.modelId}-native-source")
                 put("timelineCoordinates", "seconds-from-start-of-source")
+                putRecordings(project.source.recordings)
                 put("file", JSONObject().apply {
                     put("name", project.source.name)
                     put("sizeBytes", project.source.size.coerceAtLeast(0))
@@ -135,7 +136,9 @@ internal object ModelFeedbackExporter {
                     put("sampledFingerprint", sampledFingerprint ?: JSONObject.NULL)
                 })
                 put("media", JSONObject().apply {
-                    put("duration", project.media.durationSeconds())
+                    // Native ranges round to milliseconds, including cuts at the last frame.
+                    val duration = project.media.durationSeconds()
+                    put("duration", maxOf(duration, secondsToMs(duration) / 1000.0))
                     put("mimeType", project.source.mimeType.ifBlank { project.media.videoMime() })
                     put("width", project.media.width())
                     put("height", project.media.height())
@@ -150,8 +153,10 @@ internal object ModelFeedbackExporter {
                     put("canDecodeAudio", !project.media.audioMime().isNullOrBlank())
                 })
                 put("gameWindow", JSONObject().apply {
-                    put("start", project.analysisWindow.start())
-                    put("end", project.analysisWindow.end())
+                    val start = project.analysisWindow.start()
+                    val end = project.analysisWindow.end()
+                    put("start", minOf(start, secondsToMs(start) / 1000.0))
+                    put("end", maxOf(end, secondsToMs(end) / 1000.0))
                 })
                 put("featureRoi", JSONObject().apply {
                     put("x", project.roi.x())
@@ -359,10 +364,12 @@ internal object ModelFeedbackExporter {
         }
     }
 
-    fun sourceFingerprint(context: Context, project: NativeProject): String? = runCatching {
-        val uri = Uri.parse(project.source.uri)
+    fun sourceFingerprint(context: Context, project: NativeProject): String? = sourceFingerprint(context, project.source)
+
+    fun sourceFingerprint(context: Context, source: ProjectSource): String? = runCatching {
+        val uri = Uri.parse(source.uri)
         context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
-            val size = project.source.size.takeIf { it >= 0 } ?: descriptor.statSize
+            val size = source.size.takeIf { it >= 0 } ?: descriptor.statSize
             require(size >= 0) { "Source size is unavailable" }
             FileInputStream(descriptor.fileDescriptor).use { input ->
                 val digest = MessageDigest.getInstance("SHA-256")

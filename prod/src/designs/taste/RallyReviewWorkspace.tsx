@@ -186,7 +186,9 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
   const ordered = useMemo(() => [...state.clips].sort((a, b) => a.start - b.start), [state.clips]);
   const clip = state.selected;
   const index = ordered.findIndex(item => item.id === clip?.id);
-  const browserClip = ordered.find(item => state.playhead >= Math.max(state.gameStart, item.start - state.beforePadding) && state.playhead < Math.min(state.gameEnd, item.end + state.afterPadding));
+  // The player tracks explicit selections even when the seek lands in another rally's padding.
+  const browserClip = ordered.find(item => item.id === state.currentPlayingClipId &&
+    state.playhead >= item.start - state.beforePadding && state.playhead < item.end + state.afterPadding);
   const browserSelected = browserClip ?? clip;
   const browserIndex = ordered.findIndex(item => item.id === browserSelected?.id);
   const [followingSource, setFollowingSource] = useState(true);
@@ -255,7 +257,7 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
   const sourcePlayback = mode === "browse" || mode === "add";
   const cut = state.workingDraft.cuts.find(item => item.id === clip?.id);
   const range = sourcePlayback ? undefined : orphan ? { start: Math.max(state.gameStart, orphan.timestamp - 2), end: Math.min(state.gameEnd, orphan.timestamp + 5) } : cut ? { start: cut.keepStart, end: cut.keepEnd } : undefined;
-  const markers = clip && state.scoreEnabled ? state.activeScoreMarkers.filter(marker => serveBelongsToRally(marker, clip)) : [];
+  const markers = clip && state.scoreEnabled ? state.scoreMarkers.filter(marker => serveBelongsToRally(marker, clip)) : [];
   const firstServeByRally = useMemo(() => {
     const firstServes = new Map<string, ServeMarker>();
     if (!state.scoreEnabled) return firstServes;
@@ -401,7 +403,7 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
             <div className="rw-choices" role="group" aria-label={marker ? `Serve at ${time(marker.timestamp)}` : "Rally serve"}>
               <button type="button" aria-pressed={marker?.side === "near"} onClick={() => serve("near", marker?.id)}>Near<kbd>N</kbd></button>
               <button type="button" aria-pressed={marker?.side === "far"} onClick={() => serve("far", marker?.id)}>Far<kbd>F</kbd></button>
-              <button type="button" aria-pressed={!marker} onClick={() => serve(null, marker?.id)}>Not a serve</button>
+              <button type="button" aria-pressed={!marker && state.noServeSelected(clip.id)} onClick={() => serve(null, marker?.id)}>Not a serve</button>
             </div>
           </div>)}
           <div className="rw-navigation" data-tour="rw-navigation"><button type="button" disabled={index <= 0} title="Shift + Left arrow" onClick={() => open(ordered[index - 1].id)}>Previous rally</button><button ref={nextReviewButtonRef} type="button" className="rw-primary" disabled={unresolved} title="R" aria-keyshortcuts="R" onClick={nextReview}>Next review</button><button type="button" disabled={index < 0 || index >= ordered.length - 1} title="Shift + Right arrow" onClick={() => open(ordered[index + 1].id)}>Next rally</button></div>

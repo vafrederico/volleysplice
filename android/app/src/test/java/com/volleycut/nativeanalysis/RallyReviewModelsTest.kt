@@ -291,6 +291,20 @@ class RallyReviewModelsTest {
         reviewedCutIds = setOf("A", "B"), joinGapMs = 3_000)
 
     @Test
+    fun notAServePreservesReviewedRallyNumbersWhenPaddingOverlaps() {
+        val tracking = ScoreTracking(enabled = true, serveMarkers = listOf(
+            ServeMarker("serve-B", 22_000, ServingSide.REVIEW, ServeMarkerOrigin.MODEL, rallyId = "B")))
+        val draft = EditorMath.setCoreEnd(mergeFixture(), "A", 16_000, 60_000).copy(scoreTracking = tracking)
+        val before = rallyGroupsForDraft(draft)
+        val removed = ScoreReducer.removeServe(tracking, "serve-B")
+        assertEquals(listOf("A", "B"), before.map { it.id })
+        assertEquals(before, rallyGroupsForDraft(draft.copy(scoreTracking = removed)))
+        assertEquals(false, noServeSelected(before.last(), ScoreTracking(), null))
+        assertEquals(true, noServeSelected(before.last(), removed, null))
+        assertEquals(false, noServeSelected(before.first(), removed, null))
+    }
+
+    @Test
     fun endingTrimResolvesTheNewMergedGroupBeforeClamping() {
         val initial = mergeFixture()
         assertEquals(2, rallyGroupsForDraft(initial).size)

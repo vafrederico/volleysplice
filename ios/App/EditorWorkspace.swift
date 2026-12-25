@@ -21,9 +21,49 @@ enum EditorPalette {
     static let joinedGap = Color(red: 170 / 255.0, green: 169 / 255.0, blue: 162 / 255.0)
 }
 
+extension EditorTimeline {
+    static func read(asset: AVAsset, name: String, clips: [SourceVideoAccess]) async throws -> EditorTimeline {
+        var sources: [Source] = []
+        var total = CMTime.zero
+        let inputs: [(String, AVAsset)] = clips.isEmpty ? [(name, asset)] : clips.map {
+            ($0.filename, $0.photo?.asset ?? AVURLAsset(url: $0.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+        }
+        for (sourceName, asset) in inputs {
+            guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                throw ProjectError.invalid("The recording has no video track.")
+            }
+            let size = try await video.load(.naturalSize)
+            let transform = try await video.load(.preferredTransform)
+            let rect = CGRect(origin: .zero, size: size).applying(transform)
+            let range = try await video.load(.timeRange)
+            let duration = range.duration.seconds
+            let fps = try await video.load(.nominalFrameRate)
+            guard duration.isFinite, duration > 0, rect.width.isFinite, rect.height.isFinite else {
+                throw ProjectError.invalid("Invalid source video metadata.")
+            }
+            var channels = 0, sampleRate = 0
+            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+                guard let description = try await audio.load(.formatDescriptions).first,
+                      let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else {
+                    throw ProjectError.invalid("Could not read the recording’s audio format.")
+                }
+                channels = Int(stream.mChannelsPerFrame)
+                sampleRate = Int(stream.mSampleRate.rounded())
+            }
+            let origin = Int64((total.seconds * 1000).rounded())
+            total = CMTimeAdd(total, range.duration)
+            sources.append(Source(name: sourceName, durationMs: Int64((total.seconds * 1000).rounded()) - origin,
+                fps: Double(fps), width: Int(rect.width.rounded()), height: Int(rect.height.rounded()),
+                channels: channels, sampleRate: sampleRate))
+        }
+        return EditorTimeline(sources: sources)
+    }
+}
+
 private struct TimelineExportPanel: View {
     let player: AVPlayer
     let sourceName: String
+    let sourceClips: [SourceVideoAccess]
     let intervals: [FinalCutInterval]
     @State private var preparing = false
     @State private var failure: String?
@@ -32,7 +72,7 @@ private struct TimelineExportPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Editing timeline").font(.headline)
-            Text("Cuts only. Relink the original recording in your editor if prompted.")
+            Text("Cuts only. Relink the original files in your editor if prompted.")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach([TimelineFormat.xml, .fcpxml], id: \.self) { format in
@@ -64,29 +104,7 @@ private struct TimelineExportPanel: View {
         defer { preparing = false }
         guard let asset = player.currentItem?.asset else { return }
         do {
-            guard let video = try await asset.loadTracks(withMediaType: .video).first else {
-                throw ProjectError.invalid("The recording has no video track.")
-            }
-            let size = try await video.load(.naturalSize)
-            let transform = try await video.load(.preferredTransform)
-            let rect = CGRect(origin: .zero, size: size).applying(transform)
-            let duration = try await asset.load(.duration).seconds
-            let fps = try await video.load(.nominalFrameRate)
-            guard duration.isFinite, duration > 0, rect.width.isFinite, rect.height.isFinite else {
-                throw ProjectError.invalid("Invalid source video metadata.")
-            }
-            var channels = 0, sampleRate = 0
-            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
-                guard let description = try await audio.load(.formatDescriptions).first,
-                      let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else {
-                    throw ProjectError.invalid("Could not read the recording’s audio format.")
-                }
-                channels = Int(stream.mChannelsPerFrame)
-                sampleRate = Int(stream.mSampleRate.rounded())
-            }
-            let source = EditorTimeline(name: sourceName, durationMs: Int64((duration * 1000).rounded()),
-                fps: Double(fps), width: Int(rect.width.rounded()), height: Int(rect.height.rounded()),
-                channels: channels, sampleRate: sampleRate)
+            let source = try await EditorTimeline.read(asset: asset, name: sourceName, clips: sourceClips)
             let xml = try source.render(format, intervals: intervals)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(source.filename(format))
             try Data(xml.utf8).write(to: url, options: .atomic)
@@ -125,6 +143,7 @@ struct EditorWorkspace: View {
     @AppStorage("video-export-fade-scores") private var fadeScoreOverlay = false
     @Binding var project: ProjectDocument
     let player: AVPlayer
+    var sourceAccess: SourceVideoAccess? = nil
     let onSave: () -> Void
     let onExportProject: () -> Void
     let onExportVideo: () -> Void
@@ -366,6 +385,7 @@ struct EditorWorkspace: View {
     }
     private var courtsideDeck: some View {
         CourtsideDeckWorkspace(navigation: $deck, draft: draft, presentation: presentation, queue: deckQueue,
+            serveCandidates: project.feedback?["initialInference"]?["servingSide"]?["candidates"]?.array ?? [],
             bounds: bounds, playhead: playheadMs, playing: playing, sourceAvailable: player.currentItem != nil,
             overlay: preparedOverlay, onSeek: { value in
                 player.pause(); playing = false; seek(value); deck.sourceSeek(time: playheadMs, rallies: rallyGroups)
@@ -395,8 +415,7 @@ struct EditorWorkspace: View {
             onResumeReview: deckResumeReview,
             onSelect: { rally in
                 navigateDeck(to: rally.keepStartMs, end: deck.browsing ? bounds.endMs : rally.keepEndMs)
-                deck.selectedId = rally.id; deck.focus = nil
-                deck.follow(time: rally.coreStartMs, rallies: rallyGroups)
+                deck.selectInBrowser(rally)
             }, onAdd: { range in
                 let occupied = rallyGroups.map { TimeRange(startMs: $0.keepStartMs, endMs: $0.keepEndMs) } +
                     draft.ignoredIntervals.map { TimeRange(startMs: $0.startMs, endMs: $0.endMs) }
@@ -469,9 +488,12 @@ struct EditorWorkspace: View {
             if let marker {
                 if let side, let index = state.serveMarkers.firstIndex(where: { $0.id == marker.id }) { state.serveMarkers[index].side = side }
                 else if side == nil { state = ScoreReducer.removeServe(state, markerId: marker.id) }
-            } else if let side, let group = currentGroup {
-                state = ScoreReducer.addServe(state, timestampMs: group.coreStartMs, side: side)
-                if let index = state.serveMarkers.firstIndex(where: { $0.timestampMs == group.coreStartMs }) { state.serveMarkers[index].rallyId = group.cuts.first?.id }
+            } else if let group = currentGroup, RallyReview.serves(for: group, in: state.serveMarkers).isEmpty {
+                if let side {
+                    state = ScoreReducer.addServe(state, timestampMs: group.coreStartMs, side: side, rallyId: group.id)
+                } else {
+                    state.removedModelMarkerIds.insert("serve-\(group.id)")
+                }
             }
         }
     }
@@ -1232,7 +1254,8 @@ struct EditorWorkspace: View {
                     videoExportPanel.frame(maxWidth: .infinity, alignment: .leading)
                     chapterExport.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 24) {
-                        TimelineExportPanel(player: player, sourceName: project.sourceName, intervals: intervals)
+                        TimelineExportPanel(player: player, sourceName: sourceAccess?.filename ?? project.sourceName,
+                                            sourceClips: sourceAccess?.clips ?? [], intervals: intervals)
                         projectExportPanel
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }

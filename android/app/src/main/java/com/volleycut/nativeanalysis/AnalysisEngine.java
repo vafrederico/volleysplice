@@ -619,6 +619,7 @@ final class AnalysisEngine {
     }
 
     AnalysisTypes.MediaInfo probe(Uri uri) throws IOException {
+        if (RecordingTimeline.INSTANCE.isPlaylist(uri)) return RecordingTimeline.INSTANCE.probe(context, uri);
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(context, uri, null);

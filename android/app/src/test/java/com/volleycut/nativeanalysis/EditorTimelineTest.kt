@@ -30,6 +30,25 @@ class EditorTimelineTest {
         assertEquals("A & B# - Highlights.fcpxml", source.filename(TimelineFormat.FCPXML))
     }
 
+    @Test fun mixedRatesAndSilentMiddlePreserveSourceFramesAndAudioIndices() {
+        val a = EditorTimeline.Source("A.mp4", 5000, 30.0, 1280, 720, 2, 48000)
+        val b = EditorTimeline.Source("B.mp4", 5000, 60.0, 720, 1280, 0, 0)
+        val c = EditorTimeline.Source("C.mp4", 5000, 25.0, 1280, 720, 1, 44100)
+        val timeline = EditorTimeline(listOf(a, b, c))
+        val range = listOf(FinalCutInterval(4000, 11000, listOf("a")), FinalCutInterval(12000, 13000, listOf("b")))
+        val xml = timeline.render(TimelineFormat.XML, range)
+        assertEquals(8, parse(xml).getElementsByTagName("clipitem").length)
+        assertTrue(xml.contains("<start>30</start><end>180</end><in>0</in><out>300</out>"))
+        assertTrue(xml.contains("<start>210</start><end>240</end><in>50</in><out>75</out>"))
+        assertTrue(xml.contains("<linkclipref>clip-3-1</linkclipref><mediatype>audio</mediatype><trackindex>1</trackindex><clipindex>2</clipindex>"))
+        assertFalse(xml.contains("clip-2-1"))
+        val fcp = timeline.render(TimelineFormat.FCPXML, range)
+        assertEquals(3, parse(fcp).getElementsByTagName("asset").length)
+        assertTrue(fcp.contains("""ref="r6" name="C.mp4" offset="210/30s" start="50/25s" duration="30/30s""""))
+        assertTrue(fcp.contains("""frameDuration="1/60s" width="720" height="1280""""))
+        assertThrows(IllegalArgumentException::class.java) { EditorTimeline(listOf(a, a)).render(TimelineFormat.XML, range) }
+    }
+
     @Test fun emptyAndSubframeRangesAreRejected() {
         assertThrows(IllegalArgumentException::class.java) { source.render(TimelineFormat.XML, emptyList()) }
         assertThrows(IllegalArgumentException::class.java) {

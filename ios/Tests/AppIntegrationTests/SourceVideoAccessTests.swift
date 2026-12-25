@@ -4,6 +4,109 @@ import XCTest
 @testable import VolleySplice
 
 final class SourceVideoAccessTests: XCTestCase {
+    func testJoinedSourceHasCombinedDurationAndReopens() async throws {
+        let (root, documents, _) = try folders()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "overlay-fixture", withExtension: "mp4"))
+        let original = try await MediaDecoder.describe(url)
+        let library = SourceVideoLibrary(folder: root.appendingPathComponent("Links"), documents: documents)
+        let timeline = try await RecordingTimeline.create([SourceVideoAccess(url), SourceVideoAccess(url)], library: library)
+        let output = timeline.url
+        XCTAssertEqual(output.pathExtension, "vclist")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: documents.path), [])
+        let joined = try await timeline.describe()
+        XCTAssertEqual(joined.duration, original.duration * 2, accuracy: 0.1)
+        XCTAssertEqual(joined.audio, original.audio)
+        let fingerprint = try await SourceVideoLibrary.inspect(SourceVideoAccess(output))
+        await library.remember(timeline, fingerprint: fingerprint)
+        let reopened = SourceVideoLibrary(folder: root.appendingPathComponent("Links"), documents: documents)
+        let access = try await reopened.resolve(name: timeline.filename, fingerprint: fingerprint)
+        XCTAssertEqual(access.clips.count, 2)
+        XCTAssertEqual(access.url, output)
+    }
+
+    func testJoinNormalizesDifferentOrientations() async throws {
+        let (root, documents, _) = try folders()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clips = try ["overlay-fixture", "overlay-fixture-90"].map {
+            SourceVideoAccess(try XCTUnwrap(Bundle.main.url(forResource: $0, withExtension: "mp4")))
+        }
+        let library = SourceVideoLibrary(folder: root.appendingPathComponent("Links"), documents: documents)
+        let timeline = try await RecordingTimeline.create(clips, library: library)
+        let joined = try await timeline.describe()
+        XCTAssertEqual(joined.duration, 2, accuracy: 0.1)
+        XCTAssertEqual(joined.width, 320)
+        XCTAssertEqual(joined.height, 240)
+        XCTAssertEqual(joined.rotation, 0)
+        let editor = try await EditorTimeline.read(asset: XCTUnwrap(timeline.composition), name: timeline.filename, clips: timeline.clips)
+        XCTAssertEqual(editor.sources.map(\.name), clips.map(\.filename))
+        XCTAssertEqual(editor.sources.map(\.width), [320, 240])
+        let range = [FinalCutInterval(startMs: 500, endMs: 1500)]
+        let fcp = try editor.render(.fcpxml, intervals: range)
+        XCTAssertTrue(fcp.contains("ref=\"r4\" name=\"overlay-fixture-90.mp4\""))
+        XCTAssertFalse(fcp.contains(".vclist"))
+        let xml = try editor.render(.xml, intervals: range)
+        XCTAssertTrue(xml.contains("<file id=\"file-2\"><name>overlay-fixture-90.mp4</name>"))
+        let manifest = try XCTUnwrap(RecordingTimeline.manifest(timeline.url))
+        try ProjectArchive.validateRecordings(manifest, duration: joined.duration)
+        let entries = try XCTUnwrap(manifest.array)
+        let fresh = SourceVideoLibrary(folder: root.appendingPathComponent("NewLinks"), documents: documents)
+        let restored = try await RecordingTimeline.relink(Array(clips.reversed()), recordings: entries, library: fresh)
+        XCTAssertEqual(restored.clips.map(\.url), clips.map(\.url))
+        for wrong in [[clips[0]], [clips[0], clips[0]]] {
+            do {
+                _ = try await RecordingTimeline.relink(wrong, recordings: entries, library: fresh)
+                XCTFail("A missing or substituted video must not be linked")
+            } catch is ProjectError {}
+        }
+    }
+
+    @MainActor func testProjectImportRelinksRenamedVideosAndReopensWithEdits() async throws {
+        let (root, documents, external) = try folders()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appendingPathComponent("support")
+        let clips = try ["overlay-fixture", "overlay-fixture-90"].map {
+            SourceVideoAccess(try XCTUnwrap(Bundle.main.url(forResource: $0, withExtension: "mp4")))
+        }
+        let original = try await RecordingTimeline.create(clips, library:
+            SourceVideoLibrary(folder: root.appendingPathComponent("OriginalLinks"), documents: documents))
+        var source = ProjectArchive.source(projectId: "fixture", name: "match", sizeBytes: 0, lastModifiedMs: 0,
+            duration: try await original.describe().duration, width: 320, height: 240)
+        source["recordings"] = try RecordingTimeline.manifest(original.url)
+        var draft = EditorDraft(sourceRevision: "fixture", cuts: [.init(id: "R001", coreStartMs: 250, coreEndMs: 1500)])
+        draft.reviewedCutIds = ["R001"]
+        draft.scoreTracking = try ScoreTracking(enabled: true, removedModelMarkerIds: ["serve-R001"]).jsonValue()
+        let bundle = try ProjectArchive.create(source: source, initialInference: ProjectArchive.initialInference(ranges: draft.cuts),
+                                               draft: draft, analysis: nil)
+        let archive = external.appendingPathComponent("match.model-feedback.json")
+        try JSONEncoder().encode(bundle).write(to: archive)
+        let model = WorkspaceModel(documents: documents, support: support)
+        func settle(_ workspace: WorkspaceModel) async throws {
+            for _ in 0..<500 where workspace.busy { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(workspace.busy)
+            XCTAssertNil(workspace.error)
+        }
+        model.openProject(archive)
+        try await settle(model)
+        XCTAssertEqual(model.reconnectRecordings?.count, 2)
+        model.reconnectSource(Array(clips.reversed()))
+        try await settle(model)
+        let saved = try XCTUnwrap(model.project)
+        let renamed = external.appendingPathComponent("renamed.mp4")
+        try FileManager.default.copyItem(at: clips[0].url, to: renamed)
+        model.beginReconnect()
+        model.reconnectSource([clips[1], SourceVideoAccess(renamed)])
+        try await settle(model)
+        let fresh = WorkspaceModel(documents: documents, support: support)
+        fresh.openProject(model.projectURL(saved))
+        try await settle(fresh)
+        XCTAssertEqual(fresh.sourceAccess?.clips.map(\.filename), [renamed.lastPathComponent, clips[1].filename])
+        let reopened = try XCTUnwrap(fresh.project)
+        XCTAssertEqual(reopened.draft.reviewedCutIds, draft.reviewedCutIds)
+        XCTAssertEqual(try ScoreTracking.fromJSON(reopened.draft.scoreTracking, durationMs: reopened.durationMs).removedModelMarkerIds,
+                       ["serve-R001"])
+    }
+
     private func folders() throws -> (URL, URL, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("source-link-test-" + UUID().uuidString)
         let documents = root.appendingPathComponent("Documents"), external = root.appendingPathComponent("Provider")

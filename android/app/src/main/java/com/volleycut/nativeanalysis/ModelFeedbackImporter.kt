@@ -142,7 +142,19 @@ internal object ModelFeedbackImporter {
                 require(it.previousProduction().modelId() == FeatureSchema.PREVIOUS_PRODUCTION_MODEL_ID)
             }
         } ?: AnalysisTypes.ProductionServeOutputs.empty()
-        val servingSide = inference.optJSONObject("servingSide")?.let(::decodeServingSide)
+        val servingSide = inference.optJSONObject("servingSide")?.let(::decodeServingSide)?.let { output ->
+            // Web keeps submillisecond track ends. Normalize the evidence only when it
+            // matches the original bounds exactly, before checking the native ms ranges.
+            output.copy(candidates = output.candidates.mapIndexed { index, candidate ->
+                val raw = rangesJson.optJSONObject(index) ?: return@mapIndexed candidate
+                val range = ranges[index]
+                if (candidate.anchor == raw.getDouble("start") && candidate.intervalStart == candidate.anchor &&
+                    candidate.intervalEnd == raw.getDouble("end")) {
+                    candidate.copy(anchor = range.startMs / 1000.0, intervalStart = range.startMs / 1000.0,
+                        intervalEnd = range.endMs / 1000.0)
+                } else candidate
+            })
+        }
         val sideSwitch = if (inference.isNull("sideSwitch")) null else
             SideSwitchJson.decodeFeedback(inference.getJSONObject("sideSwitch"), duration)
         val sideSwitchEnabled = if (source.has("generateSideSwitchMarkers")) {
@@ -157,6 +169,7 @@ internal object ModelFeedbackImporter {
         val projectSource = ProjectSource(
             uri = "content://com.volleycut.nativeanalysis.import/$id",
             name = file.optString("name", "imported-recording.mp4"),
+            recordings = RecordingIdentity.read(source, duration),
             size = file.optLong("sizeBytes", -1),
             lastModified = file.optLong("lastModifiedMs", -1),
             mimeType = file.optString("mimeType"),

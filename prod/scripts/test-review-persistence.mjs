@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 import { IDBFactory } from "fake-indexeddb";
+import { originals } from "../src/lib/on-device/recording-list.ts";
 import { createCutDraft, cutDraftStorageKey } from "../src/lib/cut-draft.ts";
 import {
   deleteProject,
@@ -12,6 +13,7 @@ import {
   putProject,
   putProjectReviewDraft,
   sourceFileFingerprint,
+  sourceCanReconnectFile,
   projectSource,
   ProjectSourceConflictError,
 } from "../src/lib/project-store.ts";
@@ -23,6 +25,27 @@ import {
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
+});
+
+test("reconnecting recordings validates each file, its place and its length independently of names", async () => {
+  const clips = await Promise.all(["a", "b"].map(async (value, start) => {
+    const file = new File([value], "set.mp4");
+    return { file, start, duration: 1, sampledFingerprint: await sourceFileFingerprint(file) };
+  }));
+  const playlist = (items) => {
+    const list = new File(["list"], "match.mp4");
+    originals.set(list, items);
+    return list;
+  };
+  const source = JSON.parse(JSON.stringify(projectSource(playlist(clips))));
+  assert.deepEqual(source.recordings.map(item => item.durationMs), [1000, 1000]);
+  const renamed = new File([clips[1].file], "renamed.mp4");
+  assert.equal(await sourceCanReconnectFile(source, playlist([clips[0],
+    { ...clips[1], file: renamed, sampledFingerprint: await sourceFileFingerprint(renamed) }])), true);
+  for (const items of [[clips[0]], [...clips].reverse(), [clips[0], clips[0]], [clips[0], { ...clips[1], duration: 2 }]]) {
+    assert.equal(await sourceCanReconnectFile(source, playlist(items)), false);
+  }
+  assert.equal(await sourceCanReconnectFile(source, clips[0].file), false);
 });
 
 export function fixture() {

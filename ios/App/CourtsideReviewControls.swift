@@ -56,7 +56,7 @@ struct CourtsideServeRow: View {
         HStack(spacing: 6) {
             Button("Near") { onSelect(0) }.buttonStyle(CourtsideButtonStyle(selected: selection == 0)).disabled(!hasMarker && !canAdd).courtsideSelected(selection == 0)
             Button("Far") { onSelect(1) }.buttonStyle(CourtsideButtonStyle(selected: selection == 1)).disabled(!hasMarker && !canAdd).courtsideSelected(selection == 1)
-            Button("Not a serve") { onSelect(2) }.buttonStyle(CourtsideButtonStyle(selected: selection == 2)).disabled(!hasMarker).courtsideSelected(selection == 2)
+            Button("Not a serve") { onSelect(2) }.buttonStyle(CourtsideButtonStyle(selected: selection == 2)).disabled(!hasMarker && !canAdd).courtsideSelected(selection == 2)
         }
     }
 }

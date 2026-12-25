@@ -44,6 +44,8 @@ On the configured Windows/macOS lab (`${VOLLEYCUT_IOS_SSH_HOST}` and `${VOLLEYCU
 
 ## Recording access and storage
 
+- **Joining recordings:** Select multiple videos from Files or Camera Roll, or use **Add videos** to combine selections from both. Check **Playback order** and keep the originals available. The app reads each source directly and creates a combined video only during export. When opening a shared project, select all the originals together from Files or Camera Roll. The app verifies each recording and restores the saved order.
+
 - **Files & Camera Roll:** Files videos open in place via a local security-scoped bookmark; Camera Roll videos use PhotoKit's original `AVURLAsset` via its local identifier without copying movies into private storage (iCloud originals download on demand; non-destructive Photos edits aren't applied). If access expires, relink from Files or Camera Roll—fingerprint and duration checks protect edits from mismatched files (unfinished queue items also support relinking). New runs use full-frame ROI; saved projects keep their original ROI.
 - **Folders & cleanup:** `Documents/` (exposed via Files sharing) holds local projects and small draft journals; `Library/Caches/` holds feature checkpoints. **Manage storage** (in setup Settings and editor More) tracks projects, legacy recording copies, exports, caches, temp files, and `Documents/.Trash` while protecting active projects and queue items and never deleting external Files/Photos originals. Deleting a project removes only its local project and journal.
 
