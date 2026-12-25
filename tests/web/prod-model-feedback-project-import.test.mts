@@ -33,7 +33,8 @@ import {
 } from "../../prod/src/lib/on-device/suppression-model.ts";
 import { SUPPRESSION_POLICY_CONTRACT_VERSION } from "../../prod/src/lib/on-device/suppression-policy.ts";
 import type { ProductAnalysis } from "../../prod/src/lib/product-analysis.ts";
-import { normalizeStoredProject } from "../../prod/src/lib/project-store.ts";
+import { normalizeStoredProject, sameProjectSource } from "../../prod/src/lib/project-store.ts";
+import { defaultBoardStyle, initialMatch } from "../../prod/src/lib/score-changes.ts";
 import { addServeMarker, deriveScoreAt } from "../../prod/src/lib/score-tracking.ts";
 import { scoreTrackingWithServingSideOutput } from "../../prod/src/lib/score-tracking-inference.ts";
 
@@ -238,6 +239,33 @@ function feedbackText(keepRally = false) {
   );
   return JSON.stringify(bundle);
 }
+
+test("project export snapshots the scoreboard and ordered originals and rejects invalid edits", () => {
+  const { project } = importModelFeedbackProject(feedbackText(true));
+  const draft = project.importedFeedback!.initialDraft;
+  const colors = [...defaultBoardStyle.colors];
+  draft.scoreTracking.scoreChanges = [
+    { ...initialMatch(draft.scoreTracking), style: { ...defaultBoardStyle, colors, rows: 2 } },
+  ];
+  const recordings = [
+    { name: "one.mp4", sampledFingerprint: "sampled-sha256-v1:" + "1".repeat(64), durationMs: 12000 },
+    { startMode: "set" as const, name: "two.mp4", sampledFingerprint: "sampled-sha256-v1:" + "2".repeat(64), durationMs: 18000 },
+  ];
+  const source = { ...analysis.source, recordings };
+  const save = () => createModelFeedbackBundle({ ...analysis, source }, draft, buildFinalCutIntervals(draft));
+  const bundle = save();
+  const restored = importModelFeedbackProject(JSON.stringify(bundle)).project;
+  assert.ok(sameProjectSource(source, restored.source), "JSON property order is immaterial");
+  assert.deepEqual(restored.importedFeedback!.initialDraft.scoreTracking, draft.scoreTracking);
+  assert.equal(sameProjectSource({ ...source, recordings: [...recordings].reverse() }, restored.source), false);
+  recordings[1].durationMs = 1;
+  assert.throws(save, /video list/);
+  assert.deepEqual(bundle.source.recordings, restored.source.recordings);
+  recordings[1].durationMs = 18000;
+  colors[0] = "invalid";
+  assert.throws(save, /score changes/);
+  assert.deepEqual(bundle.corrections.scoreTracking.state, restored.importedFeedback!.initialDraft.scoreTracking);
+});
 
 test("joint serving output round-trips and is reusable only for the same feature contract and anchors", () => {
   const bundle = JSON.parse(feedbackText());

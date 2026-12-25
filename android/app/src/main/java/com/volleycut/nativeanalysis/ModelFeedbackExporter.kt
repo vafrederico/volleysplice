@@ -88,7 +88,7 @@ internal object ModelFeedbackExporter {
                 "Suppression probability traces have no retained feature-cache timeline; saved cleanup events, suggestions and review state are still included.",
             )
         }
-        if (sampledFingerprint == null) {
+        if (sampledFingerprint == null && project.source.recordings.isEmpty()) {
             warnings.put("The source fingerprint could not be calculated; pair this bundle by source metadata.")
         }
         if (project.servingSide == null) {

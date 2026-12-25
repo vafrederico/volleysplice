@@ -75,13 +75,18 @@ internal data class EditorSeed(
     /** Imported reviews stay independent when re-linked to the same source video. */
     val draftNamespace: String? = null,
     val recordings: List<RecordingIdentity> = emptyList(),
+    /** Preserve submillisecond media timing when rebuilding a detached project. */
+    val sourceDurationSeconds: Double? = null,
 ) {
     val sourceRevision: String by lazy {
+        // Existing draft filenames used a truncated duration, even though the
+        // game window, rally boundaries and score timestamps round to nearest ms.
+        val revisionDuration = sourceDurationSeconds?.let { (it * 1_000).toLong() } ?: durationMs
         val canonical = buildString {
             draftNamespace?.let { append("draft=").append(it).append('|') }
-            append(sourceUri).append('|').append(displayName).append('|').append(durationMs).append('|')
+            append(sourceUri).append('|').append(displayName).append('|').append(revisionDuration).append('|')
             append(width).append('x').append(height).append('@').append(rotation).append('|')
-            if (gameStartMs != 0L || gameEndMs != durationMs) {
+            if (gameStartMs != 0L || gameEndMs != revisionDuration) {
                 append("window=").append(gameStartMs).append(':').append(gameEndMs).append('|')
             }
             if (rallyModelId != FeatureSchema.MODEL_ID) append("model=").append(rallyModelId).append('|')

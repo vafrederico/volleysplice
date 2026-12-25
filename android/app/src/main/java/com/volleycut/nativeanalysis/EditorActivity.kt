@@ -267,9 +267,12 @@ class EditorActivity : ComponentActivity() {
             val projects = NativeProjectStore.list(context)
             val selected = NativeProjectStore.selectedId(context)
                 ?.let { id -> projects.firstOrNull { it.id == id } }
-            return (selected?.editorSeed() ?: projects.firstNotNullOfOrNull { it.editorSeed() }
-                ?: EditorProjectStore.load(context)?.takeUnless { EditorDraftSessions.isDeleting(context, it) })
-                ?.let { intentFromSeed(context, it) }
+            val seed = selected?.editorSeed() ?: projects.firstNotNullOfOrNull { it.editorSeed() }
+            if (seed != null) return intentFromSeed(context, seed)
+            // Let onCreate read the complete recovery record. The compact intent
+            // omits imported range IDs, model identity and the original video list.
+            return EditorProjectStore.load(context)?.takeUnless { EditorDraftSessions.isDeleting(context, it) }
+                ?.let { Intent(context, EditorActivity::class.java) }
         }
 
         private fun intentFromSeed(context: Context, seed: EditorSeed) =
@@ -651,11 +654,12 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
             val recovered = withContext(Dispatchers.IO) {
                 // Intent extras alone cannot recreate a deleted project. Only
                 // the matching, still-authoritative legacy record may bootstrap.
+                val savedSeed = EditorProjectStore.load(context)
                 if (EditorDraftSessions.isDeleting(context, initialSeed) ||
-                    EditorProjectStore.load(context)?.sourceRevision != initialSeed.sourceRevision
+                    savedSeed == null || savedSeed.sourceRevision != initialSeed.sourceRevision
                 ) null else {
                     if (NativeProjectStore.list(context).none { it.source.uri == initialSeed.sourceUri }) {
-                        NativeProjectStore.save(context, NativeProjectStore.fromSeed(context, initialSeed))
+                        NativeProjectStore.save(context, NativeProjectStore.fromSeed(context, savedSeed))
                     }
                     NativeProjectStore.list(context)
                 }

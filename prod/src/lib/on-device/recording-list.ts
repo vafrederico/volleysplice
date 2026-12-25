@@ -3,6 +3,11 @@ export type RecordingChoice = { file: File; startMode?: RecordingStart };
 export type RecordingIdentity = { startMode?: RecordingStart; name: string; sampledFingerprint: string; durationMs: number };
 export type Recording = RecordingChoice & { start: number; duration: number; sampledFingerprint: string };
 
+// Only these fields travel with a project. A local file handle or URL must stay on device.
+export function portableRecording({ name, sampledFingerprint, durationMs, startMode }: RecordingIdentity): RecordingIdentity {
+  return { name, sampledFingerprint, durationMs, ...(startMode && { startMode }) };
+}
+
 export function validRecordings(value: unknown, duration: number): value is RecordingIdentity[] {
   if (!Array.isArray(value) || value.length < 2) return false;
   let total = 0;

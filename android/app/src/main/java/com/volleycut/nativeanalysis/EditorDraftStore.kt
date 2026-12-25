@@ -193,8 +193,9 @@ internal class EditorDraftStore(filesDir: File, private val seed: EditorSeed) {
         }
         val touchedJson = json.optJSONArray("userTouchedCutIds") ?: JSONArray()
         val reviewedJson = json.optJSONArray("reviewedCutIds") ?: JSONArray()
-        val restoredScore = if (persistedVersion >= 6) {
-            json.optJSONObject("scoreTracking")?.let { ScoreTrackingJson.decode(it, seed.durationMs) }
+        val restoredScore = if (persistedVersion >= 6 && json.has("scoreTracking")) {
+            // A failed decode must not let the next autosave erase the user's matches and scores.
+            ScoreTrackingJson.decode(json.getJSONObject("scoreTracking"), seed.durationMs) ?: return null
         } else null
         val scoreTracking = ScoreReducer.seedModelMarkers(
             restoredScore ?: ScoreTracking(enabled = seed.scoreTrackingInitiallyEnabled),

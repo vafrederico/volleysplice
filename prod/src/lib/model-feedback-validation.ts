@@ -1,4 +1,4 @@
-import { validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
+import { portableRecording, validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
 import { validScoreChanges, type ScoreChange } from "./score-changes.ts";
 import type { NeuralRallyScores, OnDeviceSideSwitchOutput } from "./on-device/types";
 import { parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
@@ -1601,8 +1601,7 @@ export function parseModelFeedback(value: unknown): ParsedModelFeedback {
       projectId: string(source.projectId, "bundle.source.projectId"),
       analysisId: string(source.analysisId, "bundle.source.analysisId"),
       timelineCoordinates: "seconds-from-start-of-source",
-      ...(recordings && { recordings: recordings.map(({ name, sampledFingerprint, durationMs, startMode }) =>
-        ({ name, sampledFingerprint, durationMs, ...(startMode && { startMode }) })) }),
+      ...(recordings && { recordings: recordings.map(portableRecording) }),
       file: {
         name: string(file.name, "bundle.source.file.name"),
         sizeBytes: integer(file.sizeBytes, "bundle.source.file.sizeBytes"),

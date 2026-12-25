@@ -48,6 +48,7 @@ internal object EditorProjectStore {
         put("draftNamespace", seed.draftNamespace ?: JSONObject.NULL)
         put("displayName", seed.displayName)
         put("durationMs", seed.durationMs)
+        put("sourceDurationSeconds", seed.sourceDurationSeconds)
         put("width", seed.width)
         put("height", seed.height)
         put("rotation", seed.rotation)
@@ -107,6 +108,8 @@ internal object EditorProjectStore {
             draftNamespace = if (json.isNull("draftNamespace")) null else json.getString("draftNamespace"),
             displayName = json.getString("displayName"),
             durationMs = durationMs,
+            sourceDurationSeconds = if (json.has("sourceDurationSeconds")) json.getDouble("sourceDurationSeconds")
+                .also { require(it.isFinite() && secondsToMs(it) == durationMs) } else null,
             width = json.optInt("width"),
             height = json.optInt("height"),
             rotation = json.optInt("rotation"),

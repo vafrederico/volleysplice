@@ -380,8 +380,16 @@ final class ProjectContractTests: XCTestCase {
         let analysis = FeedbackAnalysis(timestamps: (0..<96).map { Double($0) / 4 },
             baseFeatures: .init(repeating: 0, count: samples.count * FeatureSchema.base.count), featureNames: FeatureSchema.base,
             rallyProbabilities: samples, serveProbabilities: samples, deadStateProbabilities: samples)
-        let initial = try ProjectArchive.create(source: ProjectArchive.source(projectId: "scoreboard-example",
-            name: "practice.mp4", sizeBytes: 1, lastModifiedMs: 0, duration: 24, width: 1280, height: 720),
+        var source = ProjectArchive.source(projectId: "scoreboard-example",
+            name: "practice.mp4", sizeBytes: 1, lastModifiedMs: 0, duration: 24, width: 1280, height: 720)
+        func part(_ id: String, _ duration: Double, _ mode: String? = nil) -> JSONValue {
+            var item: JSONValue = .object(["name": .string(id + ".mp4"), "durationMs": .number(duration),
+                "sampledFingerprint": .string("sampled-sha256-v1:" + String(repeating: id, count: 64))])
+            if let mode { item["startMode"] = .string(mode) }
+            return item
+        }
+        source["recordings"] = .array([part("a", 8000), part("b", 4000), part("c", 4000, "set"), part("d", 8000, "match")])
+        let initial = try ProjectArchive.create(source: source,
             initialInference: ProjectArchive.initialInference(ranges: cuts), draft: draft, analysis: analysis)
         var project = try ProjectArchive.importBundle(initial, expectedFeatureNames: FeatureSchema.base)
         let serves = cuts.map { ServeMarker(id: "serve-" + $0.id, timestampMs: $0.coreStartMs, side: .near, rallyId: $0.id) }
@@ -438,6 +446,7 @@ final class ProjectContractTests: XCTestCase {
         try encoder.encode(feedback).write(to: exported, options: .atomic)
         let bytes = try Data(contentsOf: exported)
         let raw = try JSONDecoder().decode(JSONValue.self, from: bytes)
+        XCTAssertEqual(raw["source"]?["recordings"], source["recordings"])
         XCTAssertEqual(raw["corrections"]?["scoreTracking"]?["state"], project.draft.scoreTracking)
         XCTAssertEqual(raw["corrections"]?["scoreTracking"]?["derivedFinalScore"], ScoreReducer.deriveAt(game).jsonValue())
         XCTAssertEqual(raw["features"], initial["features"])
@@ -472,6 +481,7 @@ final class ProjectContractTests: XCTestCase {
         var hiddenArchive = try XCTUnwrap(restored.feedback)
         try ProjectArchive.updateCorrections(&hiddenArchive, draft: hiddenDraft)
         let hidden = try ProjectArchive.importData(encoder.encode(hiddenArchive), expectedFeatureNames: FeatureSchema.base)
+        XCTAssertEqual(hidden.feedback?["source"]?["recordings"], source["recordings"])
         XCTAssertEqual(try ScoreTracking.fromJSON(hidden.draft.scoreTracking), disabled)
 
         // The interoperability runner can collect the same bytes for the other clients.

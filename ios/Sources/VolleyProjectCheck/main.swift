@@ -22,22 +22,26 @@ func checkProject(at path: String) throws -> JSONValue {
     _ = try ProjectArchive.importBundle(original, expectedFeatureNames: FeatureSchema.base)
     var updated = original
     try ProjectArchive.updateCorrections(&updated, draft: project.draft)
-    guard updated["initialInference"] == original["initialInference"], updated["features"] == original["features"] else {
+    guard updated["initialInference"] == original["initialInference"], updated["features"] == original["features"],
+          updated["source"]?["recordings"] == original["source"]?["recordings"] else {
         throw ProjectError.invalid("Correction export modified immutable analysis")
     }
     let restored = try ProjectArchive.importBundle(updated, expectedFeatureNames: FeatureSchema.base)
+    let score = try ScoreTracking.fromJSON(project.draft.scoreTracking, durationMs: project.durationMs)
     guard restored.draft.cuts == project.draft.cuts,
           restored.draft.ignoredIntervals == project.draft.ignoredIntervals,
+          try ScoreTracking.fromJSON(restored.draft.scoreTracking, durationMs: restored.durationMs) == score,
           restored.draft.chapterOptions == project.draft.chapterOptions else {
         throw ProjectError.invalid("Correction export lost editor changes")
     }
     let analysis = try ProjectArchive.retainedAnalysis(updated, expectedFeatureNames: FeatureSchema.base)
     let intervals = EditorMath.finalIntervals(project.draft, suppression: try ProjectArchive.suppressionRegions(updated), bounds: project.gameWindow)
-    let score = try ScoreTracking.fromJSON(project.draft.scoreTracking, durationMs: project.durationMs)
     var summary: JSONValue = .object([
         "ok": .bool(true), "inputFormat": .string(native ? "native-project" : "feedback"),
         "feedbackSchemaVersion": updated["schemaVersion"] ?? .null,
         "sourceDurationMs": .number(Double(project.durationMs)),
+        "recordingCount": .number(Double(updated["source"]?["recordings"]?.array?.count ?? 1)),
+        "scoreChangeCount": .number(Double(score.scoreChanges.count)),
         "gameStartMs": .number(Double(project.gameWindow.startMs)), "gameEndMs": .number(Double(project.gameWindow.endMs)),
         "cutCount": .number(Double(project.draft.cuts.count)),
         "includedCutCount": .number(Double(project.draft.cuts.filter(\.included).count)),

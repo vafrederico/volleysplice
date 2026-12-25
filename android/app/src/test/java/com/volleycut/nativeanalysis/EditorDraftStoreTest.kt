@@ -103,6 +103,18 @@ class EditorDraftStoreTest {
         assertProtected(json.toString().toByteArray())
     }
 
+    @Test fun unreadableScoreChangesCannotBeReplacedByFreshScores() {
+        val json = JSONObject(String(goodBytes()))
+        json.getJSONObject("scoreTracking").put("scoreChanges", org.json.JSONArray().put(
+            ScoreChange("set", 3_000, "set", "R001", winner = 1).json().put("winner", 3)
+        ))
+        assertProtected(json.toString().toByteArray())
+        json.remove("scoreTracking")
+        json.put("version", 5)
+        target.writeText(json.toString())
+        assertTrue(store().load() is EditorDraftLoadResult.Restored)
+    }
+
     @Test fun unreadablePathAndFailedResetStayProtected() {
         target.mkdirs()
         val retained = File(target, "synthetic-retained-bytes").apply { writeText("unchanged") }

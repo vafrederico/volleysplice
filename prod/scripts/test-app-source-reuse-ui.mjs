@@ -160,6 +160,13 @@ try {
   const ordered = await recordingList([second, original]);
   const marked = store.projectSource(await recordingList([second, original], undefined, undefined, undefined, [undefined, "set"]));
   assert.equal(marked.recordings[1].startMode, "set");
+  const saved = store.projectSource(await recordingList([second, replacement], undefined, undefined, undefined, [undefined, "match"]));
+  const reconnected = await recordingList([new File([replacement], "renamed.mp4"), second], undefined, undefined, saved.recordings);
+  assert.equal(await store.sourceCanReconnectFile(saved, reconnected), true);
+  assert.deepEqual(store.projectSource(reconnected).recordings.map(r => [r.name, r.startMode]),
+    [[second.name, undefined], ["renamed.mp4", "match"]]);
+  assert.equal(await store.sourceCanReconnectFile(saved, original), false);
+  await assert.rejects(recordingList([second, second], undefined, undefined, saved.recordings), /Missing original video/);
   assert.notEqual(store.projectId(marked, info), store.projectId(store.projectSource(ordered), info));
   const { splitRecordingRallies } = await server.ssrLoadModule("/src/lib/on-device/recording-list.ts");
   const { restoreProjectReviewDraft } = await server.ssrLoadModule("/src/lib/review-draft-persistence.ts");

@@ -334,7 +334,14 @@ struct VolleySpliceApp: App {
                 else { restored = try await Task.detached { try ProjectArchive.importData(Data(contentsOf: url), expectedFeatureNames: FeatureSchema.base) }.value }
                 let fingerprint = restored.feedback?["source"]?["file"]?["sampledFingerprint"]?.string
                 let resolvedAccess: SourceVideoAccess?
-                do { resolvedAccess = try await sourceLibrary.resolve(name: restored.sourceName, fingerprint: fingerprint) }
+                do {
+                    let candidate = try await sourceLibrary.resolve(name: restored.sourceName, fingerprint: fingerprint)
+                    if let recordings = restored.feedback?["source"]?["recordings"]?.array {
+                        resolvedAccess = try RecordingTimeline.matches(candidate, recordings: recordings) ? candidate : nil
+                    } else {
+                        resolvedAccess = candidate
+                    }
+                }
                 catch is CancellationError { throw CancellationError() }
                 catch { resolvedAccess = nil }
                 guard let videoAccess = resolvedAccess else {
@@ -474,7 +481,7 @@ struct VolleySpliceApp: App {
             do {
                 var backfill: JSONValue?
                 if snapshot.feedback?["source"]?["recordings"] == nil, originals.count > 1 {
-                    let timeline = try await RecordingTimeline.create(originals, library: sourceLibrary)
+                    let timeline = try await RecordingTimeline.create(originals, library: sourceLibrary, starts: sourceAccess?.starts ?? [])
                     backfill = try RecordingTimeline.manifest(timeline.url)
                 }
                 let worker = Task.detached(priority: .userInitiated) { [backfill] () throws -> (ProjectDocument, Data) in

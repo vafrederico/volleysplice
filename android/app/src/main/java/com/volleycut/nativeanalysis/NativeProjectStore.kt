@@ -91,7 +91,8 @@ internal data class NativeProject(
             sourceUri = source.uri,
             recordings = source.recordings,
             displayName = source.name,
-            durationMs = (media.durationSeconds() * 1_000.0).toLong(),
+            durationMs = secondsToMs(media.durationSeconds()),
+            sourceDurationSeconds = media.durationSeconds(),
             width = media.width(),
             height = media.height(),
             rotation = media.rotation(),
@@ -586,15 +587,23 @@ internal object NativeProjectStore {
 
     fun fromSeed(context: Context, seed: EditorSeed): NativeProject {
         val uri = Uri.parse(seed.sourceUri)
-        val source = source(context, uri, seed.displayName)
-        val media = runCatching { AnalysisEngine(context).probe(uri) }.getOrElse {
+        // The recovery record can be the only copy of the original recording
+        // identities, including while an imported project is still detached.
+        val source = if (seed.recordings.isNotEmpty()) {
+            ProjectSource(seed.sourceUri, seed.displayName, -1, -1, "application/vnd.volleysplice.recordings",
+                recordings = seed.recordings)
+        } else source(context, uri, seed.displayName)
+        val probed = runCatching { AnalysisEngine(context).probe(uri) }.getOrNull()
+        // Re-probing a linked playlist can give slightly different timing and
+        // rotation on this device. Keep the geometry that owns the saved draft.
+        val media = if (probed != null && seed.recordings.isEmpty()) probed else {
             AnalysisTypes.MediaInfo(
-                seed.durationMs / 1_000.0,
+                seed.sourceDurationSeconds ?: (seed.durationMs / 1_000.0),
                 seed.width,
                 seed.height,
                 seed.rotation,
-                "video/unknown",
-                "audio/unknown",
+                probed?.videoMime() ?: "video/unknown",
+                if (probed == null) "audio/unknown" else probed.audioMime(),
             )
         }
         return fromSeed(seed, source, media)
@@ -860,7 +869,7 @@ internal object NativeProjectStore {
                     AnalysisTypes.MIN_ANALYSIS_WINDOW_SECONDS &&
                 runCatching { ServingSideModelRunner.candidates(it.ranges) }.isSuccess && it.ranges.all { range ->
                     range.startMs >= 0 && range.endMs > range.startMs &&
-                        range.endMs <= (it.media.durationSeconds() * 1_000.0).toLong() &&
+                        range.endMs <= secondsToMs(it.media.durationSeconds()) &&
                         range.confidence in 0f..1f &&
                         (range.agreement == null || RallyModels.isValidAgreement(range.agreement))
                 }

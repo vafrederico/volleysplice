@@ -164,10 +164,17 @@ export function retainProjectSource(
 }
 
 export function sameProjectSource(left: ProjectSource, right: ProjectSource): boolean {
-  return left.name === right.name && left.size === right.size &&
-    left.lastModified === right.lastModified && left.type === right.type &&
-    left.fingerprint === right.fingerprint &&
-    JSON.stringify(left.recordings) === JSON.stringify(right.recordings);
+  if (left.name !== right.name || left.size !== right.size ||
+      left.lastModified !== right.lastModified || left.type !== right.type ||
+      left.fingerprint !== right.fingerprint) return false;
+  const recordings = right.recordings;
+  if (left.recordings === recordings) return true;
+  if (!left.recordings || !recordings || left.recordings.length !== recordings.length) return false;
+  return left.recordings.every((part, index) => {
+    const other = recordings[index];
+    return part.name === other.name && part.sampledFingerprint === other.sampledFingerprint &&
+      part.durationMs === other.durationMs && part.startMode === other.startMode;
+  });
 }
 
 export class ProjectSourceConflictError extends Error {

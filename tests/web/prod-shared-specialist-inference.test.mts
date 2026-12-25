@@ -9,14 +9,19 @@ async function source(relativePath: string): Promise<string> {
 }
 
 test("production score specialists share one sequential video decode", async () => {
-  const [sampler, coordinator, app, editor] = await Promise.all([
+  const [sampler, recordings, coordinator, app, editor] = await Promise.all([
     source("lib/on-device/specialist-frame-sampling.ts"),
+    source("lib/on-device/recording-samples.ts"),
     source("lib/on-device/score-specialists.ts"),
     source("App.tsx"),
     source("designs/taste/index.tsx"),
   ]);
 
-  assert.equal((sampler.match(/createSparseVideoSource\(/g) ?? []).length, 1);
+  assert.equal((sampler.match(/recordingSource\(/g) ?? []).length, 1);
+  assert.doesNotMatch(sampler, /createSparseVideoSource\(/);
+  assert.match(recordings, /createSparseVideoSource\(media\.videoTrack, targets/);
+  assert.match(recordings, /createSparseVideoSource\(part\.videoTrack, times/);
+  assert.match(recordings, /sample\.setTimestamp\(sample\.timestamp \+ part\.start\)/);
   assert.match(sampler, /samplesAtTimestampsFromSequentialPass/);
   assert.match(sampler, /servingSideTimes/);
   assert.match(sampler, /sideSwitchTimes/);

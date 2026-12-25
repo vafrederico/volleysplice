@@ -89,17 +89,37 @@ final class SourceVideoAccessTests: XCTestCase {
         let (root, documents, external) = try folders()
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appendingPathComponent("support")
-        let clips = try ["overlay-fixture", "overlay-fixture-90"].map {
+        let clips = try ["overlay-fixture", "overlay-fixture-90", "overlay-fixture-180"].map {
             SourceVideoAccess(try XCTUnwrap(Bundle.main.url(forResource: $0, withExtension: "mp4")))
         }
         let original = try await RecordingTimeline.create(clips, library:
-            SourceVideoLibrary(folder: root.appendingPathComponent("OriginalLinks"), documents: documents))
-        var source = ProjectArchive.source(projectId: "fixture", name: "match", sizeBytes: 0, lastModifiedMs: 0,
+            SourceVideoLibrary(folder: root.appendingPathComponent("OriginalLinks"), documents: documents),
+            starts: [nil, .set, .match])
+        // A single local file matching the top-level name must not bypass the recording list.
+        try FileManager.default.copyItem(at: clips[0].url, to: documents.appendingPathComponent("match.mp4"))
+        var source = ProjectArchive.source(projectId: "fixture", name: "match.mp4", sizeBytes: 0, lastModifiedMs: 0,
             duration: try await original.describe().duration, width: 320, height: 240)
         source["recordings"] = try RecordingTimeline.manifest(original.url)
-        var draft = EditorDraft(sourceRevision: "fixture", cuts: [.init(id: "R001", coreStartMs: 250, coreEndMs: 1500)])
+        var draft = EditorDraft(sourceRevision: "fixture", cuts: [
+            .init(id: "R001", coreStartMs: 250, coreEndMs: 750),
+            .init(id: "R002", coreStartMs: 1100, coreEndMs: 1500),
+            .init(id: "R003", coreStartMs: 2200, coreEndMs: 2500)
+        ])
         draft.reviewedCutIds = ["R001"]
-        draft.scoreTracking = try ScoreTracking(enabled: true, removedModelMarkerIds: ["serve-R001"]).jsonValue()
+        var tracking = RecordingTimeline.seed(ScoreTracking(team1Name: "Cedar", team2Name: "Harbor",
+            removedModelMarkerIds: ["serve-R001"]), sections: try RecordingTimeline.sections(original.url),
+            cuts: draft.cuts, window: TimeRange(startMs: 0, endMs: 3000))
+        tracking.scoreChanges[0].winner = 1
+        tracking.scoreChanges[1].team1Name = "Pine"
+        tracking.scoreChanges[1].team2Name = "Tide"
+        var style = BoardStyle()
+        style.rows = 2; style.size = 135; style.showSets = false; style.colors[0] = "#16324F"
+        tracking.scoreChanges[1].style = style
+        var correction = ScoreChange(id: "fix", at: 250, kind: .correction, rallyId: "R001")
+        correction.team1Score = 8; correction.team2Score = 6
+        tracking = tracking.replacing(correction)
+        draft.scoreTracking = try tracking.jsonValue()
+        draft.fadeScoreOverlay = true
         let bundle = try ProjectArchive.create(source: source, initialInference: ProjectArchive.initialInference(ranges: draft.cuts),
                                                draft: draft, analysis: nil)
         let archive = external.appendingPathComponent("match.model-feedback.json")
@@ -112,23 +132,30 @@ final class SourceVideoAccessTests: XCTestCase {
         }
         model.openProject(archive)
         try await settle(model)
-        XCTAssertEqual(model.reconnectRecordings?.count, 2)
+        XCTAssertEqual(model.reconnectRecordings?.count, 3)
         model.reconnectSource(Array(clips.reversed()))
         try await settle(model)
         let saved = try XCTUnwrap(model.project)
         let renamed = external.appendingPathComponent("renamed.mp4")
         try FileManager.default.copyItem(at: clips[0].url, to: renamed)
         model.beginReconnect()
-        model.reconnectSource([clips[1], SourceVideoAccess(renamed)])
+        model.reconnectSource([clips[1], SourceVideoAccess(renamed), clips[2]])
         try await settle(model)
         let fresh = WorkspaceModel(documents: documents, support: support)
         fresh.openProject(model.projectURL(saved))
         try await settle(fresh)
-        XCTAssertEqual(fresh.sourceAccess?.clips.map(\.filename), [renamed.lastPathComponent, clips[1].filename])
+        XCTAssertEqual(fresh.sourceAccess?.clips.map(\.filename), [renamed.lastPathComponent, clips[1].filename, clips[2].filename])
+        XCTAssertEqual(fresh.sourceAccess?.starts, [nil, .set, .match])
         let reopened = try XCTUnwrap(fresh.project)
         XCTAssertEqual(reopened.draft.reviewedCutIds, draft.reviewedCutIds)
-        XCTAssertEqual(try ScoreTracking.fromJSON(reopened.draft.scoreTracking, durationMs: reopened.durationMs).removedModelMarkerIds,
-                       ["serve-R001"])
+        XCTAssertEqual(try ScoreTracking.fromJSON(reopened.draft.scoreTracking, durationMs: reopened.durationMs), tracking)
+        fresh.exportProject()
+        try await settle(fresh)
+        let exported = try XCTUnwrap(fresh.shareItems.first)
+        let restored = try ProjectArchive.importData(Data(contentsOf: exported))
+        XCTAssertEqual(restored.feedback?["source"]?["recordings"], source["recordings"])
+        XCTAssertEqual(restored.draft.scoreTracking, draft.scoreTracking)
+        XCTAssertEqual(restored.draft.fadeScoreOverlay, true)
     }
 
     private func folders() throws -> (URL, URL, URL) {

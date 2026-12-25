@@ -162,6 +162,13 @@ try {
     const project = structuredClone(baseProject);
     project.id += enabled ? "-multi" : "-multi-disabled";
     project.info.duration = project.analysisWindow.end = 75;
+    project.source.recordings = [
+      ["a", 15000], ["b", 10000], ["c", 10000, "set"], ["d", 20000, "match"], ["e", 20000, "set"],
+    ].map(([id, durationMs, startMode]) => ({
+      name: id + ".mp4", sampledFingerprint: "sampled-sha256-v1:" + id.repeat(64), durationMs,
+      ...(startMode && { startMode }),
+    }));
+    // The reviewer removed the last seeded set and edited the other two boundaries.
     const rallies = project.analysis.intervals = [10,20,30,40,50,60].map((start,i) => ({
       id:"R00"+(i+1), start, end:start+5, confidence:.9, included:true, agreement:"both-models",
     }));
@@ -187,9 +194,12 @@ try {
     await act(async()=>root.render(React.createElement(App)));
     await waitFor(()=>document.querySelector(".taste-rally-desk"));
     const exported = await download();
+    assert.deepEqual(exported.source.recordings, project.source.recordings);
+    assert.equal(exported.source.videoBytesIncluded, false);
     const scores = exported.corrections.scoreTracking.state;
     assert.deepEqual(scores,draft.scoreTracking,"Save project must include every score edit, even with the board off");
     const imported = await openProjectFile(exported,project.id);
+    assert.deepEqual(imported.source.recordings, project.source.recordings);
     const restored = imported.reviewDraft;
     assert.deepEqual(restored.scoreTracking,scores);
     for (const key of ["renderScoreOverlay","renderScoreOnFinalVideo","renderScoreTimeline","fadeScoreOverlay"])
@@ -201,11 +211,17 @@ try {
       assert.deepEqual([snap.team1Name,snap.team2Name,snap.team1Score,snap.team2Score,snap.sets,snap.style],
         [match.team1Name,match.team2Name,a,b,sets,match.style]);
     }
+    await act(async () => root.render(null));
+    window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, imported.id);
+    await act(async () => root.render(React.createElement(App)));
+    await waitFor(() => document.querySelector(".taste-rally-desk"));
     const savedAgain = await download();
+    assert.equal(savedAgain.source.projectId, imported.id);
+    assert.deepEqual(savedAgain.source.recordings, project.source.recordings);
     assert.deepEqual(savedAgain.corrections.scoreTracking,exported.corrections.scoreTracking);
     assert.deepEqual(savedAgain.corrections.ui.preferences,exported.corrections.ui.preferences);
   }
-  console.log("App project roundtrip passed for fractional ranges, two matches with distinct teams, sets, corrections, styles and scoreboard visibility.");
+  console.log("App project roundtrip passed for fractional ranges, five recordings, two matches, sets, corrections, styles and scoreboard visibility.");
 } finally {
   await act(async () => root.unmount()); await server.close(); dom.window.close();
   URL.createObjectURL = originalUrls.create; URL.revokeObjectURL = originalUrls.revoke;

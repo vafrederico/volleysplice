@@ -1,4 +1,5 @@
-import type { RecordingIdentity } from "./on-device/recording-list.ts";
+import { portableRecording, validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
+import { validScoreChanges } from "./score-changes.ts";
 import {
   type CutDraft,
   DEFAULT_SUPPRESSION_SCOPE,
@@ -266,6 +267,14 @@ export function createModelFeedbackBundle(
   finalExportIntervals: FinalCutInterval[],
   generatedAt = new Date().toISOString(),
 ): ModelFeedbackBundle {
+  const { recordings } = analysis.source;
+  const { scoreChanges } = draft.scoreTracking;
+  if (recordings !== undefined && !validRecordings(recordings, analysis.mediaInfo.duration)) {
+    throw new Error("The original video list does not match the project timeline.");
+  }
+  if (scoreChanges !== undefined && !validScoreChanges(scoreChanges, analysis.mediaInfo.duration)) {
+    throw new Error("The saved match, set or score changes are invalid.");
+  }
   const modelCuts = draft.cuts.filter((cut) => cut.origin === "cached-label");
   const manualCuts = draft.cuts.filter((cut) => cut.origin === "manual");
   const warnings: string[] = [];
@@ -334,7 +343,7 @@ export function createModelFeedbackBundle(
       projectId: analysis.recordingId,
       analysisId: analysis.id,
       timelineCoordinates: "seconds-from-start-of-source",
-      ...(analysis.source.recordings && { recordings: analysis.source.recordings }),
+      ...(recordings && { recordings: recordings.map(portableRecording) }),
       file: {
         name: analysis.source.name,
         sizeBytes: analysis.source.size,
@@ -562,6 +571,7 @@ export function createModelFeedbackBundle(
       scoreTracking: {
         state: {
           ...draft.scoreTracking,
+          ...(scoreChanges && { scoreChanges: structuredClone(scoreChanges) }),
           serveMarkers: draft.scoreTracking.serveMarkers.map((marker) => ({
             ...marker,
           })),

@@ -38,6 +38,18 @@ struct RecordingTimeline: Codable {
         })
     }
 
+    // A cached playlist is usable only if its resolved originals still describe
+    // the exported timeline. Filenames may change when the user relinks.
+    static func matches(_ access: SourceVideoAccess, recordings: [JSONValue]) throws -> Bool {
+        guard access.clips.count == recordings.count,
+              let local = try manifest(access.url)?.array, local.count == recordings.count else { return false }
+        return zip(local, recordings).allSatisfy { item, expected in
+            guard let duration = item["durationMs"]?.double, let saved = expected["durationMs"]?.double else { return false }
+            return item["sampledFingerprint"] == expected["sampledFingerprint"] &&
+                item["startMode"] == expected["startMode"] && abs(duration - saved) <= 50
+        }
+    }
+
     struct Section {
         let startMs: Int64
         let kind: Start

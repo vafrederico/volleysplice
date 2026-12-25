@@ -13,6 +13,37 @@ import java.util.Base64
 
 class ModelFeedbackExporterTest {
     @Test
+    fun fractionalRecordingEndKeepsLastRallyAndScoreWithoutChangingDraftKey() {
+        val original = project()
+        val parts = listOf(
+            RecordingIdentity("first.mp4", "sampled-sha256-v1:" + "a".repeat(64), 12_000),
+            RecordingIdentity("last.mp4", "sampled-sha256-v1:" + "b".repeat(64), 18_000, RecordingStart.MATCH),
+        )
+        val joined = original.copy(source = original.source.copy(recordings = parts),
+            analysisWindow = AnalysisTypes.AnalysisWindow.full(30.0),
+            ranges = listOf(SeedRange(20_000, 30_000, .9f, ProductionEnsemble.BOTH_MODELS)))
+        val draft = EditorMath.newDraft(requireNotNull(joined.editorSeed()))
+        val bundle = ModelFeedbackExporter.createBundle(joined, draft, EditorMath.finalIntervals(draft), null, null)
+        // Web video tracks can end between milliseconds. Android rounds all edits to ms.
+        val duration = 29.9998
+        val source = bundle.getJSONObject("source")
+        source.getJSONObject("media").put("duration", duration)
+        source.getJSONObject("gameWindow").put("end", duration)
+        bundle.getJSONObject("initialInference").getJSONArray("ranges").getJSONObject(0).put("end", duration)
+        bundle.getJSONObject("corrections").getJSONArray("correctedRanges").getJSONObject(0)
+            .put("coreEnd", duration).put("keepEnd", duration)
+        val imported = ModelFeedbackImporter.parse(bundle.toString())
+        val stored = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported.project)))
+        val seed = requireNotNull(stored.editorSeed())
+        val legacy = seed.copy(durationMs = 29_999, sourceDurationSeconds = null)
+        assertEquals(legacy.sourceRevision, seed.sourceRevision)
+        assertEquals(30_000L, seed.durationMs)
+        assertEquals(seed.sourceRevision, EditorProjectStore.decode(EditorProjectStore.encode(seed))?.sourceRevision)
+        assertEquals(30_000L, imported.draft.cuts.single().coreEndMs)
+        assertEquals(draft.scoreTracking.scoreChanges, imported.draft.scoreTracking.scoreChanges)
+    }
+
+    @Test
     fun recordingOrderAndFingerprintsSurviveExportImportAndLocalStorage() {
         val clips = listOf(
             RecordingIdentity("A.mp4", "sampled-sha256-v1:" + "a".repeat(64), 12_000),
@@ -154,13 +185,23 @@ class ModelFeedbackExporterTest {
     @Test
     fun projectBackupKeepsMatchStylesScoresAndSetsThroughImportReopenAndReexport() {
         val ranges = (5..75 step 10).map { AnalysisTypes.Interval(it.toDouble(), it + 3.0, .9f) }
-        val original = project().copy(
+        val clips = listOf(
+            RecordingIdentity("opening.mp4", "sampled-sha256-v1:" + "a".repeat(64), 30_000),
+            RecordingIdentity("second.mp4", "sampled-sha256-v1:" + "b".repeat(64), 20_000, RecordingStart.SET),
+            RecordingIdentity("next.mp4", "sampled-sha256-v1:" + "c".repeat(64), 10_000, RecordingStart.MATCH),
+            // The last seeded set was deliberately removed during review.
+            RecordingIdentity("end.mp4", "sampled-sha256-v1:" + "d".repeat(64), 20_000, RecordingStart.SET),
+        )
+        val fixture = project()
+        val original = fixture.copy(
+            source = fixture.source.copy(recordings = clips),
             media = AnalysisTypes.MediaInfo(80.0, 1280, 720, 0, "video/avc", null),
             analysisWindow = AnalysisTypes.AnalysisWindow.full(80.0),
             ranges = ranges.map { SeedRange(secondsToMs(it.start()), secondsToMs(it.end()), .9f, ProductionEnsemble.BOTH_MODELS) },
             productionComponents = AnalysisTypes.ProductionComponents(ranges, ranges),
         )
         val base = EditorMath.newDraft(requireNotNull(original.editorSeed()))
+        assertEquals(listOf("set", "match", "set"), base.scoreTracking.scoreChanges.map { it.kind })
         val first = ScoreChange("start", 0, "match", team1Name = "Cedar", team2Name = "Harbor",
             team1Score = 8, team2Score = 6, team1Sets = 1, trackSets = true,
             style = BoardStyle(1, 85, true, listOf(
@@ -193,14 +234,21 @@ class ModelFeedbackExporterTest {
                 val draft = base.copy(scoreTracking = tracking.copy(enabled = enabled),
                     renderScoreOverlay = enabled, renderScoreTimeline = false, fadeScoreOverlay = true)
                 val text = backup(original, draft)
+                assertFalse(text.contains("source fingerprint could not be calculated"))
                 val imported = ModelFeedbackImporter.parse(text)
                 assertEquals(draft.scoreTracking, imported.draft.scoreTracking)
                 val restored = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported.project)))
-                val seed = requireNotNull(restored.editorSeed())
+                val seed = requireNotNull(EditorProjectStore.decode(EditorProjectStore.encode(requireNotNull(restored.editorSeed()))))
+                assertEquals(clips, seed.recordings)
                 val store = EditorDraftStore(folder, seed)
                 store.save(imported.draft)
-                val reopened = (store.load() as EditorDraftLoadResult.Restored).draft
-                val reimported = ModelFeedbackImporter.parse(backup(restored, reopened)).draft
+                val linked = restored.copy(source = restored.source.copy(uri = "content://fixture/relinked"))
+                val linkedSeed = requireNotNull(linked.editorSeed())
+                EditorDraftStore.relink(folder, seed, linkedSeed)
+                val reopened = (EditorDraftStore(folder, linkedSeed).load() as EditorDraftLoadResult.Restored).draft
+                val savedAgain = ModelFeedbackImporter.parse(backup(linked, reopened))
+                assertEquals(clips, savedAgain.project.source.recordings)
+                val reimported = savedAgain.draft
                 for (saved in listOf(reopened, reimported)) {
                     assertEquals(draft.scoreTracking, saved.scoreTracking)
                     assertEquals(enabled, saved.renderScoreOverlay)
