@@ -159,6 +159,17 @@ internal class RallyWorkspaceState(val list: LazyListState = LazyListState()) {
 }
 
 @Composable
+internal fun SourceFileNames(recordings: List<RecordingIdentity>, fallback: String, color: Color) {
+    val names = recordings.map { it.name }.ifEmpty { listOf(fallback) }
+    Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState()).testTag("source-file-names")) {
+        names.forEachIndexed { index, name ->
+            Text(if (names.size > 1) "${index + 1}. $name" else name,
+                color = color, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
 internal fun RallyReviewWorkspace(
     state: RallyWorkspaceState,
     seed: EditorSeed,
@@ -438,8 +449,12 @@ internal fun RallyReviewWorkspace(
                 Column(modifier) {
                     if (!sourceAvailable || sourceStatus != null) {
                         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(sourceStatus ?: "Re-link the original video.", Modifier.weight(1f), color = Danger, fontSize = 12.sp)
-                            if (!sourceAvailable) TextButton(onClick = onRelink) { Text("Re-link video") }
+                            val count = seed.recordings.size
+                            Text(sourceStatus ?: if (count > 1) "Select all $count original videos together." else "Re-link the original video.",
+                                Modifier.weight(1f), color = if (sourceAvailable) Muted else Danger, fontSize = 12.sp)
+                            if (!sourceAvailable) TextButton(onClick = onRelink) {
+                                Text(if (count > 1) "Re-link all $count videos" else "Re-link video")
+                            }
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF17191A))
@@ -447,8 +462,12 @@ internal fun RallyReviewWorkspace(
                             onClickLabel = if (playing) "Pause" else "Play") {
                             onPlay(if (sourcePlayback) seed.gameStartMs else start, if (sourcePlayback) seed.gameEndMs else end)
                         }.testTag("rally-review-player")) {
-                        player()
-                        if (stackedTransport) {
+                        if (sourceAvailable) player() else {
+                            Box(Modifier.align(Alignment.Center).padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                SourceFileNames(seed.recordings, seed.displayName, Color.White)
+                            }
+                        }
+                        if (stackedTransport && sourceAvailable) {
                             Text(preciseTime(positionMs), color = Color.White, fontSize = 14.sp,
                                 modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
                                     .background(Color.Black.copy(alpha = .7f), RoundedCornerShape(4.dp))

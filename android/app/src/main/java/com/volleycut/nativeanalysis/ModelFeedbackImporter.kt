@@ -44,6 +44,9 @@ internal object ModelFeedbackImporter {
         EditorDraftStore(context, seed).save(imported.draft)
         imported.featureCache?.let { hydrateFeatureCache(context, imported.project, it) }
         NativeProjectStore.save(context, imported.project)
+        checkNotNull(NativeProjectStore.get(context, imported.project.id)) {
+            "Could not reopen the imported project. Check the video and rally times in the backup."
+        }
         EditorProjectStore.save(context, seed)
         NativeProjectStore.setSelectedId(context, imported.project.id)
         return imported.project

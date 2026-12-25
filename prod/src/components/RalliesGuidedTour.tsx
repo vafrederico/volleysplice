@@ -29,7 +29,7 @@ export function RalliesGuidedTour({ hasRallies, scoreEnabled, sourceAvailable, r
   onActiveChange: (active: boolean) => void;
 }) {
   const steps = useMemo(() => [
-    ...(!sourceAvailable ? [{ id: "reconnect", target: "rw-reconnect", view: "review", title: "Reconnect the original video", body: "Your analysis and review edits are saved. Choose Reconnect video and select the original recording to watch it again. Playback stays paused until the video is available." }] : []),
+    ...(!sourceAvailable ? [{ id: "reconnect", target: "rw-reconnect", view: "review", title: "Reconnect the original video", body: "Your analysis and review edits are saved. Select the original files listed in the player. You can choose them together or one at a time." }] : []),
     { id: "review", target: "rw-review", view: "review", title: "Review one rally at a time", body: "Rallies opens first. The reviewing count shows what still needs a decision. Watch each rally here; playback stops at its padded end. Space plays or pauses, and playback speed is shared with Editor." },
     ...(hasRallies ? [
       { id: "decisions", target: "rw-decisions", view: "edit", title: "Keep or remove a rally", body: "Choose Keep or Remove after watching. The web shortcuts stay the same: K keeps the rally, Backspace removes it, and Ctrl+Z undoes your last edit." },

@@ -116,12 +116,14 @@ class RecordingJoinInstrumentedTest {
         try {
             fun draft(value: NativeProject) = (EditorDraftStore(context, requireNotNull(value.editorSeed())).load()
                 as EditorDraftLoadResult.Restored).draft
-            val before = draft(project)
+            // The picker reloads the saved project list before offering to re-link.
+            val reopened = NativeProjectStore.list(context).single { it.id == project.id }
+            val before = draft(reopened)
             assertTrue(before.scoreTracking.removedModelMarkerIds.isNotEmpty())
             assertTrue(before.scoreTracking.serveMarkers.isNotEmpty())
-            assertEquals(false, NativeProjectStore.sourceAvailable(context, project))
-            val uri = RecordingTimeline.relink(context, clips.reversed(), project.source.recordings)
-            NativeProjectStore.relink(context, project, NativeProjectStore.source(context, uri, "game"),
+            assertEquals(false, NativeProjectStore.sourceAvailable(context, reopened))
+            val uri = RecordingTimeline.relink(context, clips.reversed(), reopened.source.recordings)
+            NativeProjectStore.relink(context, reopened, NativeProjectStore.source(context, uri, "game"),
                 AnalysisEngine(context).probe(uri))
             val restored = requireNotNull(NativeProjectStore.get(context, project.id))
             assertTrue(NativeProjectStore.sourceAvailable(context, restored))

@@ -809,7 +809,9 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
                             append(failures.take(2).joinToString("; "))
                             if (failures.size > 2) append("; +${failures.size - 2} more")
                         }
-                        append(" · re-link the original video for playback")
+                        val count = selectedImport.source.recordings.size
+                        if (count > 1) append(" · select all $count original videos together for playback")
+                        else append(" · re-link the original video for playback")
                     }
                     relinkFailed = failures.isNotEmpty()
                     inference = InferenceUiState(
@@ -2262,8 +2264,11 @@ private fun ProjectInferenceCard(
                 color = Danger,
                 fontSize = 12.sp,
             )
+            if (project.source.recordings.isNotEmpty()) {
+                SourceFileNames(project.source.recordings, project.source.name, Muted)
+            }
             Button(enabled = !relinkingSource, onClick = onRelink) {
-                Text(if (relinkingSource) "Checking…" else "Choose original video")
+                Text(if (relinkingSource) "Checking…" else if (project.source.recordings.isNotEmpty()) "Choose all original videos" else "Choose original video")
             }
         }
         if (project.status == ProjectStatus.ERROR) {
@@ -4645,6 +4650,7 @@ private fun EditorScreen(
                                         fontSize = 11.sp,
                                     )
                                     if (sourceAvailable == false) {
+                                        if (seed.recordings.isNotEmpty()) SourceFileNames(seed.recordings, seed.displayName, Muted)
                                         Button(
                                             enabled = !relinkingSource && !savingBeforeRelink,
                                             onClick = { saveAndRelink() },
@@ -4986,6 +4992,7 @@ private fun EditorScreen(
                         fontSize = 12.sp,
                     )
                     if (sourceAvailable == false) {
+                        if (seed.recordings.isNotEmpty()) SourceFileNames(seed.recordings, seed.displayName, Muted)
                         Button(
                             enabled = !relinkingSource && !savingBeforeRelink,
                             onClick = {

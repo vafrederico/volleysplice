@@ -156,13 +156,24 @@ try {
   await click("Remove video 3");
   await click("Use 2 videos");
   await waitFor(() => document.querySelector('[data-tour="source-create"]'));
-  const { recordingList } = await server.ssrLoadModule("/src/lib/on-device/recordings.ts");
+  const { recordingList, RecordingPicker } = await server.ssrLoadModule("/src/lib/on-device/recordings.ts");
   const ordered = await recordingList([second, original]);
   const marked = store.projectSource(await recordingList([second, original], undefined, undefined, undefined, [undefined, "set"]));
   assert.equal(marked.recordings[1].startMode, "set");
   const saved = store.projectSource(await recordingList([second, replacement], undefined, undefined, undefined, [undefined, "match"]));
   const reconnected = await recordingList([new File([replacement], "renamed.mp4"), second], undefined, undefined, saved.recordings);
   assert.equal(await store.sourceCanReconnectFile(saved, reconnected), true);
+  const picker = new RecordingPicker();
+  const part = await picker.choose([replacement], saved.recordings);
+  assert.match(part.message, /1 of 2 matched/);
+  assert.deepEqual(part.missing.map(item => item.name), [second.name]);
+  const wrong = await picker.choose([replacement, new File(["unrelated"], second.name)], saved.recordings);
+  assert.match(wrong.message, /duplicate or unrelated/);
+  assert.deepEqual(wrong.missing, part.missing);
+  const complete = await picker.choose([second], saved.recordings);
+  assert.equal(await store.sourceCanReconnectFile(saved, complete.file), true);
+  assert.deepEqual(store.projectSource(complete.file).recordings, saved.recordings);
+  assert.ok((await picker.choose([second], saved.recordings)).missing, "Release partial selections after linking");
   assert.deepEqual(store.projectSource(reconnected).recordings.map(r => [r.name, r.startMode]),
     [[second.name, undefined], ["renamed.mp4", "match"]]);
   assert.equal(await store.sourceCanReconnectFile(saved, original), false);

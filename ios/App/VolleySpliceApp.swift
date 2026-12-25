@@ -390,6 +390,9 @@ struct VolleySpliceApp: App {
             roi = AnalysisRegion(x: x, y: y, width: width, height: height)
         } else { roi = AnalysisRegion() }
     }
+    var reconnectFileNames: [String] {
+        reconnectProject?.sourceFileNames ?? reconnectJob.map { [$0.sourceName] } ?? []
+    }
     var reconnectRecordings: [JSONValue]? { reconnectProject?.feedback?["source"]?["recordings"]?.array }
     func reconnectSource(_ url: URL) { reconnectSource([SourceVideoAccess(url)]) }
     func reconnectSource(_ access: SourceVideoAccess) { reconnectSource([access]) }
@@ -635,6 +638,8 @@ struct WorkspaceView: View {
             Button("Camera Roll") { photoForReconnect = choosingReconnectSource; photoProgress = 0; showingPhotos = true }
             Button("Files") { pickerKind = choosingReconnectSource ? .reconnect : .video; importing = true }
             Button("Cancel", role: .cancel) { model.reconnecting = false }
+        } message: {
+            if choosingReconnectSource { Text(model.reconnectFileNames.joined(separator: "\n")) }
         }
         .sheet(isPresented: $showingPhotos) {
             PhotoVideoPicker(multiple: !photoForReconnect || model.reconnectRecordings != nil, onLoadingState: { importingPhoto = $0 }, onProgress: { photoProgress = $0 }) { result in

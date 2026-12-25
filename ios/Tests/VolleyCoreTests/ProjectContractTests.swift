@@ -505,6 +505,27 @@ final class ProjectContractTests: XCTestCase {
         XCTAssertEqual(original["corrections"]?["scoreTracking"]?["state"]?["serveMarkers"]?.array?.count, 2)
     }
     #if canImport(CryptoKit)
+    func testLocationMaskedRecordingFingerprintLeavesVideoSampleIntact() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        func box(_ type: String, _ data: Data) -> Data {
+            var size = UInt32(data.count + 8).bigEndian
+            return withUnsafeBytes(of: &size) { Data($0) } + Data(type.utf8) + data
+        }
+        let tag = box("loci", Data(repeating: 11, count: 27))
+        for sample in [tag, Data(repeating: 0, count: 2_200_000)] {
+            let video = box("mdat", sample)
+            try video.write(to: url)
+            XCTAssertNil(try ProjectArchive.recordingFingerprints(url: url).redacted)
+            let original = video + box("moov", box("udta", tag))
+            try original.write(to: url)
+            let hashes = try ProjectArchive.recordingFingerprints(url: url)
+            XCTAssertEqual(hashes.original, try ProjectArchive.sampledFingerprint(url: url))
+            try (original.dropLast(31) + Data(repeating: 0, count: 31)).write(to: url)
+            XCTAssertEqual(hashes.redacted, try ProjectArchive.sampledFingerprint(url: url))
+        }
+    }
+
     func testSourceFingerprintIncludesLittleEndianLengthAndAcceptsRenamedCopy() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: path) }

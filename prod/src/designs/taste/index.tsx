@@ -1,6 +1,6 @@
 import { retainNeuralServeCandidate } from "@/lib/on-device/serving-side-policy";
 import { projectSource } from "@/lib/project-store";
-import { recordingList } from "@/lib/on-device/recordings";
+import { recordingList, RecordingPicker } from "@/lib/on-device/recordings";
 import { advance, hasNext, position, seek as seekVideo } from "@/lib/on-device/recording-player";
 import {
   useCallback,
@@ -315,7 +315,8 @@ function usePrototype(
   const [expectedSourceName, setExpectedSourceName] = useState(review.sourceName);
   const [needsSource, setNeedsSource] = useState(review.sourceNeedsReconnect);
   const [videoUrl, setVideoUrl] = useState<string | null>(review.videoUrl);
-  const [sourceStatus, setSourceStatus] = useState(review.videoUrl ? "Video connected." : "Playback is paused until you reconnect the original video.");
+  const [picker] = useState(() => new RecordingPicker());
+  const [sourceStatus, setSourceStatus] = useState(review.videoUrl ? "Video connected." : review.productAnalysis?.source?.recordings ? "" : "Playback is paused until you reconnect the original video.");
   const [gameStart, setGameStart] = useState(review.gameStart);
   const [gameEnd, setGameEnd] = useState(review.gameEnd);
   const [windowError, setWindowError] = useState<string | null>(null);
@@ -961,10 +962,20 @@ function usePrototype(
     event.currentTarget.value = "";
     if (!originals.length) return;
     let file: File;
-    try { file = await recordingList(originals, undefined, undefined, review.productAnalysis?.source?.recordings); }
-    catch (error) { setSourceStatus(String(error)); return; }
-    if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) {
-      setSourceStatus("That file does not look like a supported video. Choose MP4, MOV, WebM, or MKV.");
+    try {
+      const expected = review.productAnalysis?.source?.recordings;
+      if (expected) {
+        setSourceStatus("Checking selected videos...");
+        const result = await picker.choose(originals, expected);
+        if (!result) return;
+        if (!result.file) { setSourceStatus(result.message); return; }
+        file = result.file;
+      } else {
+        file = await recordingList(originals);
+      }
+    } catch (error) { setSourceStatus(error instanceof Error ? error.message : String(error)); return; }
+    if (!/\.(mp4|mov|m4v|webm|mkv|hevc)$/i.test(file.name)) {
+      setSourceStatus("That file does not look like a supported video. Choose MP4, MOV, WebM, MKV, or HEVC.");
       return;
     }
     setSourceStatus("Checking that video against the saved project…");
@@ -1803,7 +1814,7 @@ function ReconnectNotice({ state }: { state: Prototype }) {
         <strong>Reconnect the original video</strong>
         <span>
           {state.recordings
-            ? "Choose all " + state.recordings.length + " original videos in any order. The saved fingerprints restore playback order."
+            ? "Choose the originals together or one at a time, in any order."
             : <>Choose {state.expectedSourceName}. The live app verifies the saved fingerprint,
               size, and duration, so a different video remains disconnected.</>}
           {" "}You can still save the project or download chapters.
@@ -2052,11 +2063,15 @@ function VideoStage({
           <section className="td-video-reconnect" data-tour="rw-reconnect" aria-labelledby="td-video-reconnect-title">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 9h18M3 15h18M7 5v14M17 5v14" /></svg>
             <h2 id="td-video-reconnect-title">Reconnect your video</h2>
-            <p>Your project and edits are saved. Select the original video or all recordings in playback order.</p>
-            <strong className="td-video-reconnect-filename">{state.recordings
-              ? "Select all " + state.recordings.length + " originals in any order: " + state.recordings.map(item => item.name).join(", ")
-              : state.expectedSourceName}</strong>
-            <button type="button" onClick={() => reconnectInput.current?.click()}>Reconnect video</button>
+            {state.recordings ? (
+              <>
+                <p>Choose the originals together or one at a time, in any order.</p>
+                <ol className="td-video-reconnect-filename">
+                  {state.recordings.map((item, i) => <li key={i}>{item.name}</li>)}
+                </ol>
+              </>
+            ) : <strong className="td-video-reconnect-filename">{state.expectedSourceName}</strong>}
+            <button type="button" onClick={() => reconnectInput.current?.click()}>{state.recordings ? "Choose files" : "Reconnect video"}</button>
             <input ref={reconnectInput} type="file" multiple accept={VIDEO_FILE_ACCEPT} aria-label="Original video to reconnect" hidden onChange={state.chooseVideo} />
             <p className="td-video-reconnect-status" role="status">{state.sourceStatus}</p>
           </section>

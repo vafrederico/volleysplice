@@ -96,6 +96,8 @@ For multi-video projects, schema v3 adds an optional ordered `source.recordings`
 
 When the list is present, use it to match the selected originals by fingerprint, check their durations and restore the saved order. The top-level `source.file` can describe a local playlist with a platform-specific fingerprint. A single matching playlist file cannot replace the original recordings.
 
+For MP4 files with location metadata, the web and iOS exporters may include a second `redactedFingerprint` on each recording. Android's file picker can mask that metadata even when the user selects the original video. The additional fingerprint uses the same sampling algorithm with the type and payload of sampled `moov/udta/loci` and `moov/udta/©xyz` boxes zeroed. Their size fields remain intact. All three apps accept either fingerprint and check the duration. Web and iOS also compare an original file's masked fingerprint to projects saved with only the Android-masked fingerprint. The original fingerprint stays in the project when available. No location values are exported.
+
 Because matching relies on this fingerprint, you can reconnect the same video even after renaming or copying it with a new timestamp. External scripts can verify the fingerprint and seek straight to any feature or range timestamp; video bytes are never embedded in the JSON.
 
 Backward compatibility:

@@ -427,6 +427,11 @@ public enum ProjectArchive {
         guard let list = items.array, list.count >= 2 else { throw ProjectError.invalid("Invalid recording list") }
         var total = 0.0
         for entry in list {
+            if let masked = entry["redactedFingerprint"] {
+                guard masked.string?.range(of: "^sampled-sha256-v1:[0-9a-f]{64}$", options: .regularExpression) != nil else {
+                    throw ProjectError.invalid("Invalid redacted video identity")
+                }
+            }
             if let mode = entry["startMode"] {
                 guard total > 0, ["set", "match"].contains(mode.string ?? "") else {
                     throw ProjectError.invalid("Invalid recording start")
@@ -554,21 +559,61 @@ public enum ProjectArchive {
         }
     }
     public static func sampledFingerprint(url: URL) throws -> String {
+        try recordingFingerprints(url: url, includeRedaction: false).original
+    }
+
+    public static func recordingFingerprints(url: URL, includeRedaction: Bool = true) throws -> (original: String, redacted: String?) {
         let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
         let size = try file.seekToEnd(); try file.seek(toOffset: 0)
-        var digest = SHA256(); var littleSize = size.littleEndian
-        withUnsafeBytes(of: &littleSize) { digest.update(data: Data($0)) }
+        var littleSize = size.littleEndian
+        var payload = withUnsafeBytes(of: &littleSize) { Data($0) }
+        func fingerprint() -> String {
+            "sampled-sha256-v1:" + SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        }
         func consume(_ length: Int) throws {
             var remaining = length
             while remaining > 0 {
                 let bytes = try file.read(upToCount: min(65_536, remaining)) ?? Data()
                 guard !bytes.isEmpty else { throw ProjectError.invalid("Source ended before its declared size") }
-                digest.update(data: bytes); remaining -= bytes.count
+                payload.append(bytes); remaining -= bytes.count
             }
         }
         if size <= 2_097_152 { try consume(Int(size)) }
         else { try consume(1_048_576); try file.seek(toOffset: size - 1_048_576); try consume(1_048_576) }
-        return "sampled-sha256-v1:" + digest.finalize().map { String(format: "%02x", $0) }.joined()
+        let original = fingerprint()
+        guard includeRedaction, let length = Int(exactly: size) else { return (original, nil) }
+        // Android masks only the type and contents of location boxes. Traverse
+        // actual box boundaries in the two samples, never scan frame bytes.
+        let sample = 1_048_576
+        var masked = false
+        func walk(_ start: Int, _ end: Int, depth: Int) {
+            var pos = start
+            while end - pos >= 8 {
+                let tail = length > 2 * sample && pos >= length - sample
+                let limit = length <= 2 * sample || tail ? length : sample
+                guard limit - pos >= 8 else { return }
+                let offset = 8 + (tail ? pos - (length - 2 * sample) : pos)
+                func word(_ shift: Int) -> UInt32 {
+                    payload.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset + shift, as: UInt32.self).bigEndian }
+                }
+                let type = word(4)
+                var count = Int(word(0)), header = 8
+                if count == 1 {
+                    guard limit - pos >= 16, let extended = Int(exactly: UInt64(word(8)) << 32 | UInt64(word(12))) else { return }
+                    count = extended; header = 16
+                }
+                guard count >= header, count <= end - pos else { return }
+                if (depth == 0 && type == 0x6d6f6f76) || (depth == 1 && type == 0x75647461) { // moov, udta
+                    walk(pos + header, pos + count, depth: depth + 1)
+                } else if depth == 2, type == 0x6c6f6369 || type == 0xa978797a, count <= limit - pos { // loci, ©xyz
+                    payload.resetBytes(in: (offset + 4)..<(offset + count))
+                    masked = true
+                }
+                pos += count
+            }
+        }
+        walk(0, length, depth: 0)
+        return (original, masked ? fingerprint() : nil)
     }
     #endif
 }

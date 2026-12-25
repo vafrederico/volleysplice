@@ -453,14 +453,31 @@ struct EditorWorkspace: View {
                 ZStack {
                     SourcePlayerView(player: player).contentShape(Rectangle()).onTapGesture { togglePlay() }
                     videoScoreOverlay
-                    if player.currentItem == nil {
-                        VStack(spacing: 12) {
-                            Text("Reconnect the source video to enable playback.").font(.callout).foregroundStyle(.white)
-                            if let onReconnectSource { Button("Reconnect source", action: onReconnectSource).buttonStyle(.borderedProminent) }
-                        }.padding()
-                    }
+                    if player.currentItem == nil { disconnectedPlayer }
                 }
             })
+    }
+    private var disconnectedPlayer: some View {
+        VStack(spacing: 8) {
+            ViewThatFits(in: .vertical) {
+                sourceFileList
+                ScrollView { sourceFileList }
+            }
+            if let onReconnectSource {
+                Button("Reconnect source", action: onReconnectSource)
+                    .buttonStyle(EditorActionButtonStyle(background: EditorPalette.paper, foreground: EditorPalette.ink))
+                    .accessibilityIdentifier("reconnectSource")
+            }
+        }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    private var sourceFileList: some View {
+        let names = project.sourceFileNames
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(names.indices, id: \.self) { i in
+                Text(names.count > 1 ? "\(i + 1). \(names[i])" : names[i])
+                    .font(.callout).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+            }
+        }.accessibilityIdentifier("sourceDisconnected")
     }
     private func navigateDeck(to time: Int64, end: Int64) {
         let resume = playing || player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -713,14 +730,7 @@ struct EditorWorkspace: View {
             ZStack(alignment: .topTrailing) {
                 SourcePlayerView(player: player).background(.black).contentShape(Rectangle()).onTapGesture { togglePlay() }
                     .accessibilityLabel(playing ? "Pause video" : "Play video").accessibilityAddTraits(.isButton).accessibilityIdentifier("editorVideo").guidedTourTarget("editor-video")
-                if player.currentItem == nil {
-                    VStack(spacing: 12) {
-                        Text("Reconnect the source video to enable playback.").font(.callout).foregroundStyle(.white).accessibilityIdentifier("sourceDisconnected")
-                        if let onReconnectSource {
-                            Button("Reconnect source", action: onReconnectSource).buttonStyle(EditorActionButtonStyle(background: EditorPalette.paper, foreground: EditorPalette.ink)).accessibilityIdentifier("reconnectSource")
-                        }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(16)
-                }
+                if player.currentItem == nil { disconnectedPlayer }
                 videoScoreOverlay
             }.frame(height: height)
             VStack(spacing: 8) {

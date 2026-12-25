@@ -143,6 +143,7 @@ function hashText(value: string): string {
 export function projectSource(file: File): ProjectSource {
   const recordings = recordingsFor(file)?.map(item => ({
     ...(item.startMode && { startMode: item.startMode }),
+    ...(item.redactedFingerprint && { redactedFingerprint: item.redactedFingerprint }),
     name: item.file.name, sampledFingerprint: item.sampledFingerprint, durationMs: Math.round(item.duration * 1000),
   }));
   return {
@@ -173,6 +174,7 @@ export function sameProjectSource(left: ProjectSource, right: ProjectSource): bo
   return left.recordings.every((part, index) => {
     const other = recordings[index];
     return part.name === other.name && part.sampledFingerprint === other.sampledFingerprint &&
+      part.redactedFingerprint === other.redactedFingerprint &&
       part.durationMs === other.durationMs && part.startMode === other.startMode;
   });
 }
@@ -203,7 +205,7 @@ function hex(bytes: ArrayBuffer): string {
  * A transfer-stable identity without reading a multi-gigabyte source in full.
  * The file size and up to 1 MiB from each end are hashed together.
  */
-export async function sourceFileFingerprint(file: File): Promise<string> {
+async function fingerprintPayload(file: File) {
   const wholeFile = file.size <= SOURCE_FINGERPRINT_SAMPLE_BYTES * 2;
   const first = new Uint8Array(
     await file
@@ -221,8 +223,51 @@ export async function sourceFileFingerprint(file: File): Promise<string> {
   new DataView(payload.buffer).setBigUint64(0, BigInt(file.size), true);
   payload.set(first, 8);
   payload.set(last, 8 + first.length);
+  return payload;
+}
+
+async function digestPayload(payload: Uint8Array<ArrayBuffer>) {
   const digest = await crypto.subtle.digest("SHA-256", payload);
   return `sampled-sha256-v1:${hex(digest)}`;
+}
+
+export async function sourceFileFingerprint(file: File): Promise<string> {
+  return digestPayload(await fingerprintPayload(file));
+}
+
+// Android's document provider masks the type and contents of MP4 location
+// boxes. Walk box boundaries, never search compressed video for location tags.
+export async function recordingFingerprintsForFile(file: File) {
+  const payload = await fingerprintPayload(file);
+  const sampledFingerprint = await digestPayload(payload);
+  const view = new DataView(payload.buffer);
+  const sample = SOURCE_FINGERPRINT_SAMPLE_BYTES;
+  let masked = false;
+  function walk(start: number, end: number, depth: number) {
+    for (let pos = start; pos + 8 <= end;) {
+      const tail = file.size > 2 * sample && pos >= file.size - sample;
+      const limit = file.size <= 2 * sample || tail ? file.size : sample;
+      const offset = 8 + pos - (tail ? file.size - 2 * sample : 0);
+      if (pos + 8 > limit) return;
+      const type = view.getUint32(offset + 4);
+      let size = view.getUint32(offset);
+      if (size === 1) {
+        if (pos + 16 > limit) return;
+        size = Number(view.getBigUint64(offset + 8));
+        if (size < 16) return;
+      }
+      if (size < 8 || size > end - pos) return;
+      if ((depth === 0 && type === 0x6d6f6f76) || (depth === 1 && type === 0x75647461)) { // moov, udta
+        walk(pos + (view.getUint32(offset) === 1 ? 16 : 8), pos + size, depth + 1);
+      } else if (depth === 2 && (type === 0x6c6f6369 || type === 0xa978797a) && pos + size <= limit) { // loci, ©xyz
+        payload.fill(0, offset + 4, offset + size);
+        masked = true;
+      }
+      pos += size;
+    }
+  }
+  walk(0, file.size, 0);
+  return masked ? { sampledFingerprint, redactedFingerprint: await digestPayload(payload) } : { sampledFingerprint };
 }
 
 type ProjectSetupOptions = {

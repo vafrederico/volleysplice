@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { sameRecording, portableRecording } from "../../prod/src/lib/on-device/recording-list.ts";
 import test from "node:test";
 
 import {
@@ -38,6 +39,7 @@ import {
   resolveProjectSetup,
   sourceCanReconnectFile,
   sourceFileFingerprint,
+  recordingFingerprintsForFile,
   sourceMatchesFile,
   type ProjectSource,
   type VolleySpliceProject,
@@ -273,6 +275,36 @@ test("sampled source fingerprints reconnect identical transferred files", async 
   };
   assert.equal(await sourceCanReconnectFile(fingerprintSource, transferred), true);
   assert.equal(await sourceCanReconnectFile(fingerprintSource, changed), false);
+});
+
+test("recording hashes retain the original and recognize only Android's masked location box", async () => {
+  function box(type: string, body: Uint8Array) {
+    const bytes = new Uint8Array(body.length + 8);
+    new DataView(bytes.buffer).setUint32(0, bytes.length);
+    bytes.set(Buffer.from(type, "latin1"), 4);
+    bytes.set(body, 8);
+    return bytes;
+  }
+  const location = box("loci", new Uint8Array(27).fill(11));
+  const moov = box("moov", box("udta", location));
+  const masked = moov.slice();
+  masked.fill(0, masked.length - location.length + 4);
+  for (const media of [box("mdat", location), box("mdat", new Uint8Array(2_200_000))]) {
+    const original = new File([media, moov], "original.mp4");
+    const redacted = new File([media, masked], "copy.mp4");
+    const pair = await recordingFingerprintsForFile(original);
+    assert.deepEqual(pair, {
+      sampledFingerprint: await sourceFileFingerprint(original),
+      redactedFingerprint: await sourceFileFingerprint(redacted),
+    });
+    const maskedOnly = { sampledFingerprint: pair.redactedFingerprint };
+    assert.ok(sameRecording(pair, maskedOnly));
+    assert.ok(sameRecording(maskedOnly, pair));
+    assert.equal(sameRecording(pair, { sampledFingerprint: "different" }), false);
+    assert.deepEqual(portableRecording({ ...pair, name: "clip.mp4", durationMs: 1000 }),
+      { ...pair, name: "clip.mp4", durationMs: 1000 });
+    assert.equal((await recordingFingerprintsForFile(new File([media], "video.mp4"))).redactedFingerprint, undefined);
+  }
 });
 
 test("a stored fingerprint wins over identical metadata and read failures stay disconnected", async () => {

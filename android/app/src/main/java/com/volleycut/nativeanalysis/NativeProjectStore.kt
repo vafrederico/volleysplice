@@ -389,7 +389,7 @@ internal object NativeProjectStore {
         project.source.recordings.isNotEmpty() -> {
             val expected = project.source.recordings
             if (expected.size != replacement.recordings.size || expected.zip(replacement.recordings).any { (a, b) ->
-                a.sampledFingerprint != b.sampledFingerprint || kotlin.math.abs(a.durationMs - b.durationMs) > 50
+                !a.matches(b.sampledFingerprint) || kotlin.math.abs(a.durationMs - b.durationMs) > 50
             }) "Choose the original recordings for this project." else null
         }
         project.source.size >= 0 && replacement.size >= 0 &&

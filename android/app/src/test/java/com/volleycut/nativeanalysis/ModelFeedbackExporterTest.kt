@@ -44,9 +44,43 @@ class ModelFeedbackExporterTest {
     }
 
     @Test
-    fun recordingOrderAndFingerprintsSurviveExportImportAndLocalStorage() {
+    fun finalRallyAtFractionalVideoEndSurvivesImportAndReopen() {
         val clips = listOf(
             RecordingIdentity("A.mp4", "sampled-sha256-v1:" + "a".repeat(64), 12_000),
+            RecordingIdentity("B.mp4", "sampled-sha256-v1:" + "b".repeat(64), 18_000),
+        )
+        for (recordings in listOf(emptyList(), clips)) {
+            val original = project().let { it.copy(source = it.source.copy(recordings = recordings)) }
+            val draft = EditorDraft(sourceRevision = "fixture", updatedAtMs = original.updatedAtMs, cuts = emptyList())
+            val bundle = ModelFeedbackExporter.createBundle(original, draft, emptyList(), null, null)
+            // Web exports preserve the exact track end, including fractions of a millisecond.
+            val end = 29.9996
+            val source = bundle.getJSONObject("source")
+            source.getJSONObject("media").put("duration", end)
+            source.getJSONObject("gameWindow").put("end", end)
+            bundle.getJSONObject("initialInference").getJSONArray("ranges").getJSONObject(1).put("end", end)
+            val imported = ModelFeedbackImporter.parse(bundle.toString())
+            val saved = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported.project)))
+            val seed = requireNotNull(saved.editorSeed())
+            assertEquals(30_000L, seed.durationMs)
+            assertEquals(seed.durationMs, seed.gameEndMs)
+            assertEquals(seed.durationMs, seed.ranges.last().endMs)
+            assertEquals(recordings, seed.recordings)
+            assertEquals(imported.draft.sourceRevision, seed.sourceRevision)
+            val priorSeed = seed.copy(durationMs = 29_999L, sourceDurationSeconds = null)
+            assertEquals(priorSeed.sourceRevision, seed.sourceRevision)
+            val reopened = requireNotNull(EditorProjectStore.decode(EditorProjectStore.encode(seed)))
+            assertEquals(seed.sourceRevision, reopened.sourceRevision)
+            val invalid = saved.copy(ranges = listOf(seed.ranges.last().copy(endMs = 30_001L)))
+            assertNull(NativeProjectStore.decode(NativeProjectStore.encode(invalid)))
+        }
+    }
+
+    @Test
+    fun recordingOrderAndFingerprintsSurviveExportImportAndLocalStorage() {
+        val masked = "sampled-sha256-v1:" + "c".repeat(64)
+        val clips = listOf(
+            RecordingIdentity("A.mp4", "sampled-sha256-v1:" + "a".repeat(64), 12_000, redactedFingerprint = masked),
             RecordingIdentity("B.mp4", "sampled-sha256-v1:" + "b".repeat(64), 18_000),
         )
         val original = project().let { it.copy(source = it.source.copy(recordings = clips)) }
@@ -57,6 +91,13 @@ class ModelFeedbackExporterTest {
         val saved = requireNotNull(NativeProjectStore.decode(NativeProjectStore.encode(imported)))
         assertEquals(clips, saved.source.recordings)
         assertNull(NativeProjectStore.replacementMismatch(saved, original.source, original.media))
+        fun replacement(hash: String, duration: Long = 12_000) = original.source.copy(recordings = listOf(
+            RecordingIdentity("renamed.mp4", hash, duration), clips.last(),
+        ))
+        assertNull(NativeProjectStore.replacementMismatch(saved, replacement(masked), original.media))
+        assertFalse(saved.source.recordings.first().matches(null))
+        assertTrue(NativeProjectStore.replacementMismatch(saved, replacement(masked, 12_100), original.media) != null)
+        assertTrue(NativeProjectStore.replacementMismatch(saved, replacement(clips.last().sampledFingerprint), original.media) != null)
         assertTrue(NativeProjectStore.replacementMismatch(saved, original.source.copy(recordings = clips.reversed()), original.media) != null)
         bundle.getJSONObject("source").getJSONArray("recordings").getJSONObject(0).put("durationMs", 300)
         assertTrue(runCatching { ModelFeedbackImporter.parse(bundle.toString()) }.isFailure)

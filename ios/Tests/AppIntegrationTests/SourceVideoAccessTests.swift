@@ -133,6 +133,13 @@ final class SourceVideoAccessTests: XCTestCase {
         model.openProject(archive)
         try await settle(model)
         XCTAssertEqual(model.reconnectRecordings?.count, 3)
+        XCTAssertEqual(model.reconnectFileNames, clips.map(\.filename))
+        model.reconnectSource([clips[0]])
+        for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+        let message = try XCTUnwrap(model.error)
+        for clip in clips { XCTAssertTrue(message.contains(clip.filename)) }
+        XCTAssertNil(model.project)
+        model.error = nil
         model.reconnectSource(Array(clips.reversed()))
         try await settle(model)
         let saved = try XCTUnwrap(model.project)
@@ -156,6 +163,53 @@ final class SourceVideoAccessTests: XCTestCase {
         XCTAssertEqual(restored.feedback?["source"]?["recordings"], source["recordings"])
         XCTAssertEqual(restored.draft.scoreTracking, draft.scoreTracking)
         XCTAssertEqual(restored.draft.fadeScoreOverlay, true)
+    }
+
+    @MainActor func testPortableRecordingExchangeWhenProvided() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["VOLLEYSPLICE_RECORDING_EXCHANGE"] else {
+            throw XCTSkip("Supply a portable project and its original and location-masked recordings")
+        }
+        let input = URL(fileURLWithPath: folder)
+        func settle(_ model: WorkspaceModel) async throws {
+            for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(model.busy)
+            XCTAssertNil(model.error)
+        }
+        var pairs = [("original", "original"), ("portable", "original"), ("portable", "masked"), ("android", "original")]
+        if FileManager.default.fileExists(atPath: input.appendingPathComponent("taildrop.json").path) {
+            pairs.append(("taildrop", "original"))
+        }
+        for (backup, media) in pairs {
+            let (root, documents, _) = try folders()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let support = root.appendingPathComponent("support")
+            let url = input.appendingPathComponent(backup + ".json")
+            let expected = try ProjectArchive.importData(Data(contentsOf: url))
+            let list = try XCTUnwrap(expected.feedback?["source"]?["recordings"]?.array)
+            let clips = list.indices.map { SourceVideoAccess(input.appendingPathComponent("\(media)-\($0).mp4")) }
+            let model = WorkspaceModel(documents: documents, support: support)
+            model.openProject(url)
+            try await settle(model)
+            XCTAssertEqual(model.reconnectRecordings, list)
+            XCTAssertEqual(model.reconnectFileNames, list.compactMap { $0["name"]?.string })
+            model.reconnectSource(Array(clips.reversed()))
+            try await settle(model)
+            let saved = try XCTUnwrap(model.project)
+            let fresh = WorkspaceModel(documents: documents, support: support)
+            fresh.openProject(model.projectURL(saved))
+            try await settle(fresh)
+            XCTAssertEqual(fresh.sourceAccess?.clips.map(\.filename), clips.map(\.filename))
+            XCTAssertNil(fresh.reconnectRecordings)
+            fresh.exportProject()
+            try await settle(fresh)
+            let output = try Data(contentsOf: XCTUnwrap(fresh.shareItems.first))
+            let result = try ProjectArchive.importData(output)
+            XCTAssertEqual(result.feedback?["source"]?["recordings"]?.array, list)
+            XCTAssertEqual(result.draft.cuts, expected.draft.cuts)
+            XCTAssertEqual(result.draft.reviewedCutIds, expected.draft.reviewedCutIds)
+            XCTAssertEqual(result.draft.scoreTracking, expected.draft.scoreTracking)
+            try output.write(to: input.appendingPathComponent("reexport-\(backup)-\(media).json"))
+        }
     }
 
     private func folders() throws -> (URL, URL, URL) {

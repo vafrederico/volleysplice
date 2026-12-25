@@ -27,13 +27,22 @@ internal data class Recording(val uri: Uri, val startMs: Long, val durationMs: L
 }
 
 /** Portable source identity. Never put a device URI in an exported project. */
-internal data class RecordingIdentity(val name: String, val sampledFingerprint: String, val durationMs: Long, val startMode: RecordingStart? = null) {
+internal data class RecordingIdentity(
+    val name: String, val sampledFingerprint: String, val durationMs: Long,
+    val startMode: RecordingStart? = null, val redactedFingerprint: String? = null,
+) {
     init {
         require(name.isNotBlank() && name.none { it == '/' || it == '\\' || it == '\u0000' })
-        require(sampledFingerprint.matches(Regex("sampled-sha256-v1:[0-9a-f]{64}")) && durationMs > 0)
+        require(sampledFingerprint.matches(fingerprintPattern) && durationMs > 0)
+        require(redactedFingerprint == null || redactedFingerprint.matches(fingerprintPattern))
     }
 
+    // DocumentsUI can return the original MP4 with location boxes masked.
+    fun matches(fingerprint: String?) = fingerprint != null &&
+        (fingerprint == sampledFingerprint || fingerprint == redactedFingerprint)
+
     companion object {
+        private val fingerprintPattern = Regex("sampled-sha256-v1:[0-9a-f]{64}")
         fun read(source: JSONObject, duration: Double? = null): List<RecordingIdentity> {
             if (!source.has("recordings")) return emptyList()
             val array = source.getJSONArray("recordings")
@@ -44,7 +53,8 @@ internal data class RecordingIdentity(val name: String, val sampledFingerprint: 
                 require(ms.toDouble() == ms.toLong().toDouble())
                 val mode = if (item.has("startMode")) RecordingStart.parse(item.get("startMode") as String) else null
                 require(i != 0 || mode == null)
-                RecordingIdentity(item.get("name") as String, item.get("sampledFingerprint") as String, ms.toLong(), mode)
+                RecordingIdentity(item.get("name") as String, item.get("sampledFingerprint") as String, ms.toLong(), mode,
+                    if (item.has("redactedFingerprint")) item.get("redactedFingerprint") as String else null)
             }
             if (duration != null) require(kotlin.math.abs(result.sumOf { it.durationMs.toDouble() } - duration * 1000) <= result.size) {
                 "Recording durations do not match the project."
@@ -57,7 +67,8 @@ internal data class RecordingIdentity(val name: String, val sampledFingerprint: 
 internal fun JSONObject.putRecordings(items: List<RecordingIdentity>) {
     if (items.isNotEmpty()) put("recordings", JSONArray().apply {
         items.forEach { item -> put(JSONObject().put("name", item.name)
-            .put("sampledFingerprint", item.sampledFingerprint).put("durationMs", item.durationMs).put("startMode", item.startMode?.wire)) }
+            .put("sampledFingerprint", item.sampledFingerprint).put("redactedFingerprint", item.redactedFingerprint)
+            .put("durationMs", item.durationMs).put("startMode", item.startMode?.wire)) }
     })
 }
 
@@ -77,7 +88,7 @@ internal object RecordingTimeline {
             uri to ModelFeedbackExporter.sourceFingerprint(context, source)
         }.toMutableList()
         return create(context, expected.map { entry ->
-            val match = available.indexOfFirst { it.second == entry.sampledFingerprint }
+            val match = available.indexOfFirst { entry.matches(it.second) }
             require(match >= 0) { "Missing original recording: ${entry.name}" }
             available.removeAt(match).first
         }, expected.map { it.startMode })

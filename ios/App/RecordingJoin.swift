@@ -13,6 +13,7 @@ struct RecordingTimeline: Codable {
     struct Entry: Codable {
         let name: String
         let fingerprint: String
+        var redactedFingerprint: String?
         var durationMs: Int64?
         var startMode: Start?
     }
@@ -34,8 +35,21 @@ struct RecordingTimeline: Codable {
             var item: [String: JSONValue] = ["name": .string(entry.name), "sampledFingerprint": .string(entry.fingerprint),
                                              "durationMs": .number(Double(entry.durationMs!))]
             if let mode = entry.startMode { item["startMode"] = .string(mode.rawValue) }
+            if let masked = entry.redactedFingerprint { item["redactedFingerprint"] = .string(masked) }
             return .object(item)
         })
+    }
+
+    private static func matchesFingerprint(_ original: String, _ masked: String?, _ expected: JSONValue) -> Bool {
+        guard let saved = expected["sampledFingerprint"]?.string else { return false }
+        return original == saved || original == expected["redactedFingerprint"]?.string || masked == saved
+    }
+
+    private static func inspect(_ clip: SourceVideoAccess) async throws -> (original: String, redacted: String?) {
+        try await CoordinatedSourceRead.perform(clip) { url in
+            try Task.checkCancellation()
+            return try ProjectArchive.recordingFingerprints(url: url)
+        }
     }
 
     // A cached playlist is usable only if its resolved originals still describe
@@ -44,8 +58,9 @@ struct RecordingTimeline: Codable {
         guard access.clips.count == recordings.count,
               let local = try manifest(access.url)?.array, local.count == recordings.count else { return false }
         return zip(local, recordings).allSatisfy { item, expected in
-            guard let duration = item["durationMs"]?.double, let saved = expected["durationMs"]?.double else { return false }
-            return item["sampledFingerprint"] == expected["sampledFingerprint"] &&
+            guard let duration = item["durationMs"]?.double, let saved = expected["durationMs"]?.double,
+                  let actual = item["sampledFingerprint"]?.string else { return false }
+            return matchesFingerprint(actual, item["redactedFingerprint"]?.string, expected) &&
                 item["startMode"] == expected["startMode"] && abs(duration - saved) <= 50
         }
     }
@@ -116,13 +131,15 @@ struct RecordingTimeline: Codable {
 
     static func relink(_ clips: [SourceVideoAccess], recordings: [JSONValue], library: SourceVideoLibrary) async throws -> SourceVideoAccess {
         guard recordings.count >= 2, clips.count == recordings.count else {
-            throw ProjectError.invalid("Choose all \(recordings.count) original videos together.")
+            let names = recordings.compactMap { $0["name"]?.string }.joined(separator: "\n")
+            throw ProjectError.invalid("Choose all \(recordings.count) original videos together.\n\n\(names)")
         }
-        var remaining: [(SourceVideoAccess, String)] = []
-        for clip in clips { remaining.append((clip, try await SourceVideoLibrary.inspect(clip))) }
+        var remaining: [(SourceVideoAccess, (original: String, redacted: String?))] = []
+        for clip in clips { remaining.append((clip, try await inspect(clip))) }
         var ordered: [SourceVideoAccess] = []
         for entry in recordings {
-            guard let index = remaining.firstIndex(where: { $0.1 == entry["sampledFingerprint"]?.string }),
+            guard let index = remaining.firstIndex(where: { $0.1.original == entry["sampledFingerprint"]?.string })
+                    ?? remaining.firstIndex(where: { matchesFingerprint($0.1.original, $0.1.redacted, entry) }),
                   let ms = entry["durationMs"]?.double,
                   abs(Double(try await durationMs(remaining[index].0)) - ms) <= 50 else {
                 throw ProjectError.invalid("Missing or different recording: \(entry["name"]?.string ?? "video")")
@@ -136,9 +153,10 @@ struct RecordingTimeline: Codable {
         guard clips.count >= 2 else { throw ProjectError.invalid("Choose at least two videos.") }
         var entries: [Entry] = []
         for (index, clip) in clips.enumerated() {
-            let fingerprint = try await SourceVideoLibrary.inspect(clip)
-            await library.remember(clip, fingerprint: fingerprint)
-            entries.append(Entry(name: clip.filename, fingerprint: fingerprint, durationMs: try await durationMs(clip),
+            let fingerprint = try await inspect(clip)
+            await library.remember(clip, fingerprint: fingerprint.original)
+            entries.append(Entry(name: clip.filename, fingerprint: fingerprint.original, redactedFingerprint: fingerprint.redacted,
+                                 durationMs: try await durationMs(clip),
                                  startMode: index > 0 && starts.indices.contains(index) ? starts[index] : nil))
         }
         let list = RecordingTimeline(entries: entries)
@@ -195,5 +213,12 @@ struct RecordingTimeline: Codable {
             cursor = cursor + range.duration
         }
         return SourceVideoAccess(url, clips: clips, composition: composition, starts: entries.map(\.startMode))
+    }
+}
+
+extension ProjectDocument {
+    var sourceFileNames: [String] {
+        let names = feedback?["source"]?["recordings"]?.array?.compactMap { $0["name"]?.string } ?? []
+        return names.isEmpty ? [sourceName] : names
     }
 }

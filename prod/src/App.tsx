@@ -30,7 +30,7 @@ import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isNeuralModelId, isRallyModel
 import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
 import { type OpenedMedia, openLocalMedia } from "@/lib/on-device/media";
-import { recordingList } from "@/lib/on-device/recordings";
+import { recordingList, RecordingPicker } from "@/lib/on-device/recordings";
 import { recordingsFor, splitRecordingRallies, type RecordingChoice } from "@/lib/on-device/recording-list";
 import { previewUrl as sourcePreview, releasePreview, position, advance } from "@/lib/on-device/recording-player";
 import { videoProcessingWarning } from "@/lib/on-device/video-codecs";
@@ -353,6 +353,7 @@ function WebApp() {
   const busy = joinPercent !== null || workState === "opening" || feedbackImporting || checkingProjectSource;
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? null;
+  const reconnectPicker = useMemo(() => new RecordingPicker(), [selectedProjectId, selectedProject?.instanceId]);
   const selectedSourceFile = selectedProjectId
     ? (filesRef.current.get(selectedProjectId) ?? null)
     : null;
@@ -2114,18 +2115,25 @@ function WebApp() {
               </button>
             ) : (
               <label className={styles.fileButton}>
-                {selectedProject.source.recordings ? "Choose all " + selectedProject.source.recordings.length + " original videos" : "Choose original video"}
+                {selectedProject.source.recordings ? "Choose original videos" : "Choose original video"}
                 <input
                   type="file"
                   accept={VIDEO_FILE_ACCEPT}
                   multiple
-                  onChange={(event) =>
-                    void recordingList(Array.from(event.currentTarget.files ?? []), undefined, undefined, selectedProject.source.recordings).then(file => attachSource(selectedProject, file)).catch((cause) => {
-                      setError(
-                        `Could not reconnect the video: ${cause instanceof Error ? cause.message : String(cause)}`,
-                      );
-                    })
-                  }
+                  onChange={async (event) => {
+                    const files = Array.from(event.currentTarget.files ?? []);
+                    event.currentTarget.value = "";
+                    if (!files.length) return;
+                    try {
+                      const expected = selectedProject.source.recordings;
+                      const result = expected ? await reconnectPicker.choose(files, expected) : { file: await recordingList(files) };
+                      if (!result) return;
+                      if (!result.file) { setError(result.message); return; }
+                      await attachSource(selectedProject, result.file);
+                    } catch (cause) {
+                      setError("Could not reconnect the video: " + (cause instanceof Error ? cause.message : String(cause)));
+                    }
+                  }}
                 />
               </label>
             ))}
