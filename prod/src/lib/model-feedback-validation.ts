@@ -1,4 +1,5 @@
 import { validRecordings, type RecordingIdentity } from "./on-device/recording-list.ts";
+import { validScoreChanges, type ScoreChange } from "./score-changes.ts";
 import type { NeuralRallyScores, OnDeviceSideSwitchOutput } from "./on-device/types";
 import { parseFeedbackUi, type FeedbackUi } from "./feedback-ui.ts";
 import {
@@ -236,6 +237,7 @@ export type ParsedScoreTrackingFeedback = {
   state: {
     version: number;
     enabled: boolean;
+    scoreChanges?: ScoreChange[];
     team1Name: string;
     team2Name: string;
     serveMarkers: Array<{
@@ -834,6 +836,9 @@ function parseScoreTrackingFeedback(
 ): ParsedScoreTrackingFeedback {
   const feedback = object(value, field);
   const state = object(feedback.state, `${field}.state`);
+  if (state.scoreChanges !== undefined && !validScoreChanges(state.scoreChanges, duration)) {
+    fail(field + ".state.scoreChanges", "invalid scoreboard changes");
+  }
   if (!Array.isArray(state.serveMarkers)) {
     fail(`${field}.state.serveMarkers`, "must be an array");
   }
@@ -996,6 +1001,7 @@ function parseScoreTrackingFeedback(
     state: {
       version: integer(state.version, `${field}.state.version`),
       enabled: boolean(state.enabled, `${field}.state.enabled`),
+      ...(state.scoreChanges === undefined ? {} : { scoreChanges: state.scoreChanges }),
       team1Name: string(state.team1Name, `${field}.state.team1Name`),
       team2Name: string(state.team2Name, `${field}.state.team2Name`),
       serveMarkers,

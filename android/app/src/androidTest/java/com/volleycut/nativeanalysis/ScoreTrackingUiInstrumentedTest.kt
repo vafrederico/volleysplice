@@ -57,7 +57,6 @@ class ScoreTrackingUiInstrumentedTest {
                         servingSideError = null,
                         servingSideProgress = servingSideProgress,
                         servingSideProgressDetail = "Sampling serving-side windows",
-                        onEnabledChange = { enabled = it },
                         onTracking = {},
                         onSelect = { _, _ -> },
                     )
@@ -167,7 +166,6 @@ class ScoreTrackingUiInstrumentedTest {
                         servingSideError = null,
                         servingSideProgress = 1f,
                         servingSideProgressDetail = null,
-                        onEnabledChange = {},
                         onTracking = {},
                         onSelect = { id, _ -> selectedId = id },
                     )

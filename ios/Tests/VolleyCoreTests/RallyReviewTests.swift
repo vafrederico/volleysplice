@@ -441,3 +441,36 @@ final class RallyReviewTests: XCTestCase {
     }
 
 }
+
+extension RallyReviewTests {
+    func testTurningOffSkipsOnlyServeWorkAndRestoresItWithoutLosingClipChoices() throws {
+        var draft = EditorDraft(sourceRevision: "synthetic", cuts: [
+            .init(id: "ready", coreStartMs: 1_000, coreEndMs: 3_000),
+            .init(id: "side", coreStartMs: 11_000, coreEndMs: 13_000),
+            cut("clip", 21_000, 23_000), cut("both", 31_000, 33_000)
+        ])
+        var game = ScoreTracking(serveMarkers: [
+            .init(id: "a", timestampMs: 11_000, side: .review, rallyId: "side"),
+            .init(id: "b", timestampMs: 31_000, side: .review, rallyId: "both"),
+            .init(id: "c", timestampMs: 32_000, side: .review, rallyId: "both")
+        ])
+        func queue() -> [RallyReviewStop] { RallyReview.queue(presentation: presentation(draft), ignored: []) }
+        draft.scoreTracking = try game.jsonValue()
+        let original = queue()
+        XCTAssertEqual(original.compactMap(\.rallyId), ["side", "clip", "both"])
+        XCTAssertEqual(original.last?.serveIds, ["b", "c"])
+        game.enabled = false
+        draft.scoreTracking = try game.jsonValue()
+        let off = presentation(draft)
+        XCTAssertEqual(queue().compactMap(\.rallyId), ["clip", "both"])
+        XCTAssertTrue(off.reviewServes.isEmpty)
+        XCTAssertEqual(RallyReview.nextReview(focus: original.first, selected: off.groups[1],
+            rallies: off.groups, queue: queue())?.rallyId, "clip")
+        draft = RallyReview.decide(draft, rally: off.groups[3], cleanup: [], keep: true)
+        XCTAssertEqual(queue().compactMap(\.rallyId), ["clip"])
+        game.enabled = true
+        draft.scoreTracking = try game.jsonValue()
+        XCTAssertEqual(queue().last?.serveIds, ["b", "c"])
+        XCTAssertEqual(queue().last?.clipReview, false)
+    }
+}

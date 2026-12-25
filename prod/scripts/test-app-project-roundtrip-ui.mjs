@@ -73,6 +73,18 @@ try {
     downloaded = undefined; await clickText("Save project"); assert.ok(downloaded);
     return JSON.parse(await downloaded.text());
   };
+  const openProjectFile = async (exported, projectId) => {
+    const select = document.querySelector('select[aria-label="Current review project"]');
+    await act(async () => { select.value = "__new__"; select.dispatchEvent(new window.Event("change", { bubbles: true })); });
+    await waitFor(() => document.querySelector('input[accept="application/json,.json"]'));
+    const input = document.querySelector('input[accept="application/json,.json"]');
+    Object.defineProperty(input, "files", { value: [new File([JSON.stringify(exported)], "synthetic-project.json", { type: "application/json" })], configurable: true });
+    await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+    const findImported = async () => (await store.listProjects()).find(p => p.importedFeedback?.originalProjectId === projectId);
+    await waitFor(findImported);
+    await waitFor(() => document.querySelector(".taste-rally-desk"));
+    return findImported();
+  };
   for (const scenario of [
     { name: "source-edge", start: .1, end: .9, padding: 2, expectedStart: 0, expectedEnd: duration },
     { name: "reversed-core", start: .1236, end: .9874, padding: 0, expectedStart: .1236, expectedEnd: .9874 },
@@ -96,6 +108,14 @@ try {
     draft.joinGapSeconds = 0;
     draft.scoreTracking.serveMarkers = project.analysis.intervals.map(r => ({ id: `serve-${r.id}`, rallyId: r.id, timestamp: r.start,
       side: "near", origin: "manual", ignorePreviousPoint: false }));
+    if (scenario.name === "reversed-core") {
+      const {defaultBoardStyle,initialMatch}=await server.ssrLoadModule("/src/lib/score-changes.ts");
+      draft.scoreTracking.scoreChanges = [
+        {...initialMatch(draft.scoreTracking), style:{...defaultBoardStyle,rows:2,size:125}},
+        {id:"set2",kind:"set",timestamp:.99,rallyId:"R002",team1Score:1,team2Score:3,
+          winner:1,nearTeam:2,trackSets:true}
+      ];
+    }
     project.reviewDraft = draft;
     Object.assign(project, await store.putProject(project, { expectedSource: null }));
     window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, project.id);
@@ -108,16 +128,10 @@ try {
     ], scenario.name);
     assert.deepEqual(exported.corrections.scoreTracking.excludedRallyIds, []);
     assert.equal(exported.corrections.scoreTracking.derivedFinalScore.team1Score, scenario.padding === 0 ? 1 : 0);
-    const select = document.querySelector('select[aria-label="Current review project"]');
-    await act(async () => { select.value = "__new__"; select.dispatchEvent(new window.Event("change", { bubbles: true })); });
-    await waitFor(() => document.querySelector('input[accept="application/json,.json"]'));
-    const input = document.querySelector('input[accept="application/json,.json"]');
-    Object.defineProperty(input, "files", { value: [new File([JSON.stringify(exported)], "synthetic-project.json", { type: "application/json" })], configurable: true });
-    await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
-    await waitFor(async () => (await store.listProjects()).some(p => p.importedFeedback?.originalProjectId === project.id));
-    await waitFor(() => document.querySelector(".taste-rally-desk"));
-    const imported = (await store.listProjects()).find(p => p.importedFeedback?.originalProjectId === project.id);
+    const imported = await openProjectFile(exported, project.id);
     assert.equal(imported.reviewDraft.cuts[0].keepEnd, exported.corrections.correctedRanges[0].keepEnd);
+    assert.deepEqual(imported.reviewDraft.scoreTracking.scoreChanges, draft.scoreTracking.scoreChanges,
+      "match style, set result and source anchor survive portable import");
     const reexported = await download();
     assert.deepEqual(exported.source.recordings, project.source.recordings);
     assert.deepEqual(imported.source.recordings, project.source.recordings);
@@ -132,7 +146,66 @@ try {
     assert.deepEqual(reexported.corrections.scoreTracking, exported.corrections.scoreTracking, "The core's serve and completed point remain included");
     assert.equal(document.body.textContent.includes("Could not open that saved project"), false);
   }
-  console.log("App project roundtrip: source edges, fractional cores and submillisecond cores preserve export ranges and scoring through Save/open/save.");
+  const { initialMatch } = await server.ssrLoadModule("/src/lib/score-changes.ts");
+  const { prepareScoreOverlay, scoreOverlaySnapshot } = await server.ssrLoadModule("/src/lib/score-overlay.ts");
+  const first = {
+    ...initialMatch({team1Name:"Cedar",team2Name:"Harbor"}), team1Score:8, team2Score:5,
+    style:{rows:2,size:145,showSets:true,colors:["#16324f","#ffe36b","#ffd059","#24163e","#673ab7","#ffffff","#0f766e","#fff4c2"]},
+  };
+  const second = {
+    ...initialMatch({team1Name:"Pine",team2Name:"Tide"}), id:"match2",timestamp:40,rallyId:"R004",
+    team1Score:3,team2Score:7,team1Sets:0,team2Sets:1,nearTeam:2,trackSets:true,
+    style:{rows:1,size:85,showSets:false,colors:[...first.style.colors].reverse()},
+  };
+  for (const enabled of [true,false]) {
+    await act(async () => root.render(null));
+    const project = structuredClone(baseProject);
+    project.id += enabled ? "-multi" : "-multi-disabled";
+    project.info.duration = project.analysisWindow.end = 75;
+    const rallies = project.analysis.intervals = [10,20,30,40,50,60].map((start,i) => ({
+      id:"R00"+(i+1), start, end:start+5, confidence:.9, included:true, agreement:"both-models",
+    }));
+    const draft = createCutDraft({analysisId:store.projectAnalysisId(project),recordingId:project.id,
+      duration:75,rallies,ignoredIntervals:[]});
+    Object.assign(draft,{renderScoreOverlay:enabled,renderScoreOnFinalVideo:enabled,renderScoreTimeline:true,fadeScoreOverlay:true});
+    Object.assign(draft.scoreTracking,{
+      enabled,team1Name:first.team1Name,team2Name:first.team2Name,
+      serveMarkers:rallies.map((r,i)=>({id:"serve-"+r.id,rallyId:r.id,timestamp:r.start,side:i%2?"far":"near",
+        origin:"manual",ignorePreviousPoint:i===5})),
+      sideSwitchMarkers:[{id:"switch",timestamp:55,origin:"manual"}],
+      scoreChanges:[
+        first,
+        {id:"fix1",kind:"correction",timestamp:20,rallyId:"R002",team1Score:12,team2Score:11},
+        {id:"set2",kind:"set",timestamp:30,rallyId:"R003",team1Score:0,team2Score:0,winner:1,nearTeam:2,trackSets:true},
+        second,
+        {id:"fix2",kind:"correction",timestamp:50,rallyId:"R005",team1Score:9,team2Score:14},
+      ],
+    });
+    project.reviewDraft = draft;
+    await store.putProject(project,{expectedSource:null});
+    window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY,project.id);
+    await act(async()=>root.render(React.createElement(App)));
+    await waitFor(()=>document.querySelector(".taste-rally-desk"));
+    const exported = await download();
+    const scores = exported.corrections.scoreTracking.state;
+    assert.deepEqual(scores,draft.scoreTracking,"Save project must include every score edit, even with the board off");
+    const imported = await openProjectFile(exported,project.id);
+    const restored = imported.reviewDraft;
+    assert.deepEqual(restored.scoreTracking,scores);
+    for (const key of ["renderScoreOverlay","renderScoreOnFinalVideo","renderScoreTimeline","fadeScoreOverlay"])
+      assert.equal(restored[key],draft[key],key);
+    const prepared = prepareScoreOverlay({scoreTracking:restored.scoreTracking});
+    for (const [time,match,a,b,sets] of [[10,first,8,5,[0,0]],[20,first,12,11,[0,0]],
+      [30,first,0,0,[1,0]],[40,second,3,7,undefined],[50,second,9,14,undefined]]) {
+      const snap = scoreOverlaySnapshot(prepared,time);
+      assert.deepEqual([snap.team1Name,snap.team2Name,snap.team1Score,snap.team2Score,snap.sets,snap.style],
+        [match.team1Name,match.team2Name,a,b,sets,match.style]);
+    }
+    const savedAgain = await download();
+    assert.deepEqual(savedAgain.corrections.scoreTracking,exported.corrections.scoreTracking);
+    assert.deepEqual(savedAgain.corrections.ui.preferences,exported.corrections.ui.preferences);
+  }
+  console.log("App project roundtrip passed for fractional ranges, two matches with distinct teams, sets, corrections, styles and scoreboard visibility.");
 } finally {
   await act(async () => root.unmount()); await server.close(); dom.window.close();
   URL.createObjectURL = originalUrls.create; URL.revokeObjectURL = originalUrls.revoke;

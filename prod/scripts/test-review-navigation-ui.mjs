@@ -81,35 +81,47 @@ try {
   await key("ArrowLeft");
   assert.equal(time(), "0:00.0");
 
-  // Each rally opens at its padded start, followed by its tied serve.
-  for (const expected of ["0:08.0", "0:10.0", "0:20.0", "0:28.0", "0:30.0", "0:08.0"]) {
-    await reviewNextAt(expected);
-  }
-
-  // Resolving a clip must still advance to its same-time serve.
+  // One entry for each unresolved rally, plus the standalone serve.
+  const next = () => document.querySelector('.sm-next-review');
+  assert.equal(next().textContent,"Next review");
+  assert.equal(next().title,"3 pending");
+  await reviewNextAt("0:08.0");
+  assert.ok(next().disabled);
+  await reviewNextAt("0:08.0");
   await key("k");
   assert.ok(savedDraft.reviewedCutIds.includes("R001"));
-  await reviewNextAt("0:10.0");
+  await reviewNextAt("0:08.0"); // still needs a serving side
   await key("n");
   assert.equal(savedDraft.scoreTracking.serveMarkers.find((marker) => marker.id === "serve-1").side, "near");
   await reviewNextAt("0:20.0");
-
-  // Seeking abandons the old cursor. It must revisit this unresolved serve.
   await key("ArrowLeft");
   await reviewNextAt("0:20.0");
   await key("ArrowRight");
   await reviewNextAt("0:28.0");
 
-  // Category buttons also seek; R then uses that position in the combined queue.
-  const reviewClips = [...document.querySelectorAll("button")]
-    .find((button) => button.querySelector("span")?.textContent === "Review clips");
-  assert.ok(reviewClips);
-  await act(async () => reviewClips.click());
-  assert.equal(time(), "0:28.0");
-  await reviewNextAt("0:28.0"); // Opens the clip for queue navigation from its padding.
-  await reviewNextAt("0:30.0");
-
-  console.log("Review navigation: timeline order, tied serves, padding, wrap, resolved items, seeking, category buttons, and ignored/excluded items passed.");
+  // The dropdown suppresses only serve work. The selected clip still needs review.
+  const toggle = async () => {
+    await act(async()=>document.querySelector(".sm-trigger").click());
+    await act(async()=>document.querySelector(".sm-switch").click());
+    await act(async()=>document.querySelector(".sm-panel [aria-label=Close]").click());
+  };
+  await toggle();
+  assert.equal(time(),"0:28.0");
+  assert.equal(next().textContent,"Next review");
+  assert.equal(next().title,"1 pending");
+  await reviewNextAt("0:28.0");
+  await key("k");
+  assert.match(next().textContent,/All checked/);
+  await toggle();
+  assert.equal(next().textContent,"Next review");
+  assert.equal(next().title,"2 pending");
+  await key("f");
+  assert.equal(savedDraft.scoreTracking.serveMarkers.find(m=>m.id==="serve-2").side,"far");
+  await reviewNextAt("0:20.0"); // wraps past ignored and excluded markers
+  await key("n");
+  assert.equal(savedDraft.scoreTracking.serveMarkers.find(m=>m.id==="serve-between").side,"near");
+  assert.match(next().textContent,/All checked/);
+  console.log("Review navigation passed for combined rally decisions, scoring off/on, standalone serves, padding, wrap and ignored or excluded items.");
 } finally {
   await act(async () => root.unmount());
   dom.window.close();

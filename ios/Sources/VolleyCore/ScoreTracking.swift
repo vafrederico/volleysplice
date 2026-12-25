@@ -158,6 +158,7 @@ public struct SideSwitchMarker: Codable, Equatable, Identifiable, Sendable {
 }
 public struct ScoreTracking: Codable, Equatable, Sendable {
     public var version = 3
+    public var scoreChanges: [ScoreChange] = []
     public var enabled: Bool
     public var team1Name: String
     public var team2Name: String
@@ -170,10 +171,11 @@ public struct ScoreTracking: Codable, Equatable, Sendable {
         self.enabled = enabled; self.team1Name = team1Name; self.team2Name = team2Name
         self.serveMarkers = serveMarkers; self.sideSwitchMarkers = sideSwitchMarkers; self.removedModelMarkerIds = removedModelMarkerIds
     }
-    enum CodingKeys: String, CodingKey { case version, enabled, team1Name, team2Name, serveMarkers, sideSwitchMarkers, removedModelMarkerIds }
+    enum CodingKeys: String, CodingKey { case version, scoreChanges, enabled, team1Name, team2Name, serveMarkers, sideSwitchMarkers, removedModelMarkerIds }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard (1...3).contains(try c.decode(Int.self, forKey: .version)) else { throw ProjectError.invalid("Unsupported score schema") }
+        scoreChanges = try c.decodeIfPresent([ScoreChange].self, forKey: .scoreChanges) ?? []
         enabled = try c.decode(Bool.self, forKey: .enabled)
         team1Name = try c.decode(String.self, forKey: .team1Name); team2Name = try c.decode(String.self, forKey: .team2Name)
         serveMarkers = try c.decode([ServeMarker].self, forKey: .serveMarkers)
@@ -186,6 +188,7 @@ public struct ScoreTracking: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         try validate()
         var c = encoder.container(keyedBy: CodingKeys.self)
+        if !scoreChanges.isEmpty { try c.encode(scoreChanges, forKey: .scoreChanges) }
         try c.encode(version, forKey: .version); try c.encode(enabled, forKey: .enabled)
         try c.encode(team1Name, forKey: .team1Name); try c.encode(team2Name, forKey: .team2Name)
         try c.encode(serveMarkers, forKey: .serveMarkers); try c.encode(sideSwitchMarkers, forKey: .sideSwitchMarkers)
@@ -194,6 +197,9 @@ public struct ScoreTracking: Codable, Equatable, Sendable {
     public func validate(durationMs: Int64 = .max) throws {
         func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let ids = serveMarkers.map(\.id) + sideSwitchMarkers.map(\.id)
+        guard durationMs >= 0, Set(scoreChanges.map(\.id)).count == scoreChanges.count,
+              Set(scoreChanges.map(\.timestampMs)).count == scoreChanges.count,
+              scoreChanges.allSatisfy({ $0.valid(durationMs) }) else { throw ProjectError.invalid("Invalid score changes") }
         guard version == 3, durationMs >= 0, !blank(team1Name), !blank(team2Name), Set(ids).count == ids.count,
               Set(ids).isDisjoint(with: removedModelMarkerIds), !removedModelMarkerIds.contains(where: blank),
               serveMarkers.allSatisfy({ !blank($0.id) && (0...durationMs).contains($0.timestampMs) && !($0.rallyId.map(blank) ?? false) }),
@@ -296,14 +302,45 @@ public enum ScoreReducer {
         switch side { case .near: return switched ? .team2 : .team1; case .far: return switched ? .team1 : .team2; case .review: return nil }
     }
     public static func deriveAt(_ tracking: ScoreTracking, sourceTimestampMs: Int64 = .max) -> DerivedScore {
-        let serves = tracking.serveMarkers.sorted(by: serveOrder).filter { $0.timestampMs <= max(0, sourceTimestampMs) }
-        let switches = tracking.sideSwitchMarkers.sorted(by: switchOrder)
-        var switchIndex = 0
-        var score = DerivedScore(team1Score: 0, team2Score: 0, points: [], ignoredPointCount: 0, reviewPointCount: 0)
-        for (index, serve) in serves.enumerated() {
+        let context = tracking.context(at: sourceTimestampMs)
+        let start = context.sides
+        let lower = start?.timestampMs ?? 0
+        let corrections = tracking.scoreChanges.filter {
+            $0.kind == .correction && $0.timestampMs >= lower && $0.timestampMs <= sourceTimestampMs
+        }.sorted { $0.timestampMs < $1.timestampMs }
+        let serves = tracking.serveMarkers.sorted(by: serveOrder).filter {
+            $0.timestampMs >= lower && $0.timestampMs <= max(0, sourceTimestampMs)
+        }
+        let switches = tracking.sideSwitchMarkers.filter { $0.timestampMs > (start?.timestampMs ?? -1) }.sorted(by: switchOrder)
+        var switchIndex = 0, correctionIndex = 0
+        var change = start
+        var firstServe = true
+        var score = DerivedScore(team1Score: start?.team1Score ?? 0, team2Score: start?.team2Score ?? 0,
+                                 points: [], ignoredPointCount: 0, reviewPointCount: 0)
+        // Corrections replace totals, never the real point history within this set.
+        func applyCorrections(through timestampMs: Int64) {
+            while correctionIndex < corrections.count, corrections[correctionIndex].timestampMs <= timestampMs {
+                let correction = corrections[correctionIndex]
+                change = correction
+                score.team1Score = correction.team1Score
+                score.team2Score = correction.team2Score
+                score.servingSide = nil
+                score.servingTeamId = nil
+                firstServe = true
+                correctionIndex += 1
+            }
+        }
+        for serve in serves {
+            applyCorrections(through: serve.timestampMs)
             while switchIndex < switches.count && switches[switchIndex].timestampMs <= serve.timestampMs { switchIndex += 1 }
-            score.servingSide = serve.side; score.servingTeamId = teamForServingSide(serve.side, sideSwitchCount: switchIndex)
-            if index == 0 { continue }
+            score.servingSide = serve.side
+            score.servingTeamId = teamForServingSide(serve.side, sideSwitchCount: switchIndex + (start?.nearTeam ?? 1) - 1)
+            if firstServe {
+                firstServe = false
+                // The boundary rally may have been excluded. In that case its successor still earns a point.
+                if change == nil || change?.timestampMs == 0 || serve.timestampMs == change?.timestampMs ||
+                    change?.rallyId == nil || serve.rallyId == nil || serve.rallyId == change?.rallyId { continue }
+            }
             let status: ScorePointStatus
             if serve.ignorePreviousPoint { status = .ignored; score.ignoredPointCount += 1 }
             else if score.servingTeamId == nil { status = .review; score.reviewPointCount += 1 }
@@ -312,15 +349,21 @@ public enum ScoreReducer {
                                       winnerTeamId: score.servingTeamId, status: status,
                                       team1ScoreAfter: score.team1Score, team2ScoreAfter: score.team2Score))
         }
+        applyCorrections(through: sourceTimestampMs)
         return score
     }
     public static func scoreBoundaryTimestamp(_ playbackTimestampMs: Int64, rallyRanges: [ScoreRallyRange],
                                                tracking: ScoreTracking, mergedRanges: [ScoreMergedRange] = []) -> Int64 {
-        let timestamp = max(0, playbackTimestampMs), serves = tracking.serveMarkers.sorted(by: serveOrder)
+        let timestamp = max(0, playbackTimestampMs), serves = (tracking.serveMarkers.map(\.timestampMs) + tracking.scoreChanges.map(\.timestampMs)).sorted()
         guard let range = rallyRanges.filter({ timestamp >= $0.keepStartMs && timestamp < $0.coreStartMs }).min(by: { $0.coreStartMs < $1.coreStartMs }) else { return timestamp }
-        let inPadding = serves.filter { $0.timestampMs >= range.keepStartMs && $0.timestampMs < range.coreStartMs }
-        if inPadding.contains(where: { $0.timestampMs <= timestamp }) { return timestamp }
-        return inPadding.first?.timestampMs ?? serves.first { $0.timestampMs >= timestamp && $0.timestampMs < range.coreEndMs }?.timestampMs ?? timestamp
+        if tracking.scoreChanges.contains(where: { $0.timestampMs == range.coreStartMs }) {
+            // A joined interval can contain the next rally's padding while the previous rally is still live.
+            if rallyRanges.contains(where: { $0.coreStartMs <= timestamp && timestamp < $0.coreEndMs }) { return timestamp }
+            return range.coreStartMs
+        }
+        let inPadding = serves.filter { $0 >= range.keepStartMs && $0 < range.coreStartMs }
+        if inPadding.contains(where: { $0 <= timestamp }) { return timestamp }
+        return inPadding.first ?? serves.first { $0 >= timestamp && $0 < range.coreEndMs } ?? timestamp
     }
     private static func usedIds(_ tracking: ScoreTracking) -> Set<String> {
         Set(tracking.serveMarkers.map(\.id) + tracking.sideSwitchMarkers.map(\.id)).union(tracking.removedModelMarkerIds)
@@ -355,5 +398,176 @@ public enum ScoreReducer {
         var result = tracking
         if tracking.sideSwitchMarkers.first(where: { $0.id == markerId })?.origin == .model { result.removedModelMarkerIds.insert(markerId) }
         result.sideSwitchMarkers.removeAll { $0.id == markerId }; return result
+    }
+}
+
+public struct BoardStyle: Codable, Equatable, Sendable {
+    public var rows = 1
+    public var size = 100
+    public var showSets = true
+    public var colors = ["#d9342b", "#ffffff", "#2367c9", "#ffffff", "#20292b", "#ffffff", "#ffffff", "#121517"]
+    public init() {}
+    public func lowContrast(pair: Int) -> Bool {
+        func luminance(_ hex: String) -> Double {
+            let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
+            func channel(_ shift: Int) -> Double {
+                let c = Double((rgb >> shift) & 255) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        guard (0..<4).contains(pair), colors.count == 8 else { return true }
+        let a = luminance(colors[pair * 2]), b = luminance(colors[pair * 2 + 1])
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05) < 4.5
+    }
+    var valid: Bool {
+        (1...2).contains(rows) && (75...160).contains(size) && size % 5 == 0 && colors.count == 8 &&
+            colors.allSatisfy { $0.count == 7 && $0.first == "#" && $0.dropFirst().allSatisfy { $0.isHexDigit } }
+    }
+}
+
+/// Only these fields follow the user to future projects and matches. Reading an
+/// existing match always uses its saved style, regardless of device preferences.
+struct BoardStyleDefaults: Codable, Equatable {
+    static let key = "scoreboard.appearance.v1"
+    private let rows: Int
+    private let size: Int
+    private let colors: [String]
+
+    private init(_ style: BoardStyle) {
+        rows = style.rows
+        size = style.size
+        colors = style.colors
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> BoardStyle {
+        guard let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode(Self.self, from: data) else { return BoardStyle() }
+        var style = BoardStyle()
+        style.rows = stored.rows
+        style.size = stored.size
+        style.colors = stored.colors
+        return style.valid ? style : BoardStyle()
+    }
+
+    static func apply(_ style: BoardStyle, replacing original: BoardStyle, reset: Bool = false,
+                      in defaults: UserDefaults = .standard) {
+        let next = Self(style)
+        guard style.valid, reset || next != Self(original) else { return }
+        if next == Self(BoardStyle()) {
+            defaults.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(next) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    static func newProject(enabled: Bool, from defaults: UserDefaults = .standard) -> ScoreTracking {
+        let tracking = ScoreTracking(enabled: enabled)
+        let style = load(from: defaults)
+        guard style != BoardStyle() else { return tracking }
+        var opening = tracking.context(at: 0).match
+        opening.style = style
+        return tracking.replacing(opening)
+    }
+}
+
+public struct ScoreChange: Codable, Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable { case match, set, correction }
+    public var id: String
+    public var timestamp: Double
+    public var timestampMs: Int64 { (try? scoreMilliseconds(timestamp)) ?? -1 }
+    public var kind: Kind
+    public var rallyId: String?
+    public var team1Score = 0, team2Score = 0
+    public var nearTeam: Int?
+    public var winner: Int?
+    public var trackSets: Bool?
+    public var team1Sets: Int?, team2Sets: Int?
+    public var team1Name: String?, team2Name: String?
+    public var style: BoardStyle?
+
+    public init(id: String = UUID().uuidString, at: Int64, kind: Kind, rallyId: String? = nil) {
+        self.id = id
+        self.timestamp = Double(at) / 1000
+        self.kind = kind
+        self.rallyId = rallyId
+        if kind != .correction { nearTeam = 1; trackSets = kind == .set }
+        if kind == .match { team1Sets = 0; team2Sets = 0 }
+    }
+    public var label: String {
+        switch kind {
+        case .match: return (team1Name ?? "") + " vs " + (team2Name ?? "") + " · \(team1Score)–\(team2Score)"
+        case .set: return "New set · \(team1Score)–\(team2Score)"
+        case .correction: return "Correction · \(team1Score)–\(team2Score)"
+        }
+    }
+    func valid(_ duration: Int64) -> Bool {
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              rallyId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true,
+              (0...duration).contains(timestampMs),
+              [team1Score, team2Score].allSatisfy({ (0...9999).contains($0) }), style?.valid != false else { return false }
+        if kind == .correction { return true }
+        guard (1...2).contains(nearTeam ?? 0), trackSets != nil else { return false }
+        if kind == .set { return (0...2).contains(winner ?? -1) }
+        return [team1Name, team2Name].allSatisfy { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false } &&
+            [team1Sets,team2Sets].allSatisfy { (0...9999).contains($0 ?? -1) }
+    }
+}
+
+public struct ScoreContext: Sendable {
+    public var match: ScoreChange
+    public var latest: ScoreChange?
+    public var sides: ScoreChange?
+    public var set = 1
+    public var wins = [0,0]
+    public var nearTeam = 1
+    public var laterSetTracksWins = false
+    public var trackSets: Bool { sides?.trackSets == true || laterSetTracksWins }
+    public var style: BoardStyle { match.style ?? BoardStyle() }
+}
+
+extension ScoreTracking {
+    public func context(at ms: Int64) -> ScoreContext {
+        var first = ScoreChange(id:"start", at:0, kind:.match)
+        first.team1Name = team1Name; first.team2Name = team2Name
+        var state = ScoreContext(match:first)
+        for c in scoreChanges.sorted(by: { $0.timestampMs < $1.timestampMs }) {
+            // A tracked set makes the set column available earlier in this match.
+            // Only the display flag looks ahead. Wins, scores and sides stay chronological.
+            if c.timestampMs > ms {
+                if c.kind == .match { break }
+                if c.kind == .set && c.trackSets == true {
+                    state.laterSetTracksWins = true
+                    break
+                }
+                continue
+            }
+            state.latest = c
+            if c.kind == .correction { continue }
+            state.sides = c
+            if c.kind == .match {
+                state.match = c
+                state.wins = [c.team1Sets ?? 0, c.team2Sets ?? 0]
+                state.set = 1 + state.wins.reduce(0,+)
+            } else {
+                if let winner = c.winner, (1...2).contains(winner) { state.wins[winner - 1] += 1 }
+                state.set += 1
+            }
+        }
+        let flips = sideSwitchMarkers.filter { $0.timestampMs > (state.sides?.timestampMs ?? -1) && $0.timestampMs <= ms }.count
+        state.nearTeam = 1 + ((state.sides?.nearTeam ?? 1) - 1 + flips) % 2
+        return state
+    }
+
+    public func replacing(_ c: ScoreChange) -> Self {
+        var result = self
+        result.scoreChanges.removeAll { $0.id == c.id || $0.timestampMs == c.timestampMs }
+        result.scoreChanges.append(c)
+        result.scoreChanges.sort { $0.timestampMs < $1.timestampMs }
+        if c.timestampMs == 0 {
+            result.team1Name = c.team1Name ?? team1Name
+            result.team2Name = c.team2Name ?? team2Name
+        }
+        return result
     }
 }

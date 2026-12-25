@@ -215,7 +215,7 @@ internal data class FinalMaterialization(
 )
 
 internal object EditorMath {
-    fun newDraft(seed: EditorSeed): EditorDraft = EditorDraft(
+    fun newDraft(seed: EditorSeed, boardStyle: BoardStyle = BoardStyle()): EditorDraft = EditorDraft(
         sourceRevision = seed.sourceRevision,
         updatedAtMs = 0,
         cuts = seed.ranges.mapNotNull { range ->
@@ -247,7 +247,11 @@ internal object EditorMath {
             seed.servingSide,
             seed.sideSwitch,
             seed.sideSwitchEnabled,
-        ),
+        ).let { tracking ->
+            val style = boardStyle.copy(showSets = true)
+            if (style == BoardStyle()) tracking
+            else tracking.replacing(tracking.contextAt(-1).match.copy(style = style))
+        },
         renderScoreOverlay = true,
         renderScoreTimeline = true,
     )
@@ -705,8 +709,16 @@ internal object EditorMath {
             if (start == null || start == marker.timestampMs) marker
             else marker.copy(timestampMs = start)
         }
-        if (markers == draft.scoreTracking.serveMarkers) return draft
+        val savedChanges = draft.scoreTracking.scoreChanges
+        val changes = savedChanges.map { change ->
+            val start = starts[change.rallyId]
+            if (start == null || start <= 0 || change.timestampMs == 0L) change else change.copy(timestampMs = start)
+        }.sortedBy { it.timestampMs }
+        // Leave ambiguous anchors at their last known source positions for manual review.
+        val aligned = if (changes.distinctBy { it.timestampMs }.size == changes.size) changes else savedChanges
+        if (markers == draft.scoreTracking.serveMarkers && aligned == savedChanges) return draft
         return draft.copy(scoreTracking = draft.scoreTracking.copy(
+            scoreChanges = aligned,
             serveMarkers = markers.sortedWith(compareBy<ServeMarker> { it.timestampMs }.thenBy { it.id }),
         ))
     }

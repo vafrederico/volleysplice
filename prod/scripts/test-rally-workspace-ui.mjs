@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
-import { createRoot } from "react-dom/client";
+
 import { createServer } from "vite";
 
 const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)),
@@ -16,8 +16,11 @@ Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, co
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.localStorage.setItem("volleycut:rally-desk-tour:v1", "dismissed");
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+dom.window.HTMLDialogElement.prototype.showModal = function() {this.open=true;};
+dom.window.HTMLDialogElement.prototype.close = function() {this.open=false;};
 dom.window.HTMLMediaElement.prototype.pause = () => {};
 dom.window.HTMLCanvasElement.prototype.getContext = () => null;
+const { createRoot } = await import("react-dom/client");
 const root = createRoot(document.getElementById("root"));
 const button = (name, scope = document) => [...scope.querySelectorAll("button")].find(node =>
   node.getAttribute("aria-label") === name || node.textContent.trim() === name || node.childNodes[0]?.textContent?.trim() === name);
@@ -28,6 +31,8 @@ try {
   const { RallyDesk } = await server.ssrLoadModule("/src/designs/taste/index.tsx");
   const { applyPaddingToCachedCuts, createCutDraft } = await server.ssrLoadModule("/src/lib/cut-draft.ts");
   const { deriveScoreAt } = await server.ssrLoadModule("/src/lib/score-tracking.ts");
+  const { scoreContext } = await server.ssrLoadModule("/src/lib/score-changes.ts");
+  const { restoreProjectReviewDraft } = await server.ssrLoadModule("/src/lib/review-draft-persistence.ts");
   const seed = { analysisId: "synthetic-rally-workspace", recordingId: "synthetic-rally-workspace", duration: 60,
     rallies: [{ id: "R001", start: 10, end: 20, confidence: .4, included: true }, { id: "R002", start: 30, end: 40, confidence: .4, included: true }], ignoredIntervals: [] };
   const draft = applyPaddingToCachedCuts(createCutDraft(seed), 1, 1, seed.duration);
@@ -38,7 +43,178 @@ try {
     duration: 60, width: 320, height: 240, gameStart: 0, gameEnd: 60, cropCourt: false, sideSwitchEnabled: false,
     draft, modelDraft: draft, draftSeed: seed, cleanupSuggestions: [], projects: [], workActivity: [], exportJob: null,
     selectProject() {}, attachSource() {}, queueVideoExport() {}, saveDraft(value) { saved = value; return { ok: true }; } };
-  await act(async () => root.render(React.createElement(RallyDesk, { review })));
+  const exportRequests = [];
+  const connected = {
+    ...review, videoUrl: "blob:practice", sourceFile: new window.File([], review.sourceName),
+    queueVideoExport(request) { exportRequests.push(request); },
+  };
+  await act(async () => root.render(React.createElement(RallyDesk, { review: connected })));
+  // Exercise the shared scoreboard against real Rallies and Editor state.
+  const panel = () => document.querySelector(".sm-panel[open]");
+  const menuClick = name => click(name,panel());
+  const assertTrigger = (enabled, visible = enabled) => {
+    const trigger = button("Scoreboard menu");
+    assert.equal(trigger.textContent, enabled ? "" : "Scoreboard");
+    assert.ok(trigger.closest(".sm-frame"));
+    assert.ok(trigger.querySelector((enabled ? ".sm-chevron" : ".sm-label") + " svg[aria-hidden=true]"));
+    assert.equal(!!document.querySelector(".sm-frame [role=img]"), visible);
+  };
+  assertTrigger(true);
+  const inputValue = async (selector,value) => {
+    const field=panel().querySelector(selector);
+    assert.ok(field,selector);
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,"value").set.call(field,String(value));
+      field.dispatchEvent(new window.Event("input",{bubbles:true}));
+      field.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+  };
+  await click("Keep");
+  assert.equal(button("Next review").textContent,"Next review");
+  assert.equal(button("Next review").disabled,true);
+  await click("Scoreboard menu");
+  await menuClick("Scoreboard");
+  assert.equal(saved.scoreTracking.enabled,false);
+  assert.ok(panel(),"switch leaves the dropdown open");
+  await menuClick("Close");
+  assertTrigger(false);
+  assert.equal(button("Next review").disabled,false);
+  assert.equal(button("Near"),undefined);
+  await key("n");
+  assert.equal(saved.scoreTracking.serveMarkers[0].side,"review");
+  await key("r");
+  assert.match(document.querySelector(".rw-bound-head h2").textContent,/Rally 2/);
+  await click("Scoreboard menu");
+  await menuClick("Team names & appearance");
+  await inputValue('[aria-label="Team 1 name"]',"Cedar");
+  await inputValue('[aria-label="Team 2 name"]'," cedar ");
+  assert.equal(button("Apply to match",panel()).disabled,true);
+  await inputValue('[aria-label="Team 2 name"]',"Harbor");
+  await menuClick("Two rows");
+  await inputValue('input[type="range"]',125);
+  const colors = ["#16324f", "#ffe36b", "#ffd059", "#24163e", "#673ab7", "#ffffff", "#0f766e", "#fff4c2"];
+  for (const [i, label] of ["Cedar", "Harbor", "Sets won", "Points"].entries()) {
+    await inputValue(`[aria-label="${label} background"]`, colors[i * 2]);
+    await inputValue(`[aria-label="${label} text"]`, colors[i * 2 + 1]);
+  }
+  await menuClick("Apply to match");
+  assert.equal(saved.scoreTracking.enabled,false,"appearance preview leaves scoring off");
+  assertTrigger(false);
+  assert.equal(saved.scoreTracking.scoreChanges[0].style.size,125);
+  assert.equal(saved.scoreTracking.scoreChanges[0].style.rows,2);
+  const freshProject = () => restoreProjectReviewDraft({analysis:{}}, {...seed,analysisId:"fresh-project"},localStorage);
+  const preferred = { rows: 2, size: 125, showSets: true, colors };
+  const firstMatch = freshProject().scoreTracking.scoreChanges[0];
+  assert.deepEqual(firstMatch.style,preferred);
+  assert.deepEqual([firstMatch.team1Name,firstMatch.team2Name],["Team 1","Team 2"]);
+  assert.equal(restoreProjectReviewDraft({analysis:{},reviewDraft:draft},seed,localStorage).scoreTracking.scoreChanges,undefined);
+  await click("Scoreboard menu");
+  await menuClick("Scoreboard");
+  await menuClick("Correct score");
+  await inputValue('[aria-label="Cedar points"]',-1);
+  assert.equal(button("Apply from rally 2",panel()).disabled,true);
+  await inputValue('[aria-label="Cedar points"]',13);
+  await inputValue('[aria-label="Harbor points"]',11);
+  await menuClick("Apply from rally 2");
+  assert.equal(deriveScoreAt(saved.scoreTracking,30).team1Score,13);
+  await click("Editor");
+  assertTrigger(true);
+  for (const visible of [false, true]) {
+    await click("Scoreboard menu");
+    await menuClick("Scoreboard");
+    await menuClick("Close");
+    assertTrigger(visible);
+    await click("Export");
+    await click("Save MP4");
+    const { scoreOverlay } = exportRequests.at(-1);
+    if (visible) {
+      const match = scoreOverlay.scoreTracking.scoreChanges[0];
+      assert.deepEqual([match.team1Name, match.team2Name], ["Cedar", "Harbor"]);
+      assert.deepEqual(match.style, { rows: 2, size: 125, showSets: true, colors });
+    } else {
+      assert.equal(scoreOverlay, undefined, "hiding the score omits it from the final MP4");
+    }
+    await click("Editor");
+  }
+  assert.equal(exportRequests.length, 2);
+  assert.equal(document.querySelector(".rd-live-score button"),null,"Editor has a read-only score");
+  await click("Scoreboard menu");
+  await menuClick("Edit correction");
+  assert.equal(panel().querySelector('[aria-label="Cedar points"]').value,"13");
+  await menuClick("Cancel");
+  // The timeline captures pointers for seeking. A tap still opens the saved
+  // change, while a horizontal drag that starts on a flag remains a seek.
+  const flag = document.querySelector('.rd-timeline [data-timeline-event="score"][aria-label*="Correction"]');
+  assert.ok(flag);
+  const rail = flag.closest(".rd-timeline-rail");
+  rail.hasPointerCapture = () => false;
+  const pointer = (element, type, clientX) => act(async () => {
+    element.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX }));
+  });
+  await pointer(flag, "pointerdown", 30);
+  await pointer(rail, "pointerup", 30);
+  assert.equal(panel().getAttribute("aria-label"), "Edit correction");
+  await menuClick("Cancel");
+  await pointer(flag, "pointerdown", 30);
+  await pointer(rail, "pointermove", 35);
+  await pointer(rail, "pointerup", 35);
+  assert.equal(panel(),null);
+  await act(async()=>[...document.querySelectorAll(".rd-register-list button")].at(-1).click());
+  window.confirm=()=>true;
+  await click("Scoreboard menu");
+  await menuClick("Start new set");
+  assert.equal(button("Save changes",panel()).disabled,true);
+  await menuClick("Cedar");
+  await menuClick("Swap sides");
+  await menuClick("Save changes");
+  assert.equal(saved.scoreTracking.scoreChanges.length,2);
+  assert.equal(saved.scoreTracking.scoreChanges[1].winner,1);
+  assert.equal(saved.scoreTracking.scoreChanges[1].nearTeam,2);
+  const opening = scoreContext(saved.scoreTracking, 10);
+  assert.equal(opening.trackSets,true);
+  assert.deepEqual(opening.sets,[0,0]);
+  assert.deepEqual(scoreContext(saved.scoreTracking,30).sets,[1,0]);
+  const trackedDraft = structuredClone(saved);
+  await click("Score saved · Undo");
+  assert.equal(saved.scoreTracking.scoreChanges[1].kind,"correction");
+  assert.equal(scoreContext(saved.scoreTracking,10).trackSets,false);
+  await click("Rallies");
+  assert.match(document.querySelector(".rw-bound-head h2").textContent,/Rally 2/);
+  assert.ok(!document.querySelector('[aria-label="Keep or remove rally"]').parentElement.textContent.includes("⚑"));
+  await click("Scoreboard menu");
+  await menuClick("Start new match");
+  await menuClick("Use same teams");
+  await menuClick("Save changes");
+  assert.equal(saved.scoreTracking.scoreChanges[1].kind,"match");
+  assert.ok(!document.querySelector('[aria-label="Keep or remove rally"]').parentElement.textContent.includes("⚑"));
+  assert.deepEqual(saved.scoreTracking.scoreChanges[1].style,preferred);
+  assert.equal(saved.scoreTracking.scoreChanges[1].team1Name,"Cedar");
+  await click("Scoreboard menu");
+  await menuClick("Team names & appearance");
+  await menuClick("Reset style");
+  await menuClick("Cancel");
+  assert.deepEqual(freshProject().scoreTracking.scoreChanges[0].style,preferred);
+  await click("Scoreboard menu");
+  await menuClick("Team names & appearance");
+  await inputValue('[aria-label="Team 1 name"]',"Pine");
+  await menuClick("Apply to match");
+  assert.deepEqual(saved.scoreTracking.scoreChanges.map(m=>m.team1Name),["Cedar","Pine"]);
+  assert.equal(freshProject().scoreTracking.scoreChanges[0].team1Name,"Team 1");
+  await click("Keep");
+  await key("r");
+  assert.match(document.querySelector(".rw-bound-head h2").textContent,/Rally 1/,"restoring the board restores serve-only tasks");
+  assert.ok(saved.reviewedCutIds.includes("R001"));
+  await act(async()=>root.render(React.createElement(RallyDesk,{key:"tracked",review:{...connected,draft:trackedDraft}})));
+  assert.match(document.querySelector(".rw-bound-head h2").textContent,/Rally 1/);
+  assert.match(document.querySelector(".sm-frame [role=img]").getAttribute("aria-label"),/Sets 0 to 0/);
+  await click("Scoreboard menu");
+  await menuClick("Edit starting score");
+  const inherited = [...panel().querySelectorAll("label")].find(label=>label.textContent.includes("Track sets won")).querySelector("input");
+  assert.ok(inherited.checked && inherited.disabled);
+  assert.equal(panel().querySelector('[aria-label="Cedar sets"]').value,"0");
+  await menuClick("Cancel");
+  await act(async()=>root.render(React.createElement(RallyDesk,{key:"fresh",review})));
+  assertTrigger(true, false);
   const sidebar = () => document.querySelector('[role="separator"][aria-label="Resize rallies sidebar"]');
   const defaultSidebarWidth = sidebar().getAttribute("aria-valuenow");
   const beforeResize = structuredClone(saved);

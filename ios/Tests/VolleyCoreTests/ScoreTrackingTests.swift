@@ -151,3 +151,191 @@ final class ScoreTrackingTests: XCTestCase {
         XCTAssertEqual(score["points"]?.array?.first?["winnerTeamId"], .null)
     }
 }
+
+extension ScoreTrackingTests {
+    func testCorrectionsPreserveHistoryAndSetStartsResetPointsWithoutChangingTeamIdentity() throws {
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor", serveMarkers: [
+            serve("a", 1_000, .near), serve("b", 5_000, .far),
+            serve("c", 10_000, .far, rallyId: "r3"), serve("d", 20_000, .near),
+            serve("e", 30_000, .near), serve("f", 40_000, .far)
+        ], sideSwitchMarkers: [.init(id: "swap", timestampMs: 30_000)])
+        var correction = ScoreChange(id: "c1", at: 10_000, kind: .correction, rallyId: "r3")
+        correction.team1Score = 12
+        correction.team2Score = 11
+        var set = ScoreChange(id: "s2", at: 30_000, kind: .set)
+        set.winner = 1
+        set.nearTeam = 2
+        game = game.replacing(set).replacing(correction)
+        let corrected = ScoreReducer.deriveAt(game, sourceTimestampMs: 10_000)
+        XCTAssertEqual(corrected.team1Score, 12)
+        XCTAssertEqual(corrected.team2Score, 11)
+        XCTAssertEqual(corrected.servingTeamId, .team2)
+        XCTAssertEqual(corrected.points.map(\.serveMarkerId), ["b"])
+        game.serveMarkers[1].side = .near
+        let next = ScoreReducer.deriveAt(game, sourceTimestampMs: 20_000)
+        XCTAssertEqual(next.team1Score, 13)
+        XCTAssertEqual(next.team2Score, 11)
+        XCTAssertEqual(next.points.map(\.serveMarkerId), ["b", "d"])
+        let reset = ScoreReducer.deriveAt(game, sourceTimestampMs: 30_000)
+        XCTAssertEqual(reset.team1Score, 0)
+        XCTAssertTrue(reset.points.isEmpty)
+        XCTAssertEqual(reset.servingTeamId, .team2)
+        XCTAssertEqual(game.context(at: 30_000).wins, [1, 0])
+        XCTAssertEqual(ScoreReducer.deriveAt(game).team1Score, 1)
+        set.winner = 0
+        XCTAssertEqual(game.replacing(set).context(at: .max).wins, [0, 0])
+        set.winner = 2
+        XCTAssertEqual(game.replacing(set).replacing(set).context(at: .max).wins, [0, 1])
+        XCTAssertEqual(try ScoreTracking.fromJSON(game.jsonValue()), game)
+    }
+
+    func testLaterTrackedSetEnablesEarlierSetsWithinItsMatchWithoutRewritingHistory() throws {
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor")
+        var opening = game.context(at: 0).match
+        opening.team1Sets = 1
+        opening.team1Score = 7
+        var earlier = ScoreChange(at: 10_000, kind: .set)
+        earlier.winner = 2
+        earlier.trackSets = false
+        var correction = ScoreChange(at: 12_000, kind: .correction)
+        correction.team2Score = 6
+        var tracked = ScoreChange(at: 20_000, kind: .set)
+        tracked.winner = 1
+        tracked.nearTeam = 2
+        tracked.team1Score = 3
+        var off = ScoreChange(at: 30_000, kind: .set)
+        off.winner = 0
+        off.trackSets = false
+        var match = ScoreChange(at: 40_000, kind: .match)
+        match.team1Name = "Pine"; match.team2Name = "Tide"
+        var last = ScoreChange(at: 50_000, kind: .set)
+        last.winner = 2
+        game.scoreChanges = [last, earlier, tracked, opening, off, match, correction]
+        let restored = try ScoreTracking.fromJSON(game.jsonValue())
+        XCTAssertTrue(restored.context(at: 0).laterSetTracksWins)
+        XCTAssertTrue(restored.context(at: 0).trackSets)
+        XCTAssertEqual(restored.context(at: 0).wins, [1, 0])
+        XCTAssertEqual(restored.context(at: 0).sides, opening)
+        XCTAssertEqual(ScoreReducer.deriveAt(restored, sourceTimestampMs: 0).team1Score, 7)
+        let before = restored.context(at: 19_999)
+        XCTAssertTrue(before.trackSets)
+        XCTAssertTrue(before.laterSetTracksWins)
+        XCTAssertEqual(before.sides, earlier)
+        XCTAssertEqual(before.latest, correction)
+        XCTAssertEqual(before.wins, [1, 1])
+        XCTAssertEqual(before.nearTeam, 1)
+        XCTAssertEqual(ScoreReducer.deriveAt(restored, sourceTimestampMs: 19_999).team2Score, 6)
+        XCTAssertTrue(restored.context(at: 20_000).trackSets)
+        XCTAssertFalse(restored.context(at: 20_000).laterSetTracksWins)
+        XCTAssertEqual(restored.context(at: 20_000).wins, [2, 1])
+        XCTAssertFalse(restored.context(at: 30_000).trackSets)
+        XCTAssertFalse(restored.context(at: 39_999).trackSets)
+        XCTAssertTrue(restored.context(at: 40_000).trackSets)
+        XCTAssertEqual(restored.context(at: 40_000).wins, [0, 0])
+        XCTAssertEqual(restored.scoreChanges, game.scoreChanges)
+
+        var undo = restored
+        undo.scoreChanges.removeAll { $0.id == tracked.id }
+        XCTAssertFalse(undo.context(at: 0).trackSets)
+        XCTAssertFalse(undo.context(at: 10_000).trackSets)
+        XCTAssertTrue(undo.context(at: 40_000).trackSets)
+    }
+
+    func testAppliedAppearanceSeedsOnlyFutureProjectsAndMatches() throws {
+        let suite = "scoreboard-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let original = BoardStyleDefaults.newProject(enabled: true, from: defaults)
+        XCTAssertTrue(original.scoreChanges.isEmpty)
+        var first = original.context(at: 0).match
+        first.team1Name = "Cedar"
+        first.team2Name = "Harbor"
+        first.trackSets = true
+        var custom = BoardStyle()
+        custom.rows = 2
+        custom.size = 150
+        custom.showSets = false
+        custom.colors = ["#16324F", "#FFE36B", "#FFD059", "#24163E", "#673AB7", "#FFFFFF", "#0F766E", "#FFF4C2"]
+        first.style = custom
+        let edited = original.replacing(first)
+        XCTAssertEqual(BoardStyleDefaults.load(from: defaults), BoardStyle(), "A preview alone must not save the preference")
+        BoardStyleDefaults.apply(custom, replacing: BoardStyle(), in: defaults)
+        var expected = custom
+        expected.showSets = true
+        for enabled in [true, false] {
+            let created = BoardStyleDefaults.newProject(enabled: enabled, from: defaults)
+            XCTAssertEqual(created.enabled, enabled)
+            let next = try ScoreTracking.fromJSON(created.jsonValue()).context(at: 0)
+            XCTAssertEqual(next.style, expected)
+            XCTAssertEqual(next.match.team1Name, "Team 1")
+            XCTAssertEqual(next.match.team2Name, "Team 2")
+            XCTAssertFalse(next.trackSets)
+        }
+        var second = ScoreChange(at: 5_000, kind: .match)
+        second.style = BoardStyleDefaults.load(from: defaults)
+        second.team1Name = "Pine"
+        second.team2Name = "Tide"
+        let saved = try edited.replacing(second).jsonValue()
+        BoardStyleDefaults.apply(BoardStyle(), replacing: BoardStyle(), reset: true, in: defaults)
+        XCTAssertEqual(BoardStyleDefaults.load(from: defaults), BoardStyle())
+        let reopened = try ScoreTracking.fromJSON(saved)
+        XCTAssertEqual(reopened.context(at: 0).match, first)
+        XCTAssertEqual(reopened.context(at: 5_000).match, second)
+        XCTAssertEqual(reopened.context(at: 5_000).style, expected)
+        XCTAssertEqual(original.context(at: 0).style, BoardStyle())
+    }
+
+    func testNamesAndSetVisibilityCannotReplaceDeviceStyleAndInvalidDefaultsAreIgnored() throws {
+        let suite = "scoreboard-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preferred = BoardStyle()
+        preferred.size = 125
+        BoardStyleDefaults.apply(preferred, replacing: BoardStyle(), in: defaults)
+
+        // Applying a name edit or changing only set visibility in an older project
+        // must not turn that project's other appearance fields into defaults.
+        BoardStyleDefaults.apply(BoardStyle(), replacing: BoardStyle(), in: defaults)
+        var older = BoardStyle()
+        older.showSets = false
+        BoardStyleDefaults.apply(older, replacing: BoardStyle(), in: defaults)
+        XCTAssertEqual(BoardStyleDefaults.load(from: defaults), preferred)
+
+        BoardStyleDefaults.apply(BoardStyle(), replacing: preferred, in: defaults)
+        XCTAssertNil(defaults.data(forKey: BoardStyleDefaults.key))
+        preferred.colors = ["#bad"]
+        defaults.set(try JSONEncoder().encode(preferred), forKey: BoardStyleDefaults.key)
+        XCTAssertEqual(BoardStyleDefaults.load(from: defaults), BoardStyle())
+    }
+
+    func testPortableMatchStyleAndStartingSetsSurviveIndependentEdits() throws {
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor")
+        var opening = game.context(at: 0).match
+        opening.team1Sets = 1
+        opening.trackSets = true
+        opening.team1Score = 8
+        opening.team2Score = 5
+        var match = ScoreChange(id: "next", at: 50_000, kind: .match, rallyId: "r5")
+        match.team1Name = "Pine"; match.team2Name = "Bay"
+        match.style = BoardStyle(); match.style?.rows = 2; match.style?.size = 125
+        game = game.replacing(opening).replacing(match)
+        let json = try game.jsonValue()
+        XCTAssertEqual(json["scoreChanges"]?.array?.last?["timestamp"]?.double, 50)
+        let restored = try ScoreTracking.fromJSON(json)
+        XCTAssertEqual(restored.context(at: 0).set, 2)
+        XCTAssertEqual(restored.context(at: 49_999).match.team1Name, "Cedar")
+        XCTAssertEqual(restored.context(at: 50_000).match.team1Name, "Pine")
+        XCTAssertEqual(restored.context(at: 50_000).wins, [0, 0])
+        XCTAssertEqual(restored.context(at: 50_000).style.size, 125)
+        XCTAssertFalse(restored.context(at: 50_000).trackSets)
+        XCTAssertEqual(ScoreReducer.deriveAt(restored, sourceTimestampMs: 0).team1Score, 8)
+        XCTAssertEqual(ScoreReducer.deriveAt(restored).team1Score, 0)
+        match.style?.size = 124
+        XCTAssertThrowsError(try restored.replacing(match).jsonValue())
+        match.style?.size = 125
+        match.style?.colors[0] = "#ffffff"
+        XCTAssertEqual(match.style?.lowContrast(pair: 0), true)
+        match.style?.colors[0] = "bad"
+        XCTAssertThrowsError(try restored.replacing(match).jsonValue())
+    }
+}

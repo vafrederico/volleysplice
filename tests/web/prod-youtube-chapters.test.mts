@@ -12,12 +12,14 @@ import {
 } from "../../prod/src/lib/score-tracking.ts";
 import {
   buildYouTubeChapters,
+  chapterStructure,
   defaultYouTubeChapterOptions,
   formatYouTubeChapterTimestamp,
   type YouTubeChapterOptions,
   youtubeChaptersFilename,
   youtubeChaptersText,
 } from "../../prod/src/lib/youtube-chapters.ts";
+import { initialMatch } from "../../prod/src/lib/score-changes.ts";
 
 const intervals: FinalCutInterval[] = [
   { start: 10, end: 20, cutIds: ["R001"] },
@@ -53,6 +55,9 @@ const rallyOnly: YouTubeChapterOptions = {
   includeScore: false,
   includeServingTeam: false,
   includeSideSwitches: false,
+  includeMatchStarts: false,
+  includeSetStarts: false,
+  includeMatchSet: false,
   includeCredit: true,
 };
 
@@ -63,9 +68,41 @@ test("chapter defaults favor score and serving team when scoring is available", 
     includeScore: true,
     includeServingTeam: true,
     includeSideSwitches: true,
+    includeMatchStarts: false,
+    includeSetStarts: false,
+    includeMatchSet: false,
     includeCredit: true,
   });
   assert.deepEqual(defaultYouTubeChapterOptions(false, false), rallyOnly);
+});
+
+test("match and set starts follow retained padding, keep ordinals, and merge with points", () => {
+  const tracking = addServeMarker(createScoreTracking(), 42, "near", { id: "S2", rallyId: "R002" });
+  const start = initialMatch({team1Name:"Cedar", team2Name:"Harbor"});
+  tracking.scoreChanges = [
+    start,
+    { ...start, id: "new", timestamp: 22, team1Name:"Pine", team2Name:"Tide", trackSets:true },
+    { kind:"set", id:"s2", timestamp:42, nearTeam:1, trackSets:true, winner:1, team1Score:5, team2Score:3 },
+  ];
+  const options = { ...defaultYouTubeChapterOptions(true,false), includeMatchStarts:true, includeSetStarts:true, includeMatchSet:true };
+  const render = (overrides: Partial<YouTubeChapterOptions>) => youtubeChaptersText(
+    buildYouTubeChapters({ intervals, cuts, scoreTracking:tracking, options:{...options,...overrides} }), false);
+  assert.equal(render({}), "0:00 Match 1 · Cedar vs Harbor\n0:10 Match 2 · Pine vs Tide / Set 2 / 5–3 - Pine serving");
+  assert.equal(render({includeMatchStarts:false,includeSetStarts:false}), "0:10 Match 2 · Set 2 - 5–3 - Pine serving");
+  assert.equal(render({includeScore:false,includeServingTeam:false}), "0:00 Match 1 · Cedar vs Harbor\n0:10 Match 2 · Pine vs Tide / Set 2");
+  assert.equal(render({includeMatchStarts:false,includeSetStarts:false,includeScore:false,includeServingTeam:false}), "0:10 Match 2 · Set 2");
+});
+
+test("set-only markers include the opening set, skip removed sets and ignore corrections", () => {
+  const tracking = createScoreTracking();
+  tracking.scoreChanges = [initialMatch({}),{id:"c",kind:"correction",timestamp:18,team1Score:4,team2Score:2}];
+  assert.deepEqual(chapterStructure(tracking), {hasMatches:false,matchesWithSets:new Set()});
+  for (const timestamp of [22, 37]) tracking.scoreChanges.push({
+    kind:"set",id:String(timestamp),timestamp,nearTeam:2,trackSets:false,winner:0,team1Score:0,team2Score:0,
+  });
+  const options = { ...defaultYouTubeChapterOptions(true,false), includeSetStarts:true };
+  assert.equal(youtubeChaptersText(buildYouTubeChapters({ intervals,cuts,scoreTracking:tracking,options }),false),
+    "0:00 Set 1\n0:10 Set 3");
 });
 
 test("chapter timestamps follow the concatenated final MP4 timeline", () => {

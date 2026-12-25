@@ -101,7 +101,7 @@ internal enum class GuidedTourStep(
     ),
     RALLIES_TAG(
         GuidedTourStage.EDITOR, "rally-tour-controls", "Tag the rally",
-        "Choose Keep or Remove. For a serve, choose Near or Far for the serving side, or Not a serve. Resolve every highlighted decision before using Next review. Open the Settings cogwheel to edit team names in the top Project settings section.", "Next",
+        "Choose Keep or Remove. For a serve, choose Near, Far, or Not a serve. Resolve every highlighted decision before using Next review. Open the scoreboard on the video to edit team names or turn scoring off.", "Next",
     ),
     RALLIES_TIMELINE(
         GuidedTourStage.EDITOR, "rally-tour-controls", "Seek and trim a rally",
@@ -142,14 +142,14 @@ internal enum class GuidedTourStep(
         GuidedTourStage.EDITOR,
         "workspace-tour-export",
         "Save the finished video",
-        "Use Export to save the MP4, get YouTube chapters, or save the project. Choose whether scores and point history appear, and whether scores fade. Rallies returns to rally review; Editor opens the full timeline.",
+        "Use Export to save the MP4, get YouTube chapters, or save the project. Choose whether point history appears and whether scores fade. Use the menu on the video to turn scores on or off. Rallies returns to rally review; Editor opens the full timeline.",
         "Next",
     ),
     EDITOR_SCORE_TOGGLE(
         GuidedTourStage.EDITOR,
-        "editor-score-toggle",
-        "Add a scoreboard if you want one",
-        "Score tracking is optional. Turn it on to check serve markers, add anything missing, and include a scoreboard in the saved video.",
+        "editor-video",
+        "Correct the score from a rally",
+        "Open the scoreboard menu on the video to correct the score, start a set or match, change team names and appearance, or turn the scoreboard off.",
         "Next: check the score",
     ),
     EDITOR_SCORE_PANEL(
@@ -429,7 +429,7 @@ internal fun GuidedTour(
                     lineHeight = 25.sp,
                 )
                 Text(if (current == GuidedTourStep.RALLIES_TAG && !scoreTrackingEnabled)
-                    "Choose Keep or Remove for this rally. Resolve every highlighted decision before using Next review. Enable score tracking in Editor if you want to review serving sides and scores."
+                    "Choose Keep or Remove for this rally. Resolve every highlighted decision before using Next review. Enable the scoreboard on the video if you want to review serving sides and scores."
                     else current.body, color = TourMuted, fontSize = 13.sp, lineHeight = 19.sp)
                 Row(
                     Modifier.fillMaxWidth(),

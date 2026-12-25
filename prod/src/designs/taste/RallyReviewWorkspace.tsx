@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type PointerEvent, type RefObject } from "react";
+import { describe } from "./ScoreMenu";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type PointerEvent, type RefObject } from "react";
 import { deriveScoreAt, isScoreTimestampIgnored, orderedServeMarkers, type ServeMarker } from "@/lib/score-tracking";
 import { scrollElementIntoContainer } from "@/lib/scroll-container";
 import type { Clip, Prototype } from "./index";
@@ -12,18 +13,6 @@ function time(value: number) {
 
 function serveBelongsToRally(marker: ServeMarker, rally: Clip) {
   return marker.rallyId === rally.id || (!marker.rallyId && marker.timestamp >= rally.start && marker.timestamp <= rally.end);
-}
-
-// One decision per rally, even when both the clip and its serve need attention.
-function reviewRallies(state: Prototype) {
-  const ids = new Set(state.clipReviewTaskIds);
-  if (state.scoreEnabled) for (const marker of state.activeScoreMarkers) {
-    if (marker.side !== "review") continue;
-    const clip = state.clips.find(clip => clip.id === marker.rallyId)
-      ?? state.clips.find(clip => marker.timestamp >= clip.start && marker.timestamp <= clip.end);
-    if (clip) ids.add(clip.id);
-  }
-  return state.clips.filter(clip => ids.has(clip.id)).sort((a, b) => a.start - b.start);
 }
 
 function BoundsTimeline({ state, clip: sourceClip, switchTime }: { state: Prototype; clip: Clip; switchTime?: number }) {
@@ -177,13 +166,10 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
   // Keep room for the player, and retain the saved width when a smaller screen clamps it.
   const sidebarMax = Math.max(320, Math.min(640, viewport.available - 332));
   const fittedSidebarWidth = Math.max(320, Math.min(sidebarMax, sidebarWidth ?? sidebarDefault));
-  const pending = reviewRallies(state);
-  const orphanServes = state.scoreEnabled ? state.activeScoreMarkers.filter(marker => marker.side === "review" &&
-    !state.clips.some(clip => clip.id === marker.rallyId || (!marker.rallyId && marker.timestamp >= clip.start && marker.timestamp <= clip.end))) : [];
+  const {pending, orphanServes, ordered} = state.reviewQueue;
   const [orphanId, setOrphanId] = useState<string | null>(null);
-  const orphan = state.activeScoreMarkers.find(marker => marker.id === orphanId);
+  const orphan = state.scoreEnabled && state.activeScoreMarkers.find(marker => marker.id === orphanId);
   const pendingCount = pending.length + orphanServes.length;
-  const ordered = useMemo(() => [...state.clips].sort((a, b) => a.start - b.start), [state.clips]);
   const clip = state.selected;
   const index = ordered.findIndex(item => item.id === clip?.id);
   // The player tracks explicit selections even when the seek lands in another rally's padding.
@@ -227,13 +213,14 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
     if (initialized.current) return;
     initialized.current = true;
     state.setFinalPreview(false);
+    if(state.keepSelection && clip) {setReviewingId(clip.id); return;}
     if (pending[0]) state.selectClip(pending[0].id);
     else if (orphanServes[0]) { setOrphanId(orphanServes[0].id); state.selectScoreMarker(orphanServes[0].id); }
-  }, [state, pending]);
+  }, [state, pending, clip, orphanServes]);
   useEffect(() => {
     if (orphanServes.some(marker => marker.id === state.selectedScoreMarkerId)) setOrphanId(state.selectedScoreMarkerId);
     else if (state.selectedScoreMarkerId && state.selectedScoreMarkerId !== orphanId) setOrphanId(null);
-  }, [state.selectedScoreMarkerId]);
+  }, [state.selectedScoreMarkerId, orphanServes, orphanId]);
   useEffect(() => {
     const selected = list.current?.querySelector<HTMLElement>('[aria-current="true"]');
     if (followingSource && selected && list.current) {
@@ -257,7 +244,7 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
   const sourcePlayback = mode === "browse" || mode === "add";
   const cut = state.workingDraft.cuts.find(item => item.id === clip?.id);
   const range = sourcePlayback ? undefined : orphan ? { start: Math.max(state.gameStart, orphan.timestamp - 2), end: Math.min(state.gameEnd, orphan.timestamp + 5) } : cut ? { start: cut.keepStart, end: cut.keepEnd } : undefined;
-  const markers = clip && state.scoreEnabled ? state.scoreMarkers.filter(marker => serveBelongsToRally(marker, clip)) : [];
+  const markers = clip && state.scoreEnabled ? state.activeScoreMarkers.filter(marker => state.reviewQueue.owner.get(marker.id) === clip.id) : [];
   const firstServeByRally = useMemo(() => {
     const firstServes = new Map<string, ServeMarker>();
     if (!state.scoreEnabled) return firstServes;
@@ -295,8 +282,8 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
     state.setPlaying(false); state.setFinalPreview(false); state.selectClip(id); setMode(nextMode);
     if (nextMode === "review") setReviewingId(id);
   }
+  const next = pending.find(item => item.id !== clip?.id && item.start > (clip?.start ?? -1)) ?? pending.find(item => item.id !== clip?.id) ?? pending[0];
   function nextReview() {
-    const next = pending.find(item => item.id !== clip?.id && item.start > (clip?.start ?? -1)) ?? pending.find(item => item.id !== clip?.id) ?? pending[0];
     if (next) open(next.id, "review");
     else if (orphanServes[0]) { setMode("review"); setOrphanId(orphanServes[0].id); state.selectScoreMarker(orphanServes[0].id); }
     else { setReviewingId(null); setMode("review"); state.setPlaying(false); }
@@ -359,16 +346,19 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
               {ordered.length === 0 && <p>No rallies yet. Add a missing rally below.</p>}
               {ordered.map((item, i) => {
                 const score = state.scoreEnabled ? deriveScoreAt(state.activeScoreTracking, item.start) : null;
+                const change = state.activeScoreTracking.scoreChanges?.find(c=>c.rallyId===item.id||(!i&&!c.timestamp));
                 const replayLabel = i > 0 && firstServeByRally.get(item.id)?.ignorePreviousPoint ? `Replay of rally ${i}` : undefined;
                 const replayLabelId = replayLabel ? `rw-replay-label-${i}` : undefined;
-                return <button type="button" key={item.id} data-rally-id={item.id} aria-current={browserSelected?.id === item.id ? "true" : undefined} aria-label={`Open rally ${i + 1}`} aria-describedby={replayLabelId} onClick={() => { setFollowingSource(true); state.setPlaying(false); state.selectClip(item.id); }} onDoubleClick={() => open(item.id)}>
+                return <Fragment key={item.id}><button type="button" data-rally-id={item.id} aria-current={browserSelected?.id === item.id ? "true" : undefined} aria-label={`Open rally ${i + 1}`} aria-describedby={replayLabelId} onClick={() => { setFollowingSource(true); state.setPlaying(false); state.selectClip(item.id); }} onDoubleClick={() => open(item.id)}>
                   <span>
                     <strong>Rally {i + 1}{centered?.id === item.id && <i className="rw-list-marker" role="img" aria-label="Timeline list position" data-rally-location={item.id} />}</strong>
                     <small>{time(item.start)}–{time(item.end)}</small>
                     {replayLabel && <small id={replayLabelId}>{replayLabel}</small>}
                   </span>
                   <span>{score && <strong>{score.team1Score} : {score.team2Score}</strong>}<small>{pending.some(clip => clip.id === item.id) ? "Needs review" : state.effectiveKeptIds.has(item.id) ? "Keep" : "Removed"}</small></span>
-                </button>;
+                </button>
+                  {change && <button className="sm-rally-change" type="button" onClick={()=>state.setScoreRequest({page:change.kind,change})}>⚑ {describe(change)}</button>}
+                </Fragment>;
               })}
             </div></div>
           </div>
@@ -406,7 +396,7 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
               <button type="button" aria-pressed={!marker && state.noServeSelected(clip.id)} onClick={() => serve(null, marker?.id)}>Not a serve</button>
             </div>
           </div>)}
-          <div className="rw-navigation" data-tour="rw-navigation"><button type="button" disabled={index <= 0} title="Shift + Left arrow" onClick={() => open(ordered[index - 1].id)}>Previous rally</button><button ref={nextReviewButtonRef} type="button" className="rw-primary" disabled={unresolved} title="R" aria-keyshortcuts="R" onClick={nextReview}>Next review</button><button type="button" disabled={index < 0 || index >= ordered.length - 1} title="Shift + Right arrow" onClick={() => open(ordered[index + 1].id)}>Next rally</button></div>
+          <div className="rw-navigation" data-tour="rw-navigation"><button type="button" disabled={index <= 0} title="Shift + Left arrow" onClick={() => open(ordered[index - 1].id)}>Previous rally</button><button ref={nextReviewButtonRef} type="button" className="rw-primary" disabled={unresolved} title="R" aria-keyshortcuts="R" onClick={nextReview}>{pendingCount ? "Next review" : "All checked"}</button><button type="button" disabled={index < 0 || index >= ordered.length - 1} title="Shift + Right arrow" onClick={() => open(ordered[index + 1].id)}>Next rally</button></div>
           <details className="rw-more">
             <summary>More editing tools</summary>
             <div>

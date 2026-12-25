@@ -70,18 +70,18 @@ internal class EditorDerivedState(
         }
     val reviewableServeReviews = preparedScoreOverlay.tracking.serveMarkers
         .filter { marker ->
-            marker.side == ServingSide.REVIEW &&
+            draft.scoreTracking.enabled && marker.side == ServingSide.REVIEW &&
                 !EditorMath.isTimestampIgnored(marker.timestampMs, visibleIgnoredIntervals)
         }
         .sortedBy { it.timestampMs }
-    val reviewAttentionCount = pendingReview.size + pendingCleanupReview.size + reviewableServeReviews.size
     val rallyQueue = rallyReviewQueue(
         editableRallies,
         pendingReview.mapTo(mutableSetOf()) { it.id },
         pendingCleanupReview.map { RallyReviewCleanup(it.logicalId(), it.startMs(), it.endMs()) },
-        reviewableServeReviews.takeIf { draft.scoreTracking.enabled }.orEmpty(),
+        reviewableServeReviews,
         visibleIgnoredIntervals,
     )
+    val reviewAttentionCount = rallyQueue.size
     val reviewAttentionBreakdown = buildList {
         if (pendingReview.isNotEmpty()) add("${pendingReview.size} ${if (pendingReview.size == 1) "clip" else "clips"}")
         if (pendingCleanupReview.isNotEmpty()) add("${pendingCleanupReview.size} cleanup")

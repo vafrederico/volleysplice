@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.platform.app.InstrumentationRegistry
@@ -107,24 +108,98 @@ class RallyReviewUiInstrumentedTest {
             }, error)
         }
     }
+    private fun assertCompactScoreMenu(enabled: Boolean) {
+        val menu = compose.onNodeWithTag("scoreboard-menu").assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        if (enabled) menu.assert(!hasText("Scoreboard")) else menu.assertTextEquals("Scoreboard")
+        // Hiding serve choices resizes the player. Compare with the fitted 4:3 fixture
+        // in the current layout, rather than a screen coordinate from before the toggle.
+        val player = compose.onNodeWithTag("score-player", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val pictureWidth = minOf(player.width, player.height * 4f / 3f)
+        val origin = menu.fetchSemanticsNode().boundsInRoot.topLeft
+        assertEquals(player.center.x - pictureWidth / 2f, origin.x, 1.5f)
+        assertEquals(player.center.y - pictureWidth * 3f / 8f, origin.y, 1.5f)
+        compose.onNodeWithTag("scoreboard-chevron", useUnmergedTree = true)
+            .assertIsDisplayed().assertWidthIsEqualTo(18.dp).assertHeightIsEqualTo(16.dp)
+    }
+
+    @Test
+    fun scoreboardLabelOnlyWhenDisabledInBothWorkspaces() = withProject { f ->
+        for (workspace in listOf("Rallies", "Editor")) {
+            if (workspace == "Editor") pill(workspace).performClick()
+            assertCompactScoreMenu(enabled = true)
+            compose.onNodeWithTag("scoreboard-menu").performClick()
+            compose.onNodeWithTag("scoreboard-toggle").performClick()
+            awaitDraft(f) { !it.scoreTracking.enabled }
+            compose.onNodeWithText("Close").performClick()
+            assertCompactScoreMenu(enabled = false)
+            compose.onNodeWithTag("scoreboard-menu").performClick()
+            compose.onNodeWithTag("scoreboard-toggle").performClick()
+            awaitDraft(f) { it.scoreTracking.enabled }
+            compose.onNodeWithText("Close").performClick()
+            assertCompactScoreMenu(enabled = true)
+        }
+    }
+
+    @Test
+    fun enablingSetWinsShowsTheOpeningTallyOnTheFirstRally() = withProject { f ->
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithText("Start new set").performScrollTo().performClick()
+        pill("Cedar").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Track sets won").assertIsOn()
+        applyAppearance()
+        awaitDraft(f) { it.scoreTracking.contextAt(2_000).trackSets }
+        compose.onNodeWithTag("previous-rally").performScrollTo().performClick()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithText("Edit starting score").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Track sets won").assertIsOn().assertIsNotEnabled()
+        compose.onNodeWithText("Before serve · Set 1 · Sets 0–0").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun setStartStaysInDropdownWithoutMovingKeep() = withProject(configureDraft = {
+        it.copy(scoreTracking = it.scoreTracking.copy(scoreChanges = listOf(
+            ScoreChange("set2", 12_000, "set", "R002", trackSets = true, winner = 1),
+        )))
+    }) {
+        val keep = compose.onNodeWithText("Keep")
+        val before = keep.fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        compose.onNodeWithText("Rally 2").assertExists()
+        compose.onNodeWithText("New set", substring = true).assertDoesNotExist()
+        assertEquals(before, keep.fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithText("Edit set start").performScrollTo().assertIsDisplayed()
+    }
+
     @Test
     fun ralliesSharesVideoOverlayOptionsAndPortraitEditorOmitsRetiredActions() = withProject(configureDraft = {
         it.copy(renderScoreOverlay = true, renderScoreTimeline = true, fadeScoreOverlay = false)
     }) { f ->
         compose.waitUntil(8_000) { compose.onNodeWithTag("rally-score-overlay", useUnmergedTree = true).isDisplayed() }
         compose.onNodeWithTag("rally-score-overlay", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("rally-next-review").assertTextEquals("Next review")
         capture(f, "courtside-score-overlay.png")
-        pill("Export").performClick()
-        compose.onNodeWithTag("export-render-scores").performClick()
-        awaitDraft(f) { !it.renderScoreOverlay && !it.renderScoreTimeline }
-        pill("Rallies").performClick()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithTag("scoreboard-toggle").performClick()
+        awaitDraft(f) { !it.scoreTracking.enabled && it.renderScoreTimeline }
+        compose.onNodeWithTag("scoreboard-toggle").assertIsOff()
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithTag("rally-score-overlay", useUnmergedTree = true).assertDoesNotExist()
-        pill("Export").performClick()
-        compose.onNodeWithTag("export-render-scores").performClick()
-        awaitDraft(f) { it.renderScoreOverlay }
-        pill("Rallies").performClick()
+        compose.onNodeWithText("Near").assertDoesNotExist()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithTag("scoreboard-toggle").performClick()
+        awaitDraft(f) { it.scoreTracking.enabled && it.renderScoreOverlay }
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithTag("rally-score-overlay", useUnmergedTree = true).assertIsDisplayed()
         pill("Editor").performClick()
+        compose.onNodeWithText("Fix score").assertDoesNotExist()
+        compose.onNodeWithText("Edit score").assertDoesNotExist()
+        compose.onNodeWithText("Start ▾").assertDoesNotExist()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithTag("scoreboard-toggle").assertIsOn()
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithTag("editor-rally-remove").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Split at playhead").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Preview rally").assertDoesNotExist()
@@ -168,11 +243,19 @@ class RallyReviewUiInstrumentedTest {
             click(Offset(width * (timeMs - range.start) / (range.endInclusive - range.start), center.y))
         }
     }
+    private fun openAppearance() {
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithTag("scoreboard-appearance").performScrollTo().performClick()
+    }
+    private fun applyAppearance() {
+        closeSoftKeyboard()
+        compose.onNodeWithTag("scoreboard-apply").performScrollTo().performClick()
+    }
     private fun projectSettings() {
         closeSoftKeyboard()
         compose.onNodeWithTag("editor-settings-button").performClick()
         compose.waitUntil(8_000) {
-            compose.onAllNodesWithTag("settings-team-1-input").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("settings-save-project").fetchSemanticsNodes().isNotEmpty()
         }
     }
     private fun detailScale(f: Fixture, cutId: String = "R001"): RallyTimelineScale {
@@ -297,42 +380,91 @@ class RallyReviewUiInstrumentedTest {
         awaitPlaying(true)
     }
 
+    private fun withBoardDefaults(block: (Fixture) -> Unit) = withProject { f ->
+        val prefs = f.context.getSharedPreferences(DISPLAY_SETTINGS_PREFERENCES, Context.MODE_PRIVATE)
+        val saved = prefs.getString(BoardStylePreferences.KEY, null)
+        try {
+            BoardStylePreferences.saveChange(f.context, BoardStyle(), BoardStyle(rows = 2, size = 145))
+            block(f)
+        } finally {
+            prefs.edit().putString(BoardStylePreferences.KEY, saved).commit()
+        }
+    }
+
     @Test
-    fun speedAndTeamNamesShareTheEditorDraftAndSurviveRecreation() = withProject { f ->
+    fun newMatchUsesDeviceStyleAndKeepsTeamNamesLocal() = withBoardDefaults { f ->
+        val expected = BoardStyle(rows = 2, size = 145)
+        openAppearance()
+        compose.onNodeWithText("One row").assertIsSelected()
+        compose.onNodeWithText("Reset style").performScrollTo().performClick()
+        compose.onNodeWithText("Close").performClick()
+        assertEquals(expected, BoardStylePreferences.load(f.context))
+
+        compose.onNodeWithTag("next-rally").performScrollTo().performClick()
+        compose.onNodeWithText("Rally 2").assertExists()
+        compose.onNodeWithTag("scoreboard-menu").performClick()
+        compose.onNodeWithText("Start new match").performScrollTo().performClick()
+        compose.onNodeWithTag("scoreboard-team-1").performTextReplacement("Pine")
+        compose.onNodeWithTag("scoreboard-team-2").performTextReplacement("Tide")
+        applyAppearance()
+        awaitDraft(f) { it.scoreTracking.contextAt(12_000).match.team1Name == "Pine" }
+        val scores = requireNotNull(f.loadDraft()).scoreTracking
+        assertEquals("Cedar", scores.contextAt(0).match.team1Name)
+        assertEquals("Harbor", scores.contextAt(0).match.team2Name)
+        assertEquals(BoardStyle(), scores.contextAt(0).match.style)
+        assertEquals("Tide", scores.contextAt(12_000).match.team2Name)
+        assertEquals(expected, scores.contextAt(12_000).match.style)
+
+        compose.onNodeWithTag("previous-rally").performScrollTo().performClick()
+        openAppearance()
+        compose.onNodeWithText("Reset style").performScrollTo().performClick()
+        applyAppearance()
+        assertEquals(BoardStyle(), BoardStylePreferences.load(f.context))
+        awaitDraft(f) { it.scoreTracking.contextAt(12_000).match.style == expected }
+    }
+
+    @Test
+    fun speedAndTeamNamesShareTheEditorDraftAndSurviveRecreation() = withBoardDefaults { f ->
         compose.onNodeWithTag("rally-playback-speed").performClick()
         compose.onNodeWithText("2x").performClick()
         awaitDraft(f) { it.playbackRate == 2.0 }
         compose.onNodeWithContentDescription("Edit Team 1 name").assertDoesNotExist()
-        projectSettings()
+        openAppearance()
         compose.onNodeWithTag("settings-project-options").assertDoesNotExist()
         capture(f, "courtside-team-settings.png")
-        compose.onNodeWithTag("settings-team-1-input").assertIsDisplayed().performTextReplacement("Larch")
-        compose.onNodeWithTag("settings-team-2-input").assertIsDisplayed().performTextReplacement("Bay")
-        closeSoftKeyboard()
-        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithTag("scoreboard-team-1").assertIsDisplayed().performTextReplacement("Larch")
+        compose.onNodeWithTag("scoreboard-team-2").assertIsDisplayed().performTextReplacement("Bay")
+        applyAppearance()
         awaitDraft(f) { it.scoreTracking.team1Name == "Larch" && it.scoreTracking.team2Name == "Bay" }
+        assertEquals(BoardStyle(rows = 2, size = 145), BoardStylePreferences.load(f.context))
         compose.onNodeWithContentDescription("Play").assertIsDisplayed()
         pill("Editor").performClick()
         compose.onNodeWithText("Speed · 2x").performScrollTo().performClick()
         compose.onNodeWithText("4x").performClick()
-        compose.onNode(hasSetTextAction() and hasText("Larch")).performScrollTo().performTextReplacement("Alder")
+        openAppearance()
+        compose.onNodeWithTag("scoreboard-team-1").assertTextContains("Larch").performTextReplacement("Alder")
+        compose.onNodeWithText("Two rows").performScrollTo().performClick()
+        applyAppearance()
         awaitDraft(f) { it.playbackRate == 4.0 && it.scoreTracking.team1Name == "Alder" }
+        assertEquals(BoardStyle(rows = 2), BoardStylePreferences.load(f.context))
         closeSoftKeyboard()
         pill("Rallies").performClick()
-        projectSettings()
-        compose.onNodeWithTag("settings-team-1-input").assertTextContains("Alder")
-        compose.onNodeWithTag("settings-team-2-input").performTextReplacement("Harbor Lights")
-        closeSoftKeyboard()
-        compose.onNodeWithText("Done").performClick()
+        openAppearance()
+        compose.onNodeWithTag("scoreboard-team-1").assertTextContains("Alder")
+        compose.onNodeWithTag("scoreboard-team-2").performTextReplacement("Harbor Lights")
+        applyAppearance()
         awaitDraft(f) { it.scoreTracking.team2Name == "Harbor Lights" }
         f.scenario.recreate()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("rally-playback-speed").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("rally-playback-speed").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "4x"))
         capture(f, "courtside-shared-controls.png")
+        openAppearance()
+        compose.onNodeWithTag("scoreboard-team-1").assertTextContains("Alder")
+        compose.onNodeWithTag("scoreboard-team-2").assertTextContains("Harbor Lights")
+        compose.onNodeWithText("Two rows").assertIsSelected()
+        compose.onNodeWithText("Close").performClick()
         projectSettings()
-        compose.onNodeWithTag("settings-team-1-input").assertTextContains("Alder")
-        compose.onNodeWithTag("settings-team-2-input").assertTextContains("Harbor Lights")
         compose.onNodeWithTag("settings-save-project").assertIsDisplayed()
         compose.onNodeWithTag("settings-reset-project").assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
@@ -390,22 +522,20 @@ class RallyReviewUiInstrumentedTest {
         compose.onNodeWithText("Done").performClick()
 
         compose.onNodeWithTag("workspace-export-tab").performClick()
-        compose.onNodeWithText("Add scores to the final video").assertIsDisplayed()
-        compose.onNodeWithTag("export-render-scores").performClick()
-        awaitDraft(f) { !it.renderScoreOverlay && !it.renderScoreTimeline }
-        compose.onNodeWithText("Score visibility").assertDoesNotExist()
-        compose.onNodeWithTag("export-render-scores").performClick()
+        compose.onNodeWithText("Add scores to the final video").assertDoesNotExist()
         compose.onNodeWithText("Always visible").performScrollTo().performClick()
         awaitDraft(f) { it.renderScoreOverlay && !it.fadeScoreOverlay }
         compose.onNodeWithText("Fade in and out").performClick()
         awaitDraft(f) { it.fadeScoreOverlay }
-        compose.onNodeWithTag("export-render-point-history").performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithTag("export-render-point-history").performScrollTo().assertIsOn().performClick()
+        awaitDraft(f) { !it.renderScoreTimeline }
+        compose.onNodeWithTag("export-render-point-history").assertIsOff().performClick()
         awaitDraft(f) { it.renderScoreTimeline }
         f.scenario.recreate()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("editor-export-workspace").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("export-render-scores").assertIsOn()
+        compose.onNodeWithTag("export-render-scores").assertDoesNotExist()
         compose.onNodeWithText("Fade in and out").assertIsSelected()
         compose.onNodeWithTag("export-render-point-history").assertIsOn()
         compose.onNodeWithText("Save highlights").performScrollTo()

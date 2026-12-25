@@ -75,10 +75,20 @@ struct CourtsideReviewNavigation: View {
     let previous: Bool, pending: Bool, next: Bool
     let onNeighbor: (Int) -> Void
     let onReview: () -> Void
+    var allChecked = false
     var body: some View {
         HStack(spacing: 6) {
             navigationButton("Previous rally", enabled: previous) { onNeighbor(-1) }
-            navigationButton("Next review", enabled: pending, selected: pending, action: onReview)
+            Button(action: onReview) {
+                Text(allChecked ? "All checked" : "Next review").font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(pending ? Color.white : CourtsidePalette.ink)
+                    .background(pending ? CourtsidePalette.ink : .white, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(CourtsidePalette.control, lineWidth: pending ? 0 : 1))
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!pending).opacity(pending || allChecked ? 1 : 0.5)
+                .accessibilityLabel(allChecked ? "All checked" : "Next review")
+                .keyboardShortcut("r", modifiers: [])
             navigationButton("Next rally", enabled: next) { onNeighbor(1) }
         }
     }

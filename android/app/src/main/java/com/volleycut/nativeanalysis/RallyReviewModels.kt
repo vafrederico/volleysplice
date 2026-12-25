@@ -130,13 +130,12 @@ internal fun rallyGroupsForDraft(
     }.mapTo(mutableSetOf()) { it.id }
     // Removing a serve must not collapse the reviewed rally into a neighbour
     // just because their export padding overlaps.
-    if (draft.scoreTracking.enabled) {
-        for (cut in draft.cuts) {
-            if ("serve-${cut.id}" in draft.scoreTracking.removedModelMarkerIds) pending.add(cut.id)
-        }
+    for (cut in draft.cuts) {
+        if ("serve-${cut.id}" in draft.scoreTracking.removedModelMarkerIds) pending.add(cut.id)
     }
-    return EditorMath.editableRallyGroups(draft.cuts, intervals,
-        draft.scoreTracking.serveMarkers.takeIf { draft.scoreTracking.enabled }.orEmpty(), pending)
+    // Hiding the scoreboard must not merge neighbouring rallies or change their numbers.
+    draft.scoreTracking.scoreChanges.mapNotNullTo(pending) { it.rallyId }
+    return EditorMath.editableRallyGroups(draft.cuts, intervals, draft.scoreTracking.serveMarkers, pending)
 }
 
 internal data class RallyTimelineContext(

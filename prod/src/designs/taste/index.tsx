@@ -37,21 +37,25 @@ import { timelinePercent } from "@/lib/edit-list";
 import {
   addSideSwitchMarker,
   alignServeMarkersToRallyStarts,
+  scoreBoundaryTimestamp,
   deriveScoreAt,
   removeServeMarker,
   removeSideSwitchMarker,
   scoreTrackingOutsideExcludedRallies,
   scoreTrackingOutsideIgnoredIntervals,
   type ScoreTracking,
+  type ServeMarker,
   type SideSwitchMarker,
 } from "@/lib/score-tracking";
 import {
   buildYouTubeChapters,
+  chapterStructure,
   defaultYouTubeChapterOptions,
   youtubeChaptersFilename,
   youtubeChaptersText,
 } from "@/lib/youtube-chapters";
-import { ScoreOverlay } from "@/components/ScoreOverlay";
+import { ScoreMenu, describe, type ScoreRequest } from "./ScoreMenu";
+import {scoreContext, reanchorChanges, type ScoreChange} from "@/lib/score-changes";
 import { RalliesGuidedTour, type RalliesTourDestination } from "@/components/RalliesGuidedTour";
 import {
   createModelFeedbackBundle,
@@ -289,6 +293,13 @@ function usePrototype(
     ? "Automatic cleanup is available with the Legacy model. Review BETA model rallies directly in the timeline."
     : "Automatic cleanup is unavailable for this analysis.";
   const [baseDraft, setBaseDraft] = useState(review.draft);
+  const [keepSelection,setKeepSelection] = useState(false);
+  const [scoreRequest,setScoreRequest] = useState<ScoreRequest|null>(null);
+  function saveScores(changes: ScoreChange[]) {
+    const initial = changes.find(c=>c.timestamp===0 && c.kind==="match");
+    if(initial){setTeamOne(initial.team1Name!);setTeamTwo(initial.team2Name!)}
+    setBaseDraft(d=>({...d,scoreTracking:{...d.scoreTracking,scoreChanges:changes}}));
+  }
   const initialClips = clipsFromReview(review);
   const firstClip =
     initialClips.find((clip) =>
@@ -377,6 +388,9 @@ function usePrototype(
   const [localExportStatus, setExportStatus] = useState("Choose an output to preview with the current review data.");
   const [renderScoreOnFinalVideo, setRenderScoreOnFinalVideo] = useState(review.draft.renderScoreOnFinalVideo);
   const [chapterScore, setChapterScore] = useState(true);
+  const [chapterMatchStarts, setChapterMatchStarts] = useState(false);
+  const [chapterSetStarts, setChapterSetStarts] = useState(false);
+  const [chapterMatchSet, setChapterMatchSet] = useState(false);
   const [chapterServer, setChapterServer] = useState(true);
   const [chapterCredit, setChapterCredit] = useState(true);
   const [projectName, setProjectName] = useState(review.projectName);
@@ -501,6 +515,9 @@ function usePrototype(
       ],
       scoreTracking: {
         ...baseDraft.scoreTracking,
+        ...(baseDraft.scoreTracking.scoreChanges && {
+          scoreChanges: reanchorChanges(baseDraft.scoreTracking.scoreChanges, clips),
+        }),
         enabled: scoreEnabled,
         team1Name: teamOne.trim() || "Team 1",
         team2Name: teamTwo.trim() || "Team 2",
@@ -822,21 +839,25 @@ function usePrototype(
   );
   const currentServeMarker = useMemo(
     () => {
+      const exact = activeScoreMarkers.find(marker =>
+        marker.timestamp === playhead && marker.id === selectedScoreMarkerId);
+      if (exact) return exact;
       const rallyMarker = currentPlayingCut
-        ? activeScoreMarkers.find((marker) => marker.rallyId === currentPlayingCut.id)
+        ? activeScoreMarkers.find(marker => marker.rallyId === currentPlayingCut.id && marker.side === "review")
+          ?? activeScoreMarkers.find((marker) => marker.rallyId === currentPlayingCut.id)
         : null;
       if (rallyMarker) return rallyMarker;
       return [...activeScoreMarkers]
         .filter((marker) => marker.timestamp <= playhead)
         .sort((left, right) => right.timestamp - left.timestamp)[0] ?? null;
     },
-    [activeScoreMarkers, currentPlayingCut, playhead],
+    [activeScoreMarkers, currentPlayingCut, playhead, selectedScoreMarkerId],
   );
   const currentSideSwitchMarker = useMemo(
-    () => activeSideSwitchMarkers.find(
+    () => !scoreEnabled ? null : activeSideSwitchMarkers.find(
       (marker) => Math.abs(marker.timestamp - playhead) < 0.05,
     ) ?? null,
-    [activeSideSwitchMarkers, playhead],
+    [activeSideSwitchMarkers, playhead, scoreEnabled],
   );
   const selected = clips.find((clip) =>
     clip.id === (followPlayhead ? currentPlayingCut?.id : selectedId),
@@ -845,8 +866,43 @@ function usePrototype(
     (marker) => scoreEnabled && marker.side === "review",
   );
   const serveReview = serveReviewMarkers.length;
+  // One pending item per rally in both workspaces. A marker outside a rally
+  // remains a separate, seekable task and never blocks an unrelated clip.
+  const reviewQueue = useMemo(() => {
+    const ordered = [...clips].sort((a,b)=>a.start-b.start);
+    const latestFirst = [...ordered].reverse();
+    const pendingIds = new Set(clipReviewTaskIds);
+    const orphanServes: ServeMarker[] = [];
+    const owner = new Map<string,string>();
+    if (scoreEnabled) for (const marker of activeScoreMarkers) {
+      const clip = marker.rallyId ? ordered.find(c=>c.id===marker.rallyId)
+        : latestFirst.find(c=>c.start<=marker.timestamp && marker.timestamp<=c.end);
+      if (clip) owner.set(marker.id,clip.id);
+      if (marker.side !== "review") continue;
+      if (clip) pendingIds.add(clip.id);
+      else orphanServes.push(marker);
+    }
+    const pending = ordered.filter(clip=>pendingIds.has(clip.id));
+    const items: ReviewItem[] = pending.map(clip=>({
+      id:clip.id,time:clip.start,kind:suppressionReviewIds.has(clip.id)?"cleanup":"clip",
+    }));
+    for(const marker of orphanServes)items.push({kind:"serve",id:marker.id,time:marker.timestamp});
+    return {ordered,pendingIds,pending,owner,orphanServes,items};
+  },[clips,clipReviewTaskIds,suppressionReviewIds,scoreEnabled,activeScoreMarkers]);
+  const currentReview = currentPlayingCut && playhead>=currentPlayingCut.keepStart &&
+    playhead<currentPlayingCut.keepEnd && reviewQueue.pendingIds.has(currentPlayingCut.id);
+  const reviewBlocked=!!currentReview || reviewQueue.orphanServes.some(marker=>marker.timestamp===playhead);
+  const nextTask = nextReviewItem(reviewQueue.items, null,
+    currentReview && currentPlayingCut ? Math.max(playhead,currentPlayingCut.coreStart) : playhead);
+  function advanceReview(){
+    if (reviewBlocked || !nextTask) return;
+    setFinalPreview(false);
+    setPlaying(false);
+    if (nextTask.kind==="serve") selectScoreMarker(nextTask.id);
+    else selectClip(nextTask.id);
+  }
   const selectedScoreMarker = followPlayhead
-    ? currentSideSwitchMarker ? null : currentServeMarker
+    ? currentSideSwitchMarker || !scoreEnabled ? null : currentServeMarker
     : scoreMarkers.find((marker) => marker.id === selectedScoreMarkerId) ?? null;
   const selectedSideSwitch = followPlayhead
     ? currentSideSwitchMarker
@@ -860,22 +916,31 @@ function usePrototype(
     [...serveReviewMarkers]
       .sort((left, right) => left.timestamp - right.timestamp)
       .at(0) ?? null;
+  const boardTime = useMemo(() => scoreBoundaryTimestamp(playhead, preparedScoreOverlay.rallyRanges,
+    activeScoreTracking, preparedScoreOverlay.mergedRanges),[playhead,preparedScoreOverlay,activeScoreTracking]);
+  const context = useMemo(() => scoreContext(activeScoreTracking,boardTime), [activeScoreTracking,boardTime]);
   const derivedScore = useMemo(
-    () => deriveScoreAt(activeScoreTracking, playhead),
-    [activeScoreTracking, playhead],
+    () => deriveScoreAt(activeScoreTracking, boardTime),
+    [activeScoreTracking, boardTime],
   );
   const keptSeconds = finalIntervals.reduce(
     (total, interval) => total + Math.max(0, interval.end - interval.start),
     0,
   );
+  const { hasMatches, matchesWithSets } = useMemo(() => chapterStructure(activeScoreTracking), [activeScoreTracking]);
+  const hasSets = matchesWithSets.size > 0;
   const chapterOptions = useMemo(
     () => ({
       ...defaultYouTubeChapterOptions(scoreEnabled, activeSideSwitchMarkers.length > 0),
       includeScore: scoreEnabled && chapterScore,
+      includeMatchStarts: hasMatches && chapterMatchStarts,
+      includeSetStarts: hasSets && chapterSetStarts,
+      includeMatchSet: (hasMatches || hasSets) && chapterMatchSet,
       includeServingTeam: scoreEnabled && chapterServer,
       includeSideSwitches: scoreEnabled && activeSideSwitchMarkers.length > 0,
     }),
-    [activeSideSwitchMarkers.length, chapterScore, chapterServer, scoreEnabled],
+    [activeSideSwitchMarkers.length, chapterScore, chapterServer, scoreEnabled,
+      hasMatches, hasSets, chapterMatchStarts, chapterSetStarts, chapterMatchSet],
   );
   const chapters = useMemo(
     () => buildYouTubeChapters({
@@ -1513,9 +1578,11 @@ function usePrototype(
     restoreHistory, historyStorageFailed, resetProjectChanges,
     reviewMessage, scoreEnabled, setScoreEnabled, previewScoreOverlay, setPreviewScoreOverlay,
     fadeScoreOverlay, setFadeScoreOverlay,
-    teamOne, setTeamOne, teamTwo, setTeamTwo, scoreOne: derivedScore.team1Score,
+    scoreRequest, setScoreRequest, saveScores, context, keepSelection, setKeepSelection,
+    teamOne:context.match.team1Name!, teamTwo:context.match.team2Name!, scoreOne: derivedScore.team1Score,
     scoreTwo: derivedScore.team2Score, servingTeam: derivedScore.servingTeamId,
     servingSide, scoreMarkers, activeScoreMarkers, sideSwitchMarkers,
+    reviewQueue, reviewBlocked, advanceReview, nextTask,
     activeSideSwitchMarkers, serveReview, nextServeReview, selectedScoreMarker,
     selectedScoreMarkerId: followPlayhead ? selectedScoreMarker?.id ?? "" : selectedScoreMarkerId,
     selectedSideSwitch,
@@ -1527,6 +1594,8 @@ function usePrototype(
     showExportProgress, renderScoreOnFinalVideo, setRenderScoreOnFinalVideo, chapterScore,
     setChapterScore, chapterServer, setChapterServer, chapters, chapterText,
     chapterCredit, setChapterCredit,
+    hasMatches, hasSets, chapterMatchStarts, setChapterMatchStarts, chapterSetStarts, setChapterSetStarts,
+    chapterMatchSet, setChapterMatchSet,
     finalIntervals, workingDraft, effectiveKeptIds, reviewClipIds,
     clipReviewTaskIds, preparedScoreOverlay,
     currentPlayingClipId: currentPlayingCut?.id ?? null,
@@ -1992,15 +2061,7 @@ function VideoStage({
             <p className="td-video-reconnect-status" role="status">{state.sourceStatus}</p>
           </section>
         )}
-        {state.playbackAvailable && state.scoreEnabled && state.previewScoreOverlay && (
-          <ScoreOverlay
-            prepared={state.preparedScoreOverlay}
-            timestamp={state.playhead}
-            videoWidth={state.width}
-            videoHeight={state.height}
-            className="td-production-score-overlay"
-          />
-        )}
+        <ScoreMenu state={state} rally={!!rally}/>
         {state.playbackAvailable && <output>{formatTime(state.playhead)}</output>}
       </div>
       {rally ? <div className="rw-transport">
@@ -2039,15 +2100,6 @@ function VideoStage({
                   </select>
                 </label>
                 <div className="td-transport-toggles">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={state.scoreEnabled && state.previewScoreOverlay}
-                      disabled={!state.scoreEnabled}
-                      onChange={(event) => state.setPreviewScoreOverlay(event.currentTarget.checked)}
-                    />
-                    <span>Preview score on video</span>
-                  </label>
                   <label>
                     <input type="checkbox" checked={state.finalPreview} onChange={(event) => state.setFinalPreview(event.currentTarget.checked)} />
                     <span>Play final cut</span>
@@ -2089,7 +2141,7 @@ function Timeline({ state, labeled = true }: { state: Prototype; labeled?: boole
               type="button"
               data-selected={clip.id === state.selectedId || undefined}
               data-included={clip.included || undefined}
-              data-review={state.reviewClipIds.has(clip.id) || undefined}
+              data-review={state.reviewQueue.pendingIds.has(clip.id) || undefined}
               data-manual={clip.origin === "manual" || undefined}
               data-suppression={state.suppressionReviewIds.has(clip.id) || undefined}
               onClick={() => state.selectClip(clip.id)}
@@ -2302,17 +2354,16 @@ function ScorePanel({ state, compact = false }: { state: Prototype; compact?: bo
     <section className={`td-score-panel ${compact ? "is-compact" : ""}`} aria-labelledby="td-score-title">
       <header>
         <div><p className="td-kicker">Optional scoreboard</p><h2 id="td-score-title">Track the match.</h2></div>
-        <label className="td-switch"><input type="checkbox" checked={state.scoreEnabled} onChange={(event) => state.setScoreEnabled(event.currentTarget.checked)} /><span>{state.scoreEnabled ? "On" : "Off"}</span></label>
       </header>
       {state.scoreEnabled && (
         <>
           <div className="td-score-teams">
             <div>
-              <label><span>Team 1, starts near</span><input value={state.teamOne} onChange={(event) => state.setTeamOne(event.currentTarget.value)} /></label>
+              <label><span>Team 1 · {state.context.nearTeam===1?"Near":"Far"}</span><b>{state.teamOne}</b></label>
               <div className="td-score-value"><output aria-label={`${state.teamOne} derived score`}>{state.scoreOne}</output></div>
             </div>
             <div>
-              <label><span>Team 2, starts far</span><input value={state.teamTwo} onChange={(event) => state.setTeamTwo(event.currentTarget.value)} /></label>
+              <label><span>Team 2 · {state.context.nearTeam===2?"Near":"Far"}</span><b>{state.teamTwo}</b></label>
               <div className="td-score-value"><output aria-label={`${state.teamTwo} derived score`}>{state.scoreTwo}</output></div>
             </div>
           </div>
@@ -2334,7 +2385,6 @@ function ScorePanel({ state, compact = false }: { state: Prototype; compact?: bo
           )}
           <button className="td-replay-button" type="button" onClick={state.toggleLastPointReplay}>Toggle replay for previous rally</button>
           <p className="td-status-message" aria-live="polite">{state.scoreMessage}</p>
-          <label className="td-check-row"><input type="checkbox" checked={state.previewScoreOverlay} onChange={(event) => state.setPreviewScoreOverlay(event.currentTarget.checked)} /><span><strong>Preview score on video</strong><small>The same scoreboard can be burned into the final MP4.</small></span></label>
         </>
       )}
     </section>
@@ -2351,6 +2401,7 @@ function ReviewSummary({
   onOpenSettings?: () => void;
 }) {
   const clipReviewCount = state.remaining;
+  const next = state.nextTask;
   return (
     <aside className="td-review-summary" data-review-actions={reviewActions || undefined} data-settings={Boolean(onOpenSettings) || undefined} data-tour={reviewActions ? "rd-review-summary" : undefined}>
       {reviewActions && (
@@ -2362,7 +2413,11 @@ function ReviewSummary({
       )}
       <div><strong>{state.included.length}</strong><span>clips included</span></div>
       <div><strong>{formatTime(state.keptSeconds)}</strong><span>planned video</span></div>
-      <div><strong>{clipReviewCount + state.suppressionPending + state.serveReview}</strong><span>review tasks</span></div>
+      {reviewActions ? <button className="sm-next-review" type="button" aria-keyshortcuts="R"
+        title={state.reviewQueue.items.length + " pending"}
+        disabled={state.reviewBlocked||!next} onClick={state.advanceReview}>
+        {next ? "Next review" : "All checked"}
+      </button> : <div><strong>{state.reviewQueue.items.length}</strong><span>review tasks</span></div>}
       {onOpenSettings && (
         <button className="td-review-settings" type="button" onClick={onOpenSettings} aria-label="Final cut settings" title="Final cut settings">⚙</button>
       )}
@@ -2432,6 +2487,24 @@ function ExportWorkspace({ state, compact = false }: { state: Prototype; compact
           )}
           {state.exportKind === "chapters" && (
             <div className="td-chapter-options">
+              {state.hasMatches && (
+                <label className="td-check-row">
+                  <input type="checkbox" checked={state.chapterMatchStarts} onChange={(event) => state.setChapterMatchStarts(event.currentTarget.checked)} />
+                  <span><strong>Match starts</strong><small>Mark the first retained rally of each match with both team names.</small></span>
+                </label>
+              )}
+              {state.hasSets && (
+                <label className="td-check-row">
+                  <input type="checkbox" checked={state.chapterSetStarts} onChange={(event) => state.setChapterSetStarts(event.currentTarget.checked)} />
+                  <span><strong>Set starts</strong><small>Mark the first retained rally of each set.</small></span>
+                </label>
+              )}
+              {(state.hasMatches || state.hasSets) && (
+                <label className="td-check-row">
+                  <input type="checkbox" checked={state.chapterMatchSet} onChange={(event) => state.setChapterMatchSet(event.currentTarget.checked)} />
+                  <span><strong>Match/set on each point</strong><small>Include the current match or set number alongside each point.</small></span>
+                </label>
+              )}
               <label className="td-check-row"><input type="checkbox" checked={state.chapterScore} onChange={(event) => state.setChapterScore(event.currentTarget.checked)} /><span><strong>Include score</strong><small>Uses the score at each visible serve.</small></span></label>
               <label className="td-check-row"><input type="checkbox" checked={state.chapterServer} onChange={(event) => state.setChapterServer(event.currentTarget.checked)} /><span><strong>Include serving team</strong><small>Uses the team names from score tracking.</small></span></label>
               <label className="td-check-row"><input type="checkbox" checked={state.chapterCredit} onChange={(event) => state.setChapterCredit(event.currentTarget.checked)} /><span><strong>Include VolleySplice credit</strong><small>Adds “Edited with https://volleysplice.com” above the chapters.</small></span></label>
@@ -2564,7 +2637,7 @@ function RallyDeskClipRegister({ state }: { state: Prototype }) {
         {state.clips.map((clip) => {
           const effective = state.effectiveKeptIds.has(clip.id);
           const needsSuppressionReview = state.suppressionReviewIds.has(clip.id);
-          const needsReview = state.reviewClipIds.has(clip.id) || needsSuppressionReview;
+          const needsReview = state.reviewQueue.pendingIds.has(clip.id);
           return (
             <button
               key={clip.id}
@@ -2595,6 +2668,7 @@ function RallyDeskClipRegister({ state }: { state: Prototype }) {
 function RallyDeskEventRail({ state }: { state: Prototype }) {
   const listRef = useRef<HTMLDivElement>(null);
   const events = [
+    ...(state.activeScoreTracking.scoreChanges??[]).map(marker=>({kind:"score" as const,marker})),
     ...state.activeScoreMarkers.map((marker) => ({ kind: "serve" as const, marker })),
     ...state.activeSideSwitchMarkers.map((marker) => ({ kind: "switch" as const, marker })),
   ].sort((left, right) =>
@@ -2612,18 +2686,24 @@ function RallyDeskEventRail({ state }: { state: Prototype }) {
     <section className="rd-events" data-tour="rd-events" aria-label="Serve and side-switch register">
       <header>
         <div><p className="td-kicker">Match events</p><h2>Serves & sides</h2></div>
-        <label><input type="checkbox" checked={state.scoreEnabled} onChange={(event) => state.setScoreEnabled(event.currentTarget.checked)} /><span>{state.scoreEnabled ? "On" : "Off"}</span></label>
       </header>
-      <div className="rd-live-score" aria-label="Score at playhead">
-        <span><input aria-label="Team 1 name" value={state.teamOne} onChange={(event) => state.setTeamOne(event.currentTarget.value)} /><strong>{state.scoreOne}</strong></span>
+      <div className="rd-live-score" role="group" aria-label="Score at playhead">
+        <span><b>{state.teamOne}</b><strong style={{color:state.context.style.colors[0]}}>{state.context.trackSets&&<em>{state.context.sets[0]}</em>}{state.scoreOne}</strong></span>
         <i>{formatPreciseTime(state.playhead)}</i>
-        <span><input aria-label="Team 2 name" value={state.teamTwo} onChange={(event) => state.setTeamTwo(event.currentTarget.value)} /><strong>{state.scoreTwo}</strong></span>
+        <span><b>{state.teamTwo}</b><strong style={{color:state.context.style.colors[2]}}>{state.context.trackSets&&<em>{state.context.sets[1]}</em>}{state.scoreTwo}</strong></span>
       </div>
-      <RallyDeskPointTimeline state={state} />
+      {state.scoreEnabled && <RallyDeskPointTimeline state={state} />}
       {state.scoreEnabled ? (
         <>
           <div className="rd-event-list" ref={listRef}>
             {events.map((event) => {
+              if (event.kind === "score") return (
+                <button type="button" data-kind="score" key={"change"+event.marker.id}
+                  onClick={() => state.setScoreRequest({page:event.marker.kind, change:event.marker})}>
+                  <b aria-hidden="true">⚑</b>
+                  <span>{describe(event.marker)}<small>{formatPreciseTime(event.marker.timestamp || state.reviewQueue.ordered[0]?.start || 0)}</small></span>
+                </button>
+              );
               if (event.kind === "switch") {
                 const selected = event.marker.id === state.selectedSideSwitchId;
                 return (
@@ -2692,7 +2772,11 @@ function RallyDeskPointTimeline({ state }: { state: Prototype }) {
                 key={`${point.serveMarkerId}-${index}`}
                 type="button"
                 data-team={point.winnerTeamId}
-                style={{ gridColumn: index + 1, gridRow: point.winnerTeamId === "team-1" ? 1 : 2 }}
+                style={{
+                  gridColumn: index + 1, gridRow: point.winnerTeamId === "team-1" ? 1 : 2,
+                  background: state.context.style.colors[point.winnerTeamId === "team-1" ? 0 : 2],
+                  color: state.context.style.colors[point.winnerTeamId === "team-1" ? 1 : 3],
+                }}
                 onClick={() => state.selectScoreMarker(point.serveMarkerId)}
                 aria-label={`${point.winnerTeamId === "team-1" ? state.teamOne : state.teamTwo} point ${point.teamPointNumber}`}
                 title={`Rally point ${point.teamPointNumber} · select to seek`}
@@ -2706,6 +2790,7 @@ function RallyDeskPointTimeline({ state }: { state: Prototype }) {
 }
 
 type RallyDeskTimelineTarget =
+  | { kind: "score"; id: string }
   | { kind: "clip"; id: string }
   | { kind: "serve"; id: string }
   | { kind: "switch"; id: string };
@@ -2726,6 +2811,8 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
   const midpoint = state.gameStart + (state.gameEnd - state.gameStart) / 2;
   const dragRef = useRef<RallyDeskTimelineDrag | null>(null);
   const suppressClickUntilRef = useRef(0);
+  const changeTime = (change: ScoreChange) =>
+    change.timestamp || state.reviewQueue.ordered[0]?.start || 0;
 
   function seekFromPointer(clientX: number, drag: RallyDeskTimelineDrag) {
     const ratio = Math.max(0, Math.min(1, (clientX - drag.left) / Math.max(1, drag.width)));
@@ -2746,7 +2833,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
         ? "serve"
         : action?.dataset.timelineEvent === "switch"
           ? "switch"
-          : null;
+          : action?.dataset.timelineEvent === "score" ? "score" : null;
     dragRef.current = {
       pointerId: event.pointerId,
       left: rect.left,
@@ -2788,7 +2875,10 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
       suppressClickUntilRef.current = Date.now() + 800;
       if (drag.tapTarget.kind === "clip") state.selectClip(drag.tapTarget.id);
       else if (drag.tapTarget.kind === "serve") state.selectScoreMarker(drag.tapTarget.id);
-      else state.selectSideSwitch(drag.tapTarget.id);
+      else if (drag.tapTarget.kind === "score") {
+        const change = state.activeScoreTracking.scoreChanges?.find(c => c.id === drag.tapTarget?.id);
+        if (change) state.setScoreRequest({page:change.kind, change});
+      } else state.selectSideSwitch(drag.tapTarget.id);
     } else {
       seekFromPointer(event.clientX, drag);
     }
@@ -2844,7 +2934,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
                 data-playing={cut.id === state.currentPlayingClipId || undefined}
                 data-kept={state.effectiveKeptIds.has(cut.id) || undefined}
                 data-status={rallyTimelineStatus(state, cut.id)}
-                data-review={state.reviewClipIds.has(cut.id) || undefined}
+                data-review={state.reviewQueue.pendingIds.has(cut.id) || undefined}
                 data-origin={cut.origin}
                 style={position(clipped.start, clipped.end)}
                 onClick={(event) => {
@@ -2871,6 +2961,16 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
             const clipped = segment(gap.start, gap.end);
             return clipped.end > clipped.start ? <span key={`${gap.start}-${gap.end}`} className="rd-timeline-gap" style={position(clipped.start, clipped.end)} title="Short gap retained in final cut" /> : null;
           }))}
+          {state.activeScoreTracking.scoreChanges?.filter(c => inRow(changeTime(c))).map(change => (
+            <button type="button" key={"change"+change.id} title={describe(change)}
+              aria-label={describe(change)} className="rd-timeline-switch sm-flag"
+              style={{left:timelinePercent(changeTime(change)-start,duration)+"%"}}
+              data-timeline-event="score" data-timeline-event-id={change.id}
+              onClick={event=>{
+                event.stopPropagation();
+                state.setScoreRequest({page:change.kind, change});
+              }}>⚑</button>
+          ))}
           {state.scoreEnabled && state.activeScoreMarkers.filter((marker) => inRow(marker.timestamp)).map((marker) => (
             <button
               key={marker.id}
@@ -2955,8 +3055,6 @@ function RallyDeskSettingsModal({
 }
 
 function useRallyDeskShortcuts(state: Prototype, settingsOpen: boolean, rallyNextReviewButton?: RefObject<HTMLButtonElement | null>) {
-  const reviewCursor = useRef<{ item: ReviewItem; seekRequest: number } | null>(null);
-  useEffect(() => { reviewCursor.current = null; }, [state.selectedProjectId]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -3035,25 +3133,7 @@ function useRallyDeskShortcuts(state: Prototype, settingsOpen: boolean, rallyNex
             rallyNextReviewButton.current?.click();
             break;
           }
-          const items: ReviewItem[] = state.clips.flatMap((clip) => {
-            const kind = state.suppressionReviewIds.has(clip.id) ? "cleanup"
-              : state.reviewClipIds.has(clip.id) ? "clip" : null;
-            return kind ? [{ kind, id: clip.id, time: clip.start }] : [];
-          });
-          if (state.scoreEnabled) items.push(...state.activeScoreMarkers
-            .filter((marker) => marker.side === "review")
-            .map((marker): ReviewItem => ({ kind: "serve", id: marker.id, time: marker.timestamp })));
-          // A manual seek or another navigation action starts again at the playhead.
-          const current = reviewCursor.current?.seekRequest === state.seekRequest
-            ? reviewCursor.current.item : null;
-          const next = nextReviewItem(items, current, state.playhead);
-          reviewCursor.current = next ? { item: next, seekRequest: state.seekRequest + 1 } : null;
-          if (next) {
-            state.setFinalPreview(false);
-            state.setPlaying(false);
-            if (next.kind === "serve") state.selectScoreMarker(next.id);
-            else state.selectClip(next.id);
-          }
+          state.advanceReview();
           break;
         }
       }
@@ -3076,6 +3156,7 @@ export function RallyDesk({
   });
   const state = usePrototype(review, "review", false, workspace === "editor");
   function changeWorkspace(next: "rallies" | "editor") {
+    state.setKeepSelection(!!state.selected);
     if (state.selected) state.selectClip(state.selected.id);
     state.setPlaying(false);
     setWorkspace(next);

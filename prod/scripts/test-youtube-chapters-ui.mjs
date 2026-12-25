@@ -69,6 +69,8 @@ try {
   const click = async (element) => { assert.ok(element); await act(async () => element.click()); };
   const button = (text) => [...document.querySelectorAll("button")].find((node) => node.textContent === text);
   const credit = () => [...document.querySelectorAll("label")].find((node) => node.textContent.includes("Include VolleySplice credit")).querySelector("input");
+  const field = name => [...document.querySelectorAll(".td-chapter-options label")]
+    .find(node => node.querySelector("strong")?.textContent === name)?.querySelector("input");
   const plain = "0:10 0–0 - Team 1 serving";
   const credited = `Edited with https://volleysplice.com\n\n${plain}`;
   const openChapters = async (scoreTracking, key) => {
@@ -92,6 +94,9 @@ try {
   await click(button("Copy to clipboard"));
   assert.equal(copied, plain);
   await openChapters(createScoreTracking(), "without-serves");
+  assert.equal(field("Match starts"), undefined);
+  assert.equal(field("Set starts"), undefined);
+  assert.equal(field("Match/set on each point"), undefined);
   assert.equal(button("Copy to clipboard").disabled, true);
   assert.equal(document.querySelector("pre").textContent, "No retained rally is available for chapters.");
   downloadedBlob = undefined;
@@ -162,7 +167,28 @@ try {
   assert.deepEqual([...fcp.querySelectorAll("asset-clip")].map(a => a.getAttribute("offset")),
     ["0s", "20/10s", "40/10s", "60/10s"]);
   console.log("Rally Desk XML and FCPXML timeline downloads passed.");
-  console.log("Rally Desk chapters: default credit, toggle, preview, clipboard, download, serve filtering, and empty export passed.");
+  const multiple = addServeMarker(createScoreTracking(),42,"near",{id:"S2",rallyId:"R2"});
+  multiple.scoreChanges = [{
+    id:"second",timestamp:40,rallyId:"R2",kind:"match",nearTeam:1,team1Name:"Pine",team2Name:"Tide",
+    team1Score:5,team2Score:3,trackSets:true,team1Sets:1,team2Sets:0,
+  }];
+  await openChapters(multiple,"multiple");
+  await click(credit());
+  for (const name of ["Match starts","Set starts","Match/set on each point"]) assert.equal(field(name).checked,false);
+  await click(field("Match/set on each point"));
+  assert.equal(document.querySelector("pre").textContent,"0:10 Match 2 · Set 2 - 5–3 - Pine serving");
+  await click(field("Match starts"));
+  await click(field("Set starts"));
+  const structured = "0:00 Match 1 · Team 1 vs Team 2\n0:10 Match 2 · Pine vs Tide / Set 2 / 5–3 - Pine serving";
+  assert.equal(document.querySelector("pre").textContent,structured);
+  await click(button("Copy to clipboard"));
+  assert.equal(copied,structured);
+  await click(button("Download text file"));
+  assert.equal(await downloadedBlob.text(),structured+"\n");
+  await click(field("Include score"));
+  await click(field("Include serving team"));
+  assert.equal(document.querySelector("pre").textContent,structured.split(" / 5–3")[0]);
+  console.log("Rally Desk chapter, match, set, XML and FCPXML export checks passed.");
 } finally {
   await act(async () => root.unmount());
   await server.close();

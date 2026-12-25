@@ -162,6 +162,86 @@ class YouTubeChaptersTest {
         assertEquals(2, build(null).size)
     }
 
+    private val padded = (1..5).map { index ->
+        val start = index * 10_000L
+        cut("R$index", start, start + 4_000).copy(keepStartMs = start - 2_000)
+    }
+    private val retained = padded.map { FinalCutInterval(it.keepStartMs, it.keepEndMs, listOf(it.id)) }
+    private val multi = ScoreTracking(
+        team1Name = "Cedar", team2Name = "Harbor",
+        serveMarkers = listOf(1, 3, 4, 5).map { serve("S$it", it * 10_000L, ServingSide.NEAR, "R$it") },
+        sideSwitchMarkers = listOf(SideSwitchMarker("swap", 28_000)),
+        scoreChanges = listOf(
+            ScoreChange("second", 20_000, "set"),
+            ScoreChange("next", 30_000, "match", team1Name = "Pine", team2Name = "Tide",
+                team1Score = 4, team2Score = 3, trackSets = true),
+            ScoreChange("last", 50_000, "match", team1Name = "Oak", team2Name = "Bay"),
+        ),
+    )
+    private val withSections = YouTubeChapters.defaultOptions(true, true).copy(
+        includeMatchStarts = true, includeSetStarts = true, includeMatchSet = true,
+    )
+    private fun render(options: YouTubeChapterOptions, tracking: ScoreTracking = multi,
+        intervals: List<FinalCutInterval> = retained) =
+        YouTubeChapters.text(YouTubeChapters.build(intervals, padded, tracking, options), false)
+
+    @Test
+    fun startsMergeWithPointsAndSwitchesAtThePaddedOutputStart() {
+        assertEquals(
+            "0:00 Match 1 · Cedar vs Harbor / Set 1 / 0–0 - Cedar serving\n" +
+                "0:06 Set 2\n" +
+                "0:12 Match 2 · Pine vs Tide / Set 1 / 4–3 - Pine serving / Side switch 1\n" +
+                "0:18 Match 2 · Set 1 - 5–3 - Pine serving\n" +
+                "0:24 Match 3 · Oak vs Bay / 0–0 - Oak serving",
+            render(withSections),
+        )
+        assertEquals(
+            "0:00 Match 1 · Set 1 - Cedar serving\n" +
+                "0:12 Match 2 · Set 1 - Pine serving\n" +
+                "0:18 Match 2 · Set 1 - Pine serving\n" +
+                "0:24 Match 3 - Oak serving",
+            render(withSections.copy(includeMatchStarts = false, includeSetStarts = false,
+                includeSideSwitches = false, includeScore = false)),
+        )
+        assertEquals("0:00 0–0 - Cedar serving\n0:12 4–3 - Pine serving\n0:18 5–3 - Pine serving\n0:24 0–0 - Oak serving",
+            render(YouTubeChapters.defaultOptions(true, false)))
+    }
+
+    @Test
+    fun startsOnlyOmitFallbackRalliesAndSurviveMissingServesAndJoinedCuts() {
+        val onlyStarts = withSections.copy(includeScore = false, includeServingTeam = false,
+            includeSideSwitches = false, includeMatchSet = false)
+        val starts = "0:00 Match 1 · Cedar vs Harbor / Set 1\n0:06 Set 2\n" +
+            "0:12 Match 2 · Pine vs Tide / Set 1\n0:24 Match 3 · Oak vs Bay"
+        assertEquals(starts, render(onlyStarts))
+        assertEquals(starts.replace("0:24", "0:18 Match 2 · Set 1\n0:24"), render(onlyStarts.copy(includeMatchSet = true)))
+        assertEquals(
+            "0:00 Match 1 · Cedar vs Harbor / Set 1\n0:10 Set 2\n0:16 Match 3 · Oak vs Bay",
+            render(onlyStarts, multi.copy(serveMarkers = emptyList()), listOf(
+                FinalCutInterval(8_000, 24_000, listOf("R1", "R2")), retained.last(),
+            )),
+        )
+        assertEquals("0:00 Match 1 · Cedar vs Harbor / Set 2\n0:06 Match 2 · Pine vs Tide / Set 1",
+            render(onlyStarts, intervals = listOf(retained[1], retained[3])))
+    }
+
+    @Test
+    fun setOnlyContextUsesServeTimeAndCorrectionsDoNotCreateSections() {
+        val fields = YouTubeChapterOptions(false, false, false, false, false, includeMatchSet = true)
+        val single = ScoreTracking(
+            serveMarkers = listOf(serve("S2", 22_000, ServingSide.NEAR, "R2")),
+            scoreChanges = listOf(ScoreChange("set", 21_000, "set")),
+        )
+        assertEquals("0:06 Set 2", render(fields, single))
+        val named = single.copy(scoreChanges = listOf(
+            ScoreChange("start", 0, "match", team1Name = "Pine", team2Name = "Tide", style = BoardStyle(rows = 2)),
+            ScoreChange("fix", 20_000, "correction", team1Score = 4),
+        ))
+        assertEquals("0:06 Rally 2", render(fields.copy(includeMatchStarts = true, includeSetStarts = true), named))
+        assertEquals("0:00 Rally 1\n0:06 Rally 2\n0:12 Rally 3\n0:18 Rally 4\n0:24 Rally 5",
+            render(fields, multi.copy(enabled = false)))
+    }
+
     private fun cut(id: String, startMs: Long, endMs: Long) = EditableCut(
         id, startMs, endMs, startMs, endMs, 1f, true, CutOrigin.INFERRED,
     )

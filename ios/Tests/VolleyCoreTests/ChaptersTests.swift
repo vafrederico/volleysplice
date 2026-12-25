@@ -57,6 +57,10 @@ final class ChaptersTests: XCTestCase {
         let legacy = Data(#"{"includeRallyNumber":true,"includeServeNumber":false,"includeScore":false,"includeServingTeam":false,"includeSideSwitches":false}"#.utf8)
         var options = try JSONDecoder().decode(YouTubeChapterOptions.self, from: legacy)
         XCTAssertTrue(options.includeCredit)
+        XCTAssertFalse(options.includeMatchStarts || options.includeSetStarts || options.includeMatchSet)
+        options.includeMatchStarts = true
+        options.includeSetStarts = true
+        options.includeMatchSet = true
         XCTAssertTrue(YouTubeChapters.defaultOptions(hasScoreTracking: true, hasSideSwitches: true).includeCredit)
         options.includeCredit = false
         XCTAssertEqual(try JSONDecoder().decode(YouTubeChapterOptions.self, from: JSONEncoder().encode(options)), options)
@@ -78,6 +82,86 @@ final class ChaptersTests: XCTestCase {
         tracking.enabled = false
         XCTAssertEqual(build(tracking).count, 2)
         XCTAssertEqual(build(nil).count, 2)
+    }
+    func testStartMarkersFollowRetainedCutsInJoinedOutputWithoutServes() {
+        let cuts: [EditableCut] = [
+            .init(id: "A", coreStartMs: 2_000, coreEndMs: 6_000, keepStartMs: 1_000, keepEndMs: 7_000),
+            .init(id: "B", coreStartMs: 9_000, coreEndMs: 12_000, keepStartMs: 8_000, keepEndMs: 13_000),
+            cut("skip", 14_000, 15_000), cut("skipMatch", 18_000, 20_000),
+            .init(id: "C", coreStartMs: 31_000, coreEndMs: 33_000, keepStartMs: 30_000, keepEndMs: 34_000)]
+        let intervals = [FinalCutInterval(startMs: 1_000, endMs: 13_000, cutIds: ["A", "B"]),
+                         FinalCutInterval(startMs: 30_000, endMs: 34_000, cutIds: ["C"])]
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor")
+        var second = ScoreChange(at: 9_000, kind: .set)
+        second.winner = 1
+        var third = ScoreChange(at: 14_000, kind: .set)
+        third.winner = 2
+        var skipped = ScoreChange(at: 18_000, kind: .match)
+        skipped.team1Name = "Red"; skipped.team2Name = "Blue"
+        var last = ScoreChange(at: 26_000, kind: .match)
+        last.team1Name = "Pine"; last.team2Name = "Tide"
+        game = game.replacing(second).replacing(third).replacing(skipped).replacing(last)
+        let options = YouTubeChapterOptions(includeRallyNumber: false, includeServeNumber: false, includeScore: false,
+            includeServingTeam: false, includeSideSwitches: false, includeMatchStarts: true, includeSetStarts: true)
+        let chapters = YouTubeChapters.build(intervals: intervals, cuts: cuts, scoreTracking: game, options: options)
+        XCTAssertEqual(chapters.map(\.title), ["Match 1 · Cedar vs Harbor / Set 1", "Set 2", "Match 3 · Pine vs Tide"])
+        XCTAssertEqual(chapters.map(\.outputMs), [0, 7_000, 12_000])
+        XCTAssertEqual(chapters.map(\.sourceTimestampMs), [1_000, 8_000, 30_000])
+    }
+
+    func testPointSectionsAndStartsMergeWithoutRepeatingDimensions() {
+        let cuts = [cut("A", 500, 4_000), cut("B", 10_000, 15_000), cut("C", 20_000, 25_000)]
+        let intervals = [FinalCutInterval(startMs: 0, endMs: 4_000, cutIds: ["A"]),
+                         FinalCutInterval(startMs: 10_000, endMs: 15_000, cutIds: ["B"]),
+                         FinalCutInterval(startMs: 20_000, endMs: 25_000, cutIds: ["C"])]
+        var game = ScoreTracking(team1Name: "Cedar", team2Name: "Harbor",
+            serveMarkers: [serve("a", 500, .near, "A"), serve("b", 10_000, .near, "B"), serve("c", 20_000, .near, "C")],
+            sideSwitchMarkers: [.init(id: "swap", timestampMs: 100)])
+        var opening = game.context(at: 0).match
+        opening.trackSets = true
+        opening.team1Sets = 1
+        var next = ScoreChange(at: 10_000, kind: .match)
+        next.team1Name = "Pine"; next.team2Name = "Tide"
+        next.trackSets = true; next.team1Score = 4; next.team2Score = 3
+        game = game.replacing(opening).replacing(next)
+        var options = YouTubeChapters.defaultOptions(hasScoreTracking: true, hasSideSwitches: true)
+        func titles() -> [String] {
+            YouTubeChapters.build(intervals: intervals, cuts: cuts, scoreTracking: game, options: options).map(\.title)
+        }
+        XCTAssertEqual(titles().last, "5–3 - Pine serving")
+        options.includeMatchStarts = true
+        options.includeSetStarts = true
+        options.includeMatchSet = true
+        XCTAssertEqual(titles(), ["Match 1 · Cedar vs Harbor / Set 2 / 0–0 - Harbor serving / Side switch 1",
+                                  "Match 2 · Pine vs Tide / Set 1 / 4–3 - Pine serving",
+                                  "Match 2 · Set 1 - 5–3 - Pine serving"])
+        options.includeScore = false
+        options.includeSetStarts = false
+        XCTAssertEqual(titles()[1], "Match 2 · Pine vs Tide / Set 1 - Pine serving")
+        XCTAssertEqual(titles()[2], "Match 2 · Set 1 - Pine serving")
+        options.includeServingTeam = false
+        options.includeMatchSet = false
+        game.serveMarkers[1].ignorePreviousPoint = true
+        XCTAssertEqual(titles(), ["Match 1 · Cedar vs Harbor / Side switch 1", "Match 2 · Pine vs Tide"])
+    }
+
+    func testSectionAvailabilityIgnoresNamesAppearanceCorrectionsAndDisabledTracking() {
+        var game = ScoreTracking(serveMarkers: [serve("serve", 2_000, .near, "A")])
+        var first = game.context(at: 0).match
+        first.style = BoardStyle()
+        first.team1Name = "Cedar"
+        game = game.replacing(first).replacing(ScoreChange(at: 2_000, kind: .correction))
+        XCTAssertFalse(ChapterSections(game).hasMatches)
+        XCTAssertFalse(ChapterSections(game).hasSets)
+        first.trackSets = true
+        game = game.replacing(first)
+        var options = YouTubeChapters.defaultOptions(hasScoreTracking: true, hasSideSwitches: false)
+        options.includeMatchSet = true
+        let chapters = YouTubeChapters.build(intervals: [.init(startMs: 1_000, endMs: 3_000, cutIds: ["A"])],
+            cuts: [cut("A", 1_000, 3_000)], scoreTracking: game, options: options)
+        XCTAssertEqual(chapters.first?.title, "Set 1 - 0–0 - Cedar serving")
+        game.enabled = false
+        XCTAssertFalse(ChapterSections(game).hasSets)
     }
     func testFormattingAndFilename() {
         XCTAssertEqual(YouTubeChapters.formatTimestamp(999), "0:00")

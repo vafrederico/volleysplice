@@ -14,6 +14,7 @@ internal object ScoreTrackingJson {
         ScoreTracking(
             version = SCORE_TRACKING_SCHEMA_VERSION,
             enabled = json.getBoolean("enabled"),
+            scoreChanges = changes(json),
             team1Name = json.getString("team1Name"),
             team2Name = json.getString("team2Name"),
             serveMarkers = List(serves.length()) { index -> serves.getJSONObject(index).let {
@@ -43,6 +44,7 @@ internal object ScoreTrackingJson {
         put("version", value.version)
         put("enabled", value.enabled)
         put("team1Name", value.team1Name)
+        if (value.scoreChanges.isNotEmpty()) put("scoreChanges", JSONArray(value.scoreChanges.map { it.json() }))
         put("team2Name", value.team2Name)
         put("serveMarkers", JSONArray().apply {
             value.serveMarkers.forEach { marker -> put(JSONObject().apply {
@@ -72,6 +74,7 @@ internal object ScoreTrackingJson {
         put("version", value.version)
         put("enabled", value.enabled)
         put("team1Name", value.team1Name)
+        if (value.scoreChanges.isNotEmpty()) put("scoreChanges", JSONArray(value.scoreChanges.map { it.json() }))
         put("team2Name", value.team2Name)
         put("serveMarkers", JSONArray().apply {
             value.serveMarkers.forEach { marker -> put(JSONObject().apply {
@@ -108,6 +111,7 @@ internal object ScoreTrackingJson {
         val removedIds = removedJson.uniqueStrings()
         val value = ScoreTracking(
             enabled = json.optBoolean("enabled", true),
+            scoreChanges = changes(json),
             team1Name = json.optString("team1Name", "Team 1"),
             team2Name = json.optString("team2Name", "Team 2"),
             serveMarkers = buildList {
@@ -144,7 +148,31 @@ internal object ScoreTrackingJson {
         value.takeIf { validate(it, durationMs) }
     }.getOrNull()
 
+    private fun changes(json: JSONObject): List<ScoreChange> {
+        if (!json.has("scoreChanges")) return emptyList()
+        val array = json.getJSONArray("scoreChanges")
+        return List(array.length()) { index ->
+            val c = array.getJSONObject(index)
+            val kind = c.getString("kind")
+            val style = c.optJSONObject("style")?.let { obj ->
+                val colors = obj.getJSONArray("colors")
+                BoardStyle(obj.getInt("rows"),obj.getInt("size"),obj.getBoolean("showSets"),
+                    List(colors.length()) { colors.getString(it) })
+            } ?: BoardStyle()
+            ScoreChange(c.getString("id"),secondsToMs(c.getDouble("timestamp")),kind,c.optNullableString("rallyId"),
+                c.getInt("team1Score"),c.getInt("team2Score"),
+                if (kind=="correction") 1 else c.getInt("nearTeam"),
+                if (kind=="set") c.getInt("winner") else 0,
+                kind!="correction" && c.getBoolean("trackSets"),
+                c.optInt("team1Sets",0),c.optInt("team2Sets",0),c.optString("team1Name",""),
+                c.optString("team2Name",""),style)
+        }
+    }
+
     fun validate(value: ScoreTracking, durationMs: Long): Boolean {
+        val changes = value.scoreChanges
+        if (!changes.all { it.valid(durationMs) } || changes.distinctBy { it.id }.size != changes.size ||
+            changes.distinctBy { it.timestampMs }.size != changes.size) return false
         if (value.version != SCORE_TRACKING_SCHEMA_VERSION) {
             return false
         }
