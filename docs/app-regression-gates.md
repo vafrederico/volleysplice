@@ -10,17 +10,11 @@ Restores `node_modules` only on an exact match of OS, architecture, Node `24.15.
 bash scripts/ci-web-dependencies.sh
 npm run test:web
 node --test scripts/browser-distilled-large-contract.test.mjs
-npm --prefix prod run test:review-persistence
-npm --prefix prod run test:app-export
-npm --prefix prod run test:score-recovery
-npm --prefix prod run test:score-source-integration
-npm --prefix prod run test:side-switch-import
-npm --prefix prod run test:project-roundtrip
-npm --prefix prod run test:reconnect-ui
-npm --prefix prod run test:inference-ui
-npm --prefix prod run test:youtube-ui
+npm --prefix prod run test:ci
 npm --prefix prod run build
 ```
+
+The root suite includes project setup and sparse AVC. The production `test:ci` command runs the UI scripts, export encoders, review persistence, score specialists and player models through Node's test runner. Up to three files run at once, each in a separate process with its own browser globals. The shared [headless Vite setup](../prod/scripts/ui-test-server.mjs) disables file watching, WebSockets and client dependency optimization. Concurrent tests therefore do not contend for a port or rewrite the same optimizer cache. The individual `test:*` commands still work for debugging.
 
 This tests unit/numerical contracts, IndexedDB/`localStorage` recovery, real React UI flows (JSDOM + Vite middleware, no listening server), TypeScript, static build, asset hashes, encoder/head pairing, licenses, relative URLs, and asset size limits. Two optional editor-lab tests skip when their private fixture is absent. No private ledger or media is required.
 
@@ -41,8 +35,12 @@ How the gate enforces real execution (a zero Gradle exit code alone never passes
 - Forces `:app:prepareNeuralAssets`, `:app:prepareServingAssets`, `:app:testDebugUnitTest`, and the three `preBuild` frozen-JSON checks to execute freshly (`--rerun` plus up-to-date and build-cache reuse disabled on all six mandatory tasks, while other compile tasks can use Gradle's build cache).
 - Writes JUnit XML and task receipts with a unique run ID into a fresh ignored directory under `android/build/regression-gate`.
 - Rejects missing, duplicate, skipped, `NO-SOURCE`, cached, up-to-date, failed, or no-work outcomes for the six tasks, plus empty/stale XML, zero executed tests, mismatched counts, or any skipped/failed/errored test cases.
-- Self-tests include four negative Gradle projects (empty tests, disabled test task, disabled asset prep, excluded asset prep—all exiting 0, all rejected by the gate), report-tampering fixtures, and a positive JUnit 4.13.2 build-cache probe that deletes compiled classes, restores them from cache, and confirms all six mandatory tasks still run freshly.
+- Only the synthetic self-tests reuse a small Gradle daemon (one minute idle timeout). They include four negative Gradle projects (empty tests, disabled test task, disabled asset prep, excluded asset prep—all exiting 0, all rejected by the gate), report-tampering fixtures, and a positive JUnit 4.13.2 build-cache probe that deletes compiled classes, restores them from cache, and confirms all six mandatory tasks still run freshly.
 - This gate does not build APKs, run devices, sign, publish, or deploy.
+
+## Test review
+
+The [December test review](test-review.md) lists good tests, the evidence for keeping them, and the cases consolidated or removed.
 
 ## Forgejo setup and security
 

@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Actual App/RallyDesk export and file-input import, with real serialization,
 // validation and persistence. Seed a completed synthetic analysis; do not run
 // inference, encode video or replace any application module.
-const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom" });
+const server = await createTestServer();
 const dom = new JSDOM('<div id="root"></div>', { url: "https://example.test", pretendToBeVisual: true });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement,

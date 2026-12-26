@@ -6,7 +6,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 import { recoveryFixture, servingFixture, switchFixture } from "./score-recovery-fixtures.mjs";
 
 // Integration contract for PR5/13/17/27. Actual App, queue, editor and IDB store;
@@ -59,8 +59,7 @@ async function withApp(body) {
     return { promise, release: () => act(async () => resolve()) };
   };
   try {
-    server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)),
-      server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+    server = await createTestServer({
       plugins: [{ name: "controlled-score-source-boundaries", enforce: "pre", transform(_code, id) {
         if (id.endsWith("/src/lib/on-device/media.ts")) return `
           export async function openLocalMedia(file) {

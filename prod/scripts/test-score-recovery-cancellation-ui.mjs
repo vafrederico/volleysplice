@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 import { recoveryFixture, servingFixture, switchFixture } from "./score-recovery-fixtures.mjs";
 
 // Actual App, queue, coordinator, planners and cached model loaders. Only media
@@ -14,9 +13,7 @@ import { recoveryFixture, servingFixture, switchFixture } from "./score-recovery
 async function withApp(test) {
   const harness = { opened: 0, disposed: 0, rallyRuns: 0 };
   globalThis.__scoreCancellationHarness = harness;
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+  const server = await createTestServer({
     plugins: [{ name: "synthetic-source-only", enforce: "pre", transform(_code, id) {
       if (id.endsWith("/src/lib/on-device/media.ts")) return `
         export async function openLocalMedia() {

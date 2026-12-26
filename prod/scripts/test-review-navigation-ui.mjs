@@ -1,16 +1,11 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Exercise the real keyboard handler without serving the production app.
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false },
-  appType: "custom",
-});
+const server = await createTestServer();
 const dom = new JSDOM('<div id="root"></div>', {
   url: "https://example.test", pretendToBeVisual: true,
 });
@@ -121,6 +116,25 @@ try {
   await key("n");
   assert.equal(savedDraft.scoreTracking.serveMarkers.find(m=>m.id==="serve-between").side,"near");
   assert.match(next().textContent,/All checked/);
+  // Dragging from a button must seek, even when the browser follows the
+  // pointer sequence with a click that would normally select that item.
+  const rail = document.querySelector(".rd-timeline-rail");
+  rail.getBoundingClientRect = () => ({ left: 0, width: 300 });
+  rail.hasPointerCapture = () => false;
+  for (const [selector, endX, expected] of [
+    ['[data-timeline-cut-id="R001"]', 150, "0:15.0"],
+    ['[data-timeline-event-id="serve-between"]', 170, "0:17.0"],
+  ]) {
+    const target = rail.querySelector(selector);
+    assert.ok(target, selector);
+    await act(async () => {
+      target.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: endX - 4 }));
+      rail.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: endX }));
+      rail.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: endX }));
+      target.click();
+    });
+    assert.equal(time(), expected, selector);
+  }
   console.log("Review navigation passed for combined rally decisions, scoring off/on, standalone serves, padding, wrap and ignored or excluded items.");
 } finally {
   await act(async () => root.unmount());

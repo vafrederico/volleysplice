@@ -4,13 +4,10 @@ import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Load the actual production editor without opening a port or running inference.
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false }, appType: "custom",
-});
+const server = await createTestServer();
 const dom = new JSDOM('<div id="root"></div>', {
   url: "https://example.test", pretendToBeVisual: true,
 });

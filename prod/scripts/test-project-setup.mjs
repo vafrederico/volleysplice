@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Mount the real App and IndexedDB store without listening on a port. Only media,
 // inference and editor presentation are replaced; setup, queue and reuse run normally.
@@ -34,10 +33,7 @@ const stubs = {
     }`,
   "components/GuidedTour": "export function GuidedTour() { return null; }",
 };
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
+const server = await createTestServer({
   plugins: [{
     name: "project-setup-boundaries", enforce: "pre",
     resolveId(id) {
