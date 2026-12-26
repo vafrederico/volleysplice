@@ -55,6 +55,11 @@ export VOLLEYCUT_NEURAL_ASSETS_DIR=/external/model-bundle
 
 This converts the web `Reshape`/`Transpose`/`MatMul` pooling back to the original Android `Einsum` op and verifies every input and output against both manifests. If any Android SHA-256 does not match, the script fails.
 
+For repeated local preparation, add `--reuse` with the same output directory.
+The script still checks every web input. It reuses only Android encoders whose
+size and digest match the pinned manifest and reconstructs missing or damaged
+encoders. Omit the flag to exercise the conversion itself.
+
 Keep `VOLLEYCUT_NEURAL_ASSETS_DIR` set for Android builds. Its generated directory layout is:
 
 ```text

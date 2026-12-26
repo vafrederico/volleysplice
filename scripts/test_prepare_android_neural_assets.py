@@ -18,6 +18,29 @@ spec.loader.exec_module(bootstrap)
 
 
 class PublicAndroidBootstrapTest(unittest.TestCase):
+    def test_reuse_verifies_both_input_and_output_and_repairs_corruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary).resolve()
+            bootstrap.prepare(output)
+            bundle = output / "android" / "rally-models"
+            encoder = bundle / "f1" / "encoder.onnx"
+            expected = encoder.read_bytes()
+            original = bootstrap.native_encoder
+            with patch.object(bootstrap, "native_encoder", wraps=original) as convert:
+                bootstrap.prepare(output, reuse=True)
+                convert.assert_not_called()
+                encoder.write_bytes(bytes([expected[0] ^ 1]) + expected[1:])
+                bootstrap.prepare(output, reuse=True)
+                convert.assert_called_once()
+                self.assertEqual(encoder.read_bytes(), expected)
+
+            public = output / "sources"
+            public.mkdir()
+            (public / "manifest.json").write_bytes((bootstrap.WEB_ASSETS / "manifest.json").read_bytes())
+            with patch.object(bootstrap, "WEB_ASSETS", public), self.assertRaises(FileNotFoundError):
+                bootstrap.prepare(output, reuse=True)
+            self.assertEqual(encoder.read_bytes(), expected)
+
     def test_missing_truncated_and_same_length_corruption_fail_closed(self):
         expected = b"public fixture"
         entry = {"sizeBytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest()}
