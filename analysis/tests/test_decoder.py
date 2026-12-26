@@ -5,10 +5,31 @@ import unittest
 import numpy as np
 
 from analysis.config import DecoderConfig
-from analysis.decoder import clean_mask, decode_probabilities, smooth_probabilities
+from analysis.decoder import _runs, clean_mask, decode_probabilities, hysteresis_mask, smooth_probabilities
 
 
 class DecoderTests(unittest.TestCase):
+    def test_hysteresis_and_runs_match_scalar_state_machine(self) -> None:
+        rng = np.random.default_rng(123)
+        for dtype in (np.float32, np.float64):
+            for enter, exit_ in ((0.5, 0.4), (0.35, 0.35), (0.9, 0.8)):
+                for size in (0, 1, 2, 33, 4096):
+                    scores = rng.choice([0, exit_, (exit_ + enter) / 2, enter, 1, np.nan], size).astype(dtype)
+                    expected = []
+                    live = False
+                    for score in scores:
+                        if not live and score >= enter:
+                            live = True
+                        elif live and score < exit_:
+                            live = False
+                        expected.append(live)
+                    mask = hysteresis_mask(scores, enter, exit_)
+                    np.testing.assert_array_equal(mask, expected)
+                    for value in (False, True):
+                        starts = [i for i, v in enumerate(expected) if v == value and (i == 0 or expected[i-1] != v)]
+                        ends = [i+1 for i, v in enumerate(expected) if v == value and (i+1 == size or expected[i+1] != v)]
+                        self.assertEqual(_runs(mask, value), list(zip(starts, ends)))
+
     def test_even_smoothing_window_keeps_requested_length_and_alignment(self) -> None:
         probabilities = np.asarray([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
 
