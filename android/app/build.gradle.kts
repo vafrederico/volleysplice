@@ -118,19 +118,21 @@ val generatedNeuralAssets = layout.buildDirectory.dir("generated/neural-assets")
 android.sourceSets.getByName("main").assets.directories += generatedNeuralAssets.get().asFile.path
 val prepareNeuralAssets by tasks.registering {
     val manifest = rootProject.file("../models/distilled-large/android-manifest.json")
+    val licenses = rootProject.file("../models/distilled-large/licenses")
     val bundleRoot = providers.environmentVariable("VOLLEYCUT_NEURAL_ASSETS_DIR")
+    val sourceDirectory = bundleRoot.orNull?.let { file(it).resolve("android/rally-models") }
+    val target = generatedNeuralAssets.get().asFile.resolve("rally-models")
     inputs.file(manifest)
-    inputs.dir(rootProject.file("../models/distilled-large/licenses"))
+    inputs.dir(licenses)
     inputs.property("bundleRoot", bundleRoot.orElse(""))
-    bundleRoot.orNull?.let { inputs.dir(file(it).resolve("android/rally-models")) }
+    sourceDirectory?.let { inputs.dir(it) }
     outputs.dir(generatedNeuralAssets)
     doLast {
-        val source = bundleRoot.orNull?.let { file(it).resolve("android/rally-models") }
+        val source = sourceDirectory
             ?: error("Set VOLLEYCUT_NEURAL_ASSETS_DIR to the prepared, verified neural bundle root")
         val expected = JsonSlurper().parse(manifest) as Map<*, *>
         val actual = JsonSlurper().parse(source.resolve("manifest.json")) as Map<*, *>
         check(expected == actual) { "Neural bundle manifest does not match the pinned production manifest" }
-        val target = generatedNeuralAssets.get().asFile.resolve("rally-models")
         target.mkdirs()
         val variants = expected["variants"] as Map<*, *>
         for (rawVariant in variants.values) {
@@ -153,7 +155,7 @@ val prepareNeuralAssets by tasks.registering {
             }
         }
         manifest.copyTo(target.resolve("manifest.json"), overwrite = true)
-        rootProject.file("../models/distilled-large/licenses").copyRecursively(
+        licenses.copyRecursively(
             target.resolve("licenses"), overwrite = true,
         )
     }
@@ -166,6 +168,7 @@ val prepareServingAssets by tasks.registering {
     val graphs = rootProject.file("../prod/public/runtime/serving-models")
     val jointSource = rootProject.file("../models/serving-side/joint-v1")
     val rallyManifest = rootProject.file("../models/distilled-large/android-manifest.json")
+    val target = generatedServingAssets.get().asFile.resolve("serving-models")
     inputs.files(manifest, rallyManifest)
     inputs.dir(graphs)
     inputs.dir(jointSource)
@@ -178,7 +181,6 @@ val prepareServingAssets by tasks.registering {
             "ffc0aaf5a46344e51702bf4e4a8c4fbfa02cc8c2240c23e8ea94b3929122aada") { "Serving catalog integrity mismatch" }
         val catalog = JsonSlurper().parse(manifest) as Map<*, *>
         val rally = (JsonSlurper().parse(rallyManifest) as Map<*, *>)["variants"] as Map<*, *>
-        val target = generatedServingAssets.get().asFile.resolve("serving-models")
         for ((selection, rawVariant) in catalog["variants"] as Map<*, *>) {
             val variant = rawVariant as Map<*, *>
             val paired = rally[selection] as Map<*, *>

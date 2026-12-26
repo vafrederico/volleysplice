@@ -93,9 +93,15 @@ An intentional review stays a review.
 
 ```powershell
 cd android
-.\gradlew.bat testDebugUnitTest assembleDebug
+.\gradlew.bat --configuration-cache :app:testDebugUnitTest :app:assembleDebug
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
+
+For repeated local JVM checks, run `./gradlew --configuration-cache :app:testDebugUnitTest`
+(`.\gradlew.bat` on Windows). Leave the Gradle daemon enabled between runs.
+Gradle can reuse the configured task graph and still checks the model inputs.
+Use `:app:testDebugUnitTest --rerun` when you need fresh test execution.
+The CI regression gate has its own fresh-run and cache settings.
 
 - **Native YUV kernel (`libvolleycut_yuv`):** Built with `ndk-build` for the selected ABI. Averages clipped RGB pixels directly from decoder YUV planes (matching the Java reference—including fractional areas, crop/rotation, and round-to-even—without allocating a full-size RGB frame). `NativeYuvAreaInstrumentedTest` checks Java equivalence; `YuvAreaResamplerInstrumentedTest` checks OpenCV area resize. `VOLLEYCUT_BENCH_BUILD_DIR` redirects native staging and ProGuard outputs; on Windows, keep `TEMP`/`TMP` on a local executable drive if a network share blocks `ndk-build` launchers.
 - **Release signing (manual, key owner only):** Build unsigned artifacts, then sign locally with `sign-release.sh` (uses `.android-keystores/volleycut-release.jks` under user profile/`$HOME`, alias `volleycut-release`, prompts interactively—never pass passwords on the CLI or commit keystores; use `--keystore`/`--alias` for a separate Play upload key; `sign-apk.ps1`/`sign-aab.ps1` also remain available):
