@@ -110,6 +110,30 @@ npm run build
 
 Android and iOS build steps and tests are in their respective README files. Release signing is handled separately from automated builds.
 
+### Repeated checks in trusted local worktrees
+
+From the repository root, use these shortcuts in a fresh worktree on the same
+volume as the Git checkout. Run one command at a time. The root web suite
+uses dependencies from both projects, so start with both installs absent.
+
+```sh
+node scripts/worktree-web.mjs root test:web
+node scripts/worktree-web.mjs prod build
+```
+
+On the first run the helper runs `npm ci`. After a successful check it moves
+the installed directory into `web-dependencies` under the Git common directory.
+A matching worktree can move it back and run `npm ls --all` before use.
+The cache key covers project manifests, the project npm configuration, Node,
+npm, OS and architecture. Use consistent user npm settings across worktrees.
+Failed checks leave the installation local for debugging. If `node_modules`
+already exists, use the regular npm commands in that checkout.
+
+Only use this shortcut for code you trust. Installed files are writable and
+`npm ls` checks the dependency tree without authenticating individual files.
+Use clean installs for untrusted changes, dependency investigations and releases.
+CI keeps its separate installation and validation steps.
+
 ## Repository layout
 
 - `prod/` — published static web app and runtime assets
