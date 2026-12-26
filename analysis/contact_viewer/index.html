@@ -77,6 +77,19 @@
       <div class="line"><h2>Last action</h2><button id="replay" title="Replay from one second before contact (R)" data-icon="replay">Replay</button></div>
       <div id="detail" aria-live="polite"></div>
     </section>
+    <section id="stats" aria-label="Game statistics">
+      <h2><button id="toggleStats" aria-expanded="false" aria-controls="statsPanel" aria-keyshortcuts="G" title="Game statistics (G)">
+        Statistics <span id="setTotal" data-action="set"></span><span id="attackTotal" data-action="attack"></span>
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m5 8 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      </button></h2>
+      <div id="statsPanel" hidden>
+        <div class="line"><span>Setter ↓</span><span>Attacker →</span><span id="pairCount"></span></div>
+        <div id="matrixScroll">
+          <table id="matrix" aria-label="Sets by setter and attacker for the full video" aria-describedby="statsNote"></table>
+        </div>
+        <p id="statsNote">Full video. Totals include unpaired actions.</p>
+      </div>
+    </section>
     <section id="log">
       <div class="line"><h2>Action list</h2><span id="count"></span><button id="follow" aria-pressed="true" title="Follow playhead (A)" data-icon="focus">Follow</button></div>
       <div id="filters"><select id="who" aria-label="Filter by player"></select><select id="what" aria-label="Filter by action"></select></div>
@@ -87,7 +100,8 @@
 <dialog id="guide">
   <div class="line"><h2>Rally replay</h2><button id="close" title="Close (Escape)" data-icon="close"></button></div>
   <p>These are model predictions. Pass includes reception and defense. Attack includes dumps. Player letters are local to each video.</p>
-  <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. Action list filters narrow the sidebar only.</p>
+  <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. Action list filters only affect the list.</p>
+  <p>Statistics cover the full video, including outside actions. Each row shows who set the ball and each column shows who attacked it. A pair counts when the next action in the same group is an attack. Select a count repeatedly to cycle through plays. Pairs start two seconds before the set. Player totals jump to the contact.</p>
   <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
   <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
   <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
@@ -99,6 +113,7 @@
     <dt>[ ]</dt><dd>Previous / next rally</dd><dt>, .</dt><dd>Step one frame</dd>
     <dt>R / L</dt><dd>Replay touch / loop rally</dd><dt>B / V</dt><dd>Show boxes / switch box view</dd>
     <dt>A</dt><dd>Follow action list</dd>
+    <dt>G</dt><dd>Game statistics</dd>
     <dt>O</dt><dd>Show or hide ball</dd>
     <dt>H</dt><dd>Show or hide set traces</dd>
     <dt>J / K</dt><dd>Cycle setter / attacker</dd>
