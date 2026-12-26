@@ -119,7 +119,8 @@ def register(registration_directory, protocol, qualification):
         'physicalOwnerFitDirectory': str(fit_directory(registration_directory, by_id[owner]))}
         for key, digest, owner in first_owners(tasks, rows, configurations)]
     owners = [row for row in mappings if row['taskId'] == row['physicalOwnerTaskId']]
-    sources = ['analysis/neural_generalization_reuse.py', 'scripts/register-neural-generalization-reuse.py',
+    sources = ['analysis/neural_generalization_reuse.py', 'analysis/queue_memory.py',
+        'scripts/register-neural-generalization-reuse.py',
         'scripts/reuse-neural-generalization-fit.py', 'scripts/reuse-neural-generalization-inference.py',
         'scripts/audit-neural-generalization-reuse.py',
         'scripts/audit-neural-generalization-numerics.py',

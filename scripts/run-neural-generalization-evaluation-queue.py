@@ -15,6 +15,7 @@ sys.path.insert(0, str(REPO))
 from analysis.neural_generalization_experiment import load_task
 from analysis.neural_generalization_inputs import manifest_rows, verified
 from analysis.neural_recall_sweep import identity, read, require, write_new
+from analysis.queue_memory import check_windows_headroom
 
 
 def resource_gate():
@@ -119,6 +120,7 @@ def main():
                         '--inventory', str(a.inventory), '--original-manifest', str(a.original_manifest), '--precision', precision])
         print(json.dumps({'starting': task['taskId'], 'action': a.action, 'commands': len(commands)}), flush=True)
         for command in commands:
+            check_windows_headroom()
             with (logs/(task['taskId'].replace('/', '__')+'-'+a.action+'.log')).open('a') as log:
                 result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
             require(result.returncode == 0, 'Task stage failed; inspect NAS log: '+task['taskId'])
