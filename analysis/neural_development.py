@@ -206,13 +206,19 @@ def decode(example: Example, scores: np.ndarray, settings: dict[str, Any]) -> li
         rows, _ = decode_probabilities(times, scores[left:right, 0], example.duration, config, 4.0)
         segment_start = max(0.0, float(times[0]) - 0.125)
         segment_end = min(example.duration, float(times[-1]) + 0.125)
+        ordered = settings["boundary"] and np.all(times[1:] >= times[:-1])
         for row in rows:
             start, end = max(segment_start, row.start), min(segment_end, row.end)
             if settings["boundary"]:
                 for channel, boundary in ((1, start), (2, end)):
-                    indices = np.flatnonzero((np.abs(times-boundary) <= 0.75) & (scores[left:right, channel] >= 0.65))
+                    # Bound each scan on sorted grids. Leave a margin so the
+                    # original subtraction still decides exact 0.75 s ties.
+                    lo = times.searchsorted(boundary - 1.) if ordered else 0
+                    hi = times.searchsorted(boundary + 1., side="right") if ordered else len(times)
+                    local = scores[left+lo:left+hi, channel]
+                    indices = np.flatnonzero((np.abs(times[lo:hi]-boundary) <= 0.75) & (local >= 0.65))
                     if len(indices):
-                        peak = indices[int(np.argmax(scores[left:right, channel][indices]))]
+                        peak = lo + indices[int(np.argmax(local[indices]))]
                         value = float(times[peak])
                         if channel == 1:
                             start = value

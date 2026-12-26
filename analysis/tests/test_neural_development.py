@@ -13,6 +13,7 @@ from analysis.neural_development import (
     Example,
     boundary_targets,
     choose_settings,
+    decode,
     fit_model,
     fit_scaler,
     load_examples,
@@ -42,6 +43,19 @@ def example(identifier: str = "example", group: str = "group-a", length: int = 3
 
 
 class NeuralDevelopmentDataTests(unittest.TestCase):
+    def test_boundary_peaks_include_exact_edges_and_prefer_earliest_ties(self) -> None:
+        row = example(length=200)
+        scores = np.zeros((200, 3), np.float32)
+        # Exercise a segment offset after the ignored span and an irregular grid.
+        row.times[120:122] = [29.99, 30.]
+        scores[[116, 120, 121], 1] = [1., .65, .65]
+        scores[[143, 144], 2] = [.75, 1.]
+        settings = dict(smoothing=.5, enter=.5, minimum=1., boundary=True)
+        with patch("analysis.neural_development.decode_probabilities", side_effect=[
+            ([], None), ([Interval(30.5, 35.)], None),
+        ]):
+            self.assertEqual(decode(row, scores, settings), [Interval(29.99, 35.75)])
+
     def test_empty_or_entirely_ignored_training_cannot_fit_scaler(self) -> None:
         row = example()
         row.valid[:] = False

@@ -35,29 +35,20 @@ def hysteresis_mask(
     enter_threshold: float,
     exit_threshold: float,
 ) -> np.ndarray:
-    live = False
-    result = np.zeros(len(probabilities), dtype=bool)
-    for index, probability in enumerate(probabilities):
-        if not live and probability >= enter_threshold:
-            live = True
-        elif live and probability < exit_threshold:
-            live = False
-        result[index] = live
-    return result
+    # Between thresholds, carry the most recent decisive sample forward.
+    # Index zero represents the initial inactive state, including an empty grid.
+    enter = probabilities >= enter_threshold
+    decisive = enter | (probabilities < exit_threshold)
+    latest = np.where(decisive, np.arange(1, len(probabilities) + 1), 0)
+    np.maximum.accumulate(latest, out=latest)
+    return np.concatenate(([False], enter))[latest]
 
 
 def _runs(mask: np.ndarray, value: bool) -> list[tuple[int, int]]:
-    result: list[tuple[int, int]] = []
-    start: int | None = None
-    for index, item in enumerate(mask):
-        if bool(item) == value and start is None:
-            start = index
-        if bool(item) != value and start is not None:
-            result.append((start, index))
-            start = None
-    if start is not None:
-        result.append((start, len(mask)))
-    return result
+    # Each pair of transitions delimits a half-open run, including edge runs.
+    matches = np.asarray(mask, dtype=bool) == value
+    edges = np.flatnonzero(np.diff(matches, prepend=False, append=False)).tolist()
+    return list(zip(edges[::2], edges[1::2]))
 
 
 def clean_mask(
