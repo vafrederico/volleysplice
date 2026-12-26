@@ -35,7 +35,7 @@ How the gate enforces real execution (a zero Gradle exit code alone never passes
 - Forces `:app:prepareNeuralAssets`, `:app:prepareServingAssets`, `:app:testDebugUnitTest`, and the three `preBuild` frozen-JSON checks to execute freshly (`--rerun` plus up-to-date and build-cache reuse disabled on all six mandatory tasks, while other compile tasks can use Gradle's build cache).
 - Writes JUnit XML and task receipts with a unique run ID into a fresh ignored directory under `android/build/regression-gate`.
 - Rejects missing, duplicate, skipped, `NO-SOURCE`, cached, up-to-date, failed, or no-work outcomes for the six tasks, plus empty/stale XML, zero executed tests, mismatched counts, or any skipped/failed/errored test cases.
-- Only the synthetic self-tests reuse a small Gradle daemon (one minute idle timeout). They include four negative Gradle projects (empty tests, disabled test task, disabled asset prep, excluded asset prep—all exiting 0, all rejected by the gate), report-tampering fixtures, and a positive JUnit 4.13.2 build-cache probe that deletes compiled classes, restores them from cache, and confirms all six mandatory tasks still run freshly.
+- Only the synthetic self-tests reuse a small Gradle daemon (256 MiB heap, 15-second idle timeout). They include four negative Gradle projects (empty tests, disabled test task, disabled asset prep, excluded asset prep—all exiting 0, all rejected by the gate), report-tampering fixtures, and a positive JUnit 4.13.2 build-cache probe that deletes compiled classes, restores them from cache, and confirms all six mandatory tasks still run freshly.
 - This gate does not build APKs, run devices, sign, publish, or deploy.
 
 ## Test review

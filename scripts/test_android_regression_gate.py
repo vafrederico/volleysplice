@@ -130,7 +130,7 @@ class PinnedGradleFalseSuccessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=parent) as temporary:
             project = Path(temporary).resolve()
             (project / "settings.gradle").write_text("rootProject.name = 'cached-gate-probe'\ninclude ':app'\n")
-            (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=60000\n")
+            (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=15000\n")
             app = project / "app"
             sources = app / "src" / "test" / "java"
             sources.mkdir(parents=True)
@@ -195,7 +195,7 @@ tasks.register('testDebugUnitTest', Test) {
                 project = Path(temporary).resolve()
                 self.assertTrue(project.is_relative_to(parent.resolve()))
                 (project / "settings.gradle").write_text("rootProject.name = 'gate-probe'\ninclude ':app'\n")
-                (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=60000\n")
+                (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=15000\n")
                 app = project / "app"
                 app.mkdir()
                 (app / "build.gradle").write_text("""
