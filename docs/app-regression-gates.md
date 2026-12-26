@@ -44,6 +44,8 @@ How the gate enforces real execution (a zero Gradle exit code alone never passes
 - Self-tests include four negative Gradle projects (empty tests, disabled test task, disabled asset prep, excluded asset prep—all exiting 0, all rejected by the gate), report-tampering fixtures, and a positive JUnit 4.13.2 build-cache probe that deletes compiled classes, restores them from cache, and confirms all six mandatory tasks still run freshly.
 - This gate does not build APKs, run devices, sign, publish, or deploy.
 
+The six self-test builds can share a 256 MiB heap Gradle daemon with a 15-second idle timeout. Each probe still uses fresh task receipts and reports. The app gate keeps its separate single-use JVM.
+
 ## Forgejo setup and security
 
 - **Pinned fully qualified actions:** All actions use full URLs (short names depend on the host mirror; see [Forgejo action resolution](https://forgejo.org/docs/v16.0/user/actions/actions/#using-actions)), matching existing workflows plus commit-pinned `setup-node` (Node 24). When running GitHub-oriented `actionlint`, normalize URL prefixes in a temp copy and still check the raw Forgejo YAML. Avoids GitHub-only artifact wrappers and release environments.

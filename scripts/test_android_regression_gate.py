@@ -157,12 +157,12 @@ tasks.register('testDebugUnitTest', Test) {
     dependsOn 'verifySuppressionAsset', 'verifyServingSideAsset', 'verifySideSwitchAsset'
 }
 ''')
-            self.assertEqual(gate.run_gate(project, wrapper)["tests"], 1)
+            self.assertEqual(gate.run_gate(project, wrapper, reuse_probe_daemon=True)["tests"], 1)
             # Remove only this temporary project's outputs, retaining Gradle's
             # build cache. The next run must restore compilation, not test results.
             self.assertTrue(app.resolve().is_relative_to(parent.resolve()))
             shutil.rmtree(app / "build")
-            self.assertEqual(gate.run_gate(project, wrapper)["tests"], 1)
+            self.assertEqual(gate.run_gate(project, wrapper, reuse_probe_daemon=True)["tests"], 1)
             logs = [(path / "gradle.log").read_text(encoding="utf-8")
                     for path in sorted((project / "build" / "regression-gate").glob("jvm-*"),
                                        key=lambda path: path.stat().st_mtime_ns)]
@@ -210,7 +210,7 @@ tasks.register('testDebugUnitTest', Test) {
                     '<testcase name="previous"/></testsuite>'
                 )
                 with self.assertRaisesRegex(gate.GateFailure, expected):
-                    gate.run_gate(project, wrapper)
+                    gate.run_gate(project, wrapper, reuse_probe_daemon=True)
                 log = next((project / "build" / "regression-gate").glob("jvm-*/gradle.log")).read_text(encoding="utf-8")
                 self.assertIn("BUILD SUCCESSFUL", log)
                 self.assertIn("NO-SOURCE" if name != "disabled-test" else "SKIPPED", log)
