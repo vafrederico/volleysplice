@@ -117,24 +117,34 @@ def load_image_indexes():
 
 def training_arrays(rows, images, teachers):
     counts = Counter(r.example.group for r in rows)
-    pixels, targets, weights, membership = [], [], [], []
+    # The registered membership fixes the output length. Fill one fold buffer
+    # directly from the mapped frames instead of retaining a second pixel pool.
+    total = sum(len(images[r.example.id]['contract']['teachingIndexes']) for r in rows)
+    pixels = np.empty((total, 3, 224, 224), dtype=np.uint8)
+    cursor = 0
+    targets, weights, membership = [], [], []
     for row in rows:
         e = row.example
         image, teacher = images[e.id], teachers[e.id]
         require(image['sourceGroup'] == e.group, 'Distillation source group mismatch')
-        timing = np.load(verify_once(image['arrays']['timing']), allow_pickle=False)
-        indexes = timing['teaching_indexes']
+        with np.load(verify_once(image['arrays']['timing']), allow_pickle=False) as timing:
+            indexes = timing['teaching_indexes']
         require(indexes.tolist() == image['contract']['teachingIndexes'], 'Teaching membership changed')
-        array = np.load(verify_once(image['arrays']['images224']), mmap_mode='r')
+        array = np.load(verify_once(image['arrays']['images224']), mmap_mode='r', allow_pickle=False)
+        require(array.dtype == np.uint8 and array.shape[1:] == pixels.shape[1:], 'Bad teaching pixels')
+        require(indexes.ndim == 1 and len(indexes) and np.issubdtype(indexes.dtype, np.integer)
+                and np.all((indexes >= 0) & (indexes < len(array))), 'Invalid teaching indexes')
         target = np.load(verify_once(teacher['output']), allow_pickle=False)
         require(target.shape == (len(indexes), 10, 384) and np.isfinite(target).all(), 'Bad teacher values')
-        pixels.append(array[indexes].copy())
+        for index in indexes:
+            pixels[cursor] = array[index]
+            cursor += 1
         targets.append(target)
         weights.extend([1./(counts[e.group]*len(indexes))]*len(indexes))
         membership.append({'id': e.id, 'group': e.group, 'frameIndexes': indexes.tolist(),
                            'teacher': teacher['output'], 'image': image['arrays']['images224']})
-        timing.close()
-    return np.concatenate(pixels), np.concatenate(targets), np.asarray(weights, np.float32), membership
+    require(cursor == total, 'Teaching frame count changed')
+    return pixels, np.concatenate(targets), np.asarray(weights, np.float32), membership
 
 
 def fit_student(rows, excluded, images, teachers, seed, directory, digest, device):

@@ -22,6 +22,32 @@ def row(identifier='a', group='g', tier='exact'):
 
 
 class DistillationTests(unittest.TestCase):
+    def test_fold_buffer_preserves_pixel_order_target_pairing_and_group_weights(self):
+        rows = [row('a'), row('b'), row('c', 'other')]
+        images, teachers = {}, {}
+        with tempfile.TemporaryDirectory() as folder:
+            for i, item in enumerate(rows):
+                key = item.example.id
+                indexes = [2, 0] if i == 0 else [1]
+                timing, pixels, target = [Path(folder) / (key + suffix)
+                                          for suffix in ('.npz', '.npy', '-target.npy')]
+                np.savez(timing, teaching_indexes=indexes)
+                frames = np.arange(3, dtype=np.uint8) + 10*i
+                np.save(pixels, np.broadcast_to(frames[:, None, None, None], (3, 3, 224, 224)))
+                np.save(target, np.broadcast_to(frames[indexes, None, None], (len(indexes), 10, 384)).astype(np.float32))
+                images[key] = {'sourceGroup': item.example.group, 'contract': {'teachingIndexes': indexes},
+                               'arrays': {'timing': identity(timing), 'images224': identity(pixels)}}
+                teachers[key] = {'output': identity(target)}
+            pixels, targets, weights, membership = study.training_arrays(rows, images, teachers)
+            self.assertEqual(pixels.dtype, np.uint8)
+            np.testing.assert_array_equal(pixels[:, 0, 0, 0], [2, 0, 11, 21])
+            np.testing.assert_array_equal(targets[:, 0, 0], pixels[:, 0, 0, 0])
+            np.testing.assert_array_equal(weights, [.25, .25, .5, 1.])
+            self.assertEqual([m['frameIndexes'] for m in membership], [[2, 0], [1], [1]])
+            images['a']['contract']['teachingIndexes'] = [0, 2]
+            with self.assertRaisesRegex(ValueError, 'Teaching membership changed'):
+                study.training_arrays(rows, images, teachers)
+
     def test_pixel_roundtrip_preserves_exact_normalized_input_and_letterbox(self):
         rng = np.random.default_rng(2)
         for shape in ((23, 51, 3), (57, 21, 3), (32, 32, 3)):
