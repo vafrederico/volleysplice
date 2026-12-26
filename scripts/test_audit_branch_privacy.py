@@ -1,15 +1,58 @@
 """Check the narrow public-license exception without storing private test values."""
 import hashlib
+import io
+import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 
 AUDIT = runpy.run_path(str(Path(__file__).with_name("audit-branch-privacy.py")))
 CATEGORIES = AUDIT["categories"]
 SOURCE_PATH = "android/app/src/main/java/com/volleycut/nativeanalysis/EditorActivity.kt"
+
+
+class RevisionAuditTest(unittest.TestCase):
+    def test_batch_scans_committed_blobs_in_path_order_including_duplicate_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgSign=false", *args], cwd=root, check=True, capture_output=True)
+
+            git("init")
+            (root / "old").write_bytes(b"flagged-token")
+            git("add", ".")
+            git("commit", "-m", "base")
+            (root / "old").unlink()
+            paths = ["a space", "duplicate", "renamed-\u00e9"]
+            for name in paths:
+                (root / name).write_bytes(b"flagged-token")
+            (root / "empty").touch()
+            git("add", "-A")
+            git("commit", "-m", "snapshot")
+            (root / "duplicate").write_bytes(b"clean working copy")
+            (root / "ledger.json").write_text(json.dumps({"denyTokens": ["flagged-token"]}))
+            result = subprocess.run(
+                [sys.executable, AUDIT["__file__"], "--base", "HEAD~1", "--revision", "HEAD",
+                 "--ledger", "ledger.json", "--output", "report.json", "--history"],
+                cwd=root, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            report = json.loads((root / "report.json").read_text(encoding="utf8"))
+            self.assertEqual(report["filesInspected"], 4)
+            self.assertEqual([f["file"] for f in report["workingTreeFindings"]], paths)
+
+    def test_batch_read_fails_closed(self):
+        for response in (b"abc missing\n", b"def blob 0\n\n", b"abc blob 4\nx"):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                AUDIT["read_object"](Mock(stdin=io.BytesIO(), stdout=io.BytesIO(response)), "abc")
 
 
 class PublicLegalUrlTest(unittest.TestCase):
