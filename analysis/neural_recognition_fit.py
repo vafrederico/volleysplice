@@ -32,7 +32,11 @@ def fit_scaler(rows, config):
     mean, scale = base.fit_scaler([r.example for r in rows])
     indexes = scalar_indexes(config)
     if len(indexes):
-        values = np.concatenate([r.example.values[r.example.valid][:, indexes] for r in rows])
+        # Gather only the scalar columns. Keep the original column-major
+        # reduction order without copying thousands of token values per tick.
+        values = np.concatenate([
+            r.example.values[np.flatnonzero(r.example.valid), indexes[:, None]].T for r in rows
+        ])
         mean = np.concatenate((mean, values.mean(0, dtype=np.float64).astype(np.float32)))
         scale = np.concatenate((scale, np.maximum(values.std(0, dtype=np.float64), 1e-4).astype(np.float32)))
     return mean, scale

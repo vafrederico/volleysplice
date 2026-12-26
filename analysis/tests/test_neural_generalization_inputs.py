@@ -27,6 +27,33 @@ class GeneralizedInputTests(unittest.TestCase):
         self.times = np.arange(8, dtype=np.float64)/4
         self.values = np.arange(8*104, dtype=np.float32).reshape(8, 104)
 
+    def test_visual_attachment_preserves_feature_order_and_grid_alignment(self):
+        with patch.object(inputs, 'load_av', return_value=(self.times, self.values, 2.)):
+            e = inputs.example_from_row(row(), {}, inference=True)
+        with tempfile.TemporaryDirectory() as folder:
+            for stride in (1, 2):
+                times = self.times[::stride] + (.125 if stride == 2 else 0.)
+                tokens = np.random.default_rng(4).normal(size=(len(times), 10, 384)).astype(np.float16)
+                path = Path(folder) / f'dino-{stride}.npz'
+                np.savez(path, timestamps=times, tokens=tokens)
+                ref = {'path': str(path), 'sha256': inputs.sha(path)}
+                actual = inputs.attach_visual(e, {'dino': ref}, 'dino')
+                expected = np.repeat(tokens, stride, axis=0).reshape(8, -1)
+                self.assertEqual(actual.values.dtype, np.float32)
+                np.testing.assert_array_equal(actual.values, np.column_stack((self.values, expected)))
+
+            path = Path(folder) / 'student.npz'
+            times = self.times[::2]
+            tokens = np.random.default_rng(5).normal(size=(4, 4, 576)).astype(np.float16)
+            quality = np.arange(24, dtype=np.float32).reshape(4, 6)
+            np.savez(path, timestamps=times, tokens=tokens, quality=quality, selected_presentation_times=times)
+            receipt = {'id': e.id, 'sourceGroup': e.group, 'output': {'path': str(path), 'sha256': inputs.sha(path)}}
+            actual = inputs.attach_visual(e, {}, 'distilled', student_features={e.id: receipt})
+            expected = np.column_stack((self.values, tokens.repeat(2, axis=0).reshape(8, -1),
+                                        quality.repeat(2, axis=0), self.times % .5, np.ones(8)))
+            self.assertEqual(actual.values.dtype, np.float32)
+            np.testing.assert_array_equal(actual.values, expected)
+
     def test_roles_reject_eval_only_and_protected_fitting(self):
         source = row()
         source['eligibleRoles'] = ['infer', 'evaluate']
