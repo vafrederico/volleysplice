@@ -377,14 +377,18 @@ function prepareSets(){
   const layer=$('setPaths');
   layer.replaceChildren();
   setTraces=[];
+  const pairs=[];
   for(const e of game.events){
-    if(!game.ball||e.a!=='set')continue;
+    if(e.a!=='set')continue;
     const next=game.events[e.index+1];
     const sameRally=next?.group===e.group && next.a!=='serve';
+    const attacker=sameRally && next.a==='attack'?next.p:'none';
+    // A missing ball track suppresses the trace, not the predicted pairing.
+    if(attacker!=='none')pairs.push({start:e.f,setter:e.p,attacker});
+    if(!game.ball)continue;
     // A set outside a labeled rally may still have tracked ball samples.
     const limit=e.group.core?e.group.end:Math.min(next?.f??game.frames-1,e.group.hi);
     const end=sameRally?next.f:Math.min(limit,e.f+3*game.fps);
-    const attacker=sameRally && next.a==='attack'?next.p:'none';
     const path=document.createElementNS(layer.namespaceURI,'path');
     layer.append(path);
     setTraces.push({start:e.f,end,setter:e.p,attacker,path,until:null});
@@ -400,6 +404,65 @@ function prepareSets(){
   $('sets').disabled=!setTraces.length;
   if(!setTraces.length)set('sets',false);
   $('setFilters').hidden=!pressed('sets');
+  drawStats(pairs);
+}
+function drawStats(pairs){
+  const players=[...new Set([...(game.tracks?.players??[]),...game.events.map(e=>e.p)])].sort();
+  const sets=game.events.filter(e=>e.a==='set');
+  const attacks=game.events.filter(e=>e.a==='attack');
+  const count=(n,label)=>n+' '+label+(n===1?'':'s');
+  $('setTotal').textContent=count(sets.length,'set');
+  $('attackTotal').textContent=count(attacks.length,'attack');
+  $('pairCount').textContent=count(pairs.length,'pair');
+  const table=$('matrix');
+  table.replaceChildren();
+  table.classList.toggle('largeRoster',players.length>8);
+  const header=(row,label,scope)=>{
+    const th=document.createElement('th');
+    th.scope=scope;
+    th.textContent=label;
+    row.append(th);
+    return th;
+  };
+  const head=table.createTHead().insertRow();
+  header(head,'From','col');
+  for(const player of players)header(head,player,'col');
+  header(head,'Sets','col').dataset.action='set';
+  const body=table.createTBody();
+  const foot=table.createTFoot().insertRow();
+  header(foot,'Attacks','row').dataset.action='attack';
+  const cell=(row,items,label,action)=>{
+    const td=row.insertCell();
+    if(!items.length){
+      td.textContent='0';
+      return;
+    }
+    let index=0;
+    const title=label+' · '+items.length+' · '+(action?'Jump to contact':'Seek 2 seconds before set');
+    const b=button(String(items.length),'',title,()=>{
+      if(action)jump(items[index]);
+      else seekSet(items[index]);
+      index=(index+1)%items.length;
+    });
+    if(action)b.dataset.action=action;
+    else b.dataset.pairs=items.length;
+    td.append(b);
+  };
+  for(const setter of players){
+    const row=body.insertRow();
+    header(row,setter,'row');
+    const from=pairs.filter(p=>p.setter===setter);
+    for(const attacker of players){
+      cell(row,from.filter(p=>p.attacker===attacker),'Setter '+setter+' → Attacker '+attacker);
+    }
+    cell(row,sets.filter(e=>e.p===setter),'Player '+setter+' sets','set');
+    cell(foot,attacks.filter(e=>e.p===setter),'Player '+setter+' attacks','attack');
+  }
+  foot.insertCell();
+  const cells=table.querySelectorAll('[data-pairs]');
+  const peak=Math.max(1,...Array.from(cells,b=>Number(b.dataset.pairs)));
+  for(const b of cells)b.style.setProperty('--level',(24+76*b.dataset.pairs/peak)+'%');
+  $('matrixScroll').scrollTo(0,0);
 }
 function setPath(start,end){
   const ball=game.ball;
@@ -680,6 +743,12 @@ $('replay').onclick=()=>{
   if(film.paused)play();
 };
 $('who').onchange=$('what').onchange=drawList;
+$('toggleStats').onclick=()=>{
+  const panel=$('statsPanel');
+  panel.hidden=!panel.hidden;
+  $('toggleStats').setAttribute('aria-expanded',String(!panel.hidden));
+  follow();
+};
 $('follow').onclick=()=>{set('follow',!pressed('follow'));follow();};
 $('list').onwheel=$('list').ontouchmove=()=>set('follow',false);
 $('help').onclick=()=>$('guide').showModal();
@@ -688,7 +757,8 @@ document.addEventListener('keydown',e=>{
   if(e.altKey||e.ctrlKey||e.metaKey||$('guide').open)return;
   if(e.target.matches('select,input')&&['ArrowLeft','ArrowRight',' '].includes(e.key))return;
   const key=e.key.toLowerCase();
-  const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow',o:'ball','?':'help'};
+  if(e.key===' '&&e.target.closest('#stats button'))return;
+  const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow',o:'ball',g:'toggleStats','?':'help'};
   if(key==='h'){
     if(!e.repeat)$('sets').click();
   }else if((key==='j'||key==='k')&&pressed('sets')){

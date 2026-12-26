@@ -137,6 +137,40 @@ aside{grid-column:2;grid-row:1/4;min-height:0;border-left:1px solid var(--line);
 .initial{display:grid;place-items:center;flex:none;font-size:13px;font-weight:600;border:1px solid #414141;background:#1c1c1c;width:26px;height:26px;border-radius:6px}
 .summary .initial{width:45px;height:45px;color:#111;background:var(--action);font-size:22px;border:0;border-radius:10px}
 .meta{display:block;font-weight:400}
+#stats{border-bottom:1px solid var(--line);flex:none;min-width:0;container-type:inline-size}
+#toggleStats{width:100%;height:44px;padding:0 var(--edge);border-radius:0;font:inherit;letter-spacing:inherit;gap:10px;outline-offset:-3px}
+#toggleStats span{font-size:12px;letter-spacing:0;font-weight:500}
+#setTotal{margin-left:auto}
+#toggleStats[aria-expanded=true] svg{transform:rotate(180deg)}
+#stats [data-action]{color:var(--action)}
+#statsPanel{padding:0 max(8px, var(--edge) - 10px) 12px;font-size:12px}
+#statsPanel .line,#statsNote{margin:0 10px;color:var(--dim)}
+#pairCount{margin-left:auto}
+#matrixScroll{max-height:clamp(207px,calc(100dvh - 525px),440px);overflow:auto;margin:6px 0;scrollbar-width:thin;scrollbar-color:#555 transparent;scroll-padding:28px 40px 28px 52px}
+#matrix{width:100%;border-spacing:2px;line-height:1}
+#matrix :is(td,th){padding:0;text-align:center;height:25px;min-width:22px}
+#matrix th{font-weight:600}
+#matrix td{background:#171717;color:#888;border-radius:3px}
+#matrix button{width:100%;height:100%;padding:0 2px;border-radius:3px;font:inherit;font-weight:600;outline-offset:-2px}
+#matrix [data-pairs]{background:color-mix(in srgb,#137566 var(--level),#171717);color:white}
+#matrix button:is(:hover,:focus-visible){outline:2px solid white}
+#matrix :is(thead,tfoot) tr>*,
+#matrix tr>:first-child,#matrix tbody tr>:last-child{position:sticky;z-index:1;background:#050505}
+#matrix thead th{top:0}
+#matrix tfoot tr>*{bottom:0}
+#matrix tr>:first-child{left:0;text-align:left;padding:0 4px}
+#matrix tr>:last-child{right:0;min-width:34px}
+#matrix :is(thead,tfoot) tr>:is(:first-child,:last-child){z-index:2}
+#matrix tbody tr:hover th,#matrix tbody tr:focus-within th{color:var(--accent)}
+@container (max-width:402px){
+  #matrix.largeRoster{border-spacing:1px 2px}
+  #matrix.largeRoster :is(td,th){min-width:17px}
+  #matrix.largeRoster tr>:first-child{padding:0 2px}
+  #matrix.largeRoster button{padding:0}
+}
+@container (max-width:340px){
+  #matrix.largeRoster{font-size:11px}
+}
 #log{display:flex;flex-direction:column;min-height:0}
 #log>.line{padding:16px var(--edge) 10px}
 #filters{padding:0 var(--edge) 14px}
@@ -168,7 +202,9 @@ dd{margin:0}
   #latest{order:1;padding:6px var(--edge);display:flex;align-items:center;gap:15px}
   #latest .line{display:block}#latest h2{font-size:12px}#replay{padding:0}#detail{margin:0}
   .summary strong{font-size:16px}.summary .initial{width:32px;height:32px;font-size:16px}
-  #focus{order:2}#density{order:3}#log>.line,#filters,#list{order:4}
+  #focus{order:2}#density{order:3}#stats,#log>.line,#filters,#list{order:4}
+  #matrixScroll{max-height:none}
+  #matrix :is(td,th){height:32px;min-width:30px}
   #list{max-height:60dvh;overscroll-behavior:auto}
   #map{column-gap:1px}#map span{padding-right:4px}
 }
