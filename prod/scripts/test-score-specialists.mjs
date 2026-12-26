@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Exercise the real shared coordinator and partial-output/cancellation contract,
 // substituting only frame sampling and the individual specialist evaluations.
 const harness = { samples: 0, stages: [], fail: null, planFail: [], planGate: null, schedules: [] };
 globalThis.__specialistCoordinatorHarness = harness;
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, optimizeDeps: { noDiscovery: true, entries: [] },
-  server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+const server = await createTestServer({
   plugins: [{ name: "synthetic-specialist-evaluation", transform(_code, id) {
     if (id.endsWith("/on-device/tracking-inference.ts")) return `
       export async function inferTracking(media, roi, request, bounds, signal) {

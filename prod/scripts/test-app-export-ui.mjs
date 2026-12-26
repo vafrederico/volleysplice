@@ -1,21 +1,18 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { receiveMessageOnPort } from "node:worker_threads";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Real App, RallyDesk, project persistence and export queue. Only media opening
 // and encoding are controlled boundaries. Held encoding keeps later requests queued
 // while source, project lifetime and deletion races exercise real App/store code.
 const probe = { exports: [], nextExport: null };
 globalThis.__appExportProbe = probe;
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
+const server = await createTestServer({
   base: "/editor/",
-  server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
   plugins: [{ name: "export-boundaries", enforce: "pre", transform(_code, id) {
     if (id.endsWith("/src/lib/on-device/media.ts")) return `
       export async function openLocalMedia() {

@@ -9,6 +9,7 @@
     "predev": "npm run prepare-assets",
     "dev": "vite --host 0.0.0.0",
     "check": "tsc --noEmit",
+    "test:ci": "node --test --test-concurrency=3 \"scripts/test-*-ui.mjs\" scripts/test-export-encoders.mjs scripts/test-review-persistence.mjs scripts/test-score-specialists.mjs scripts/test-score-specialist-runtime.mjs scripts/test-player-models.mjs",
     "test:youtube-ui": "node scripts/test-youtube-chapters-ui.mjs",
     "test:inference-ui": "node scripts/test-inference-progress-ui.mjs",
     "test:app-export": "node --experimental-strip-types scripts/test-export-encoders.mjs && node scripts/test-app-export-ui.mjs",

@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 
 // Load the real component without listening on a port or serving the app.
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false }, appType: "custom",
-});
+const server = await createTestServer();
 const dom = new JSDOM('<div id="root"></div>');
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
 const root = createRoot(document.getElementById("root"));

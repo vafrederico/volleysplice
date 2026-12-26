@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 import { JSDOM } from "jsdom";
 import { recoveryFixture } from "./score-recovery-fixtures.mjs";
 
@@ -9,11 +8,7 @@ import { recoveryFixture } from "./score-recovery-fixtures.mjs";
 // synthetic candidates avoid decoding frames or running OpenCV/GPU operations.
 // Only asset transport and OpenCV's browser script events are simulated.
 async function withRuntime(test, { cvReady = true } = {}) {
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)), configFile: false,
-    optimizeDeps: { noDiscovery: true, entries: [] },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
-  });
+  const server = await createTestServer();
   const dom = new JSDOM(cvReady ? '<script data-volleycut-opencv="true"></script>' : "", { url: "https://example.test/" });
   const previous = { fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document };
   globalThis.window = dom.window; globalThis.document = dom.window.document;

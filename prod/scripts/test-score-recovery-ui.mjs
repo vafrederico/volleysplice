@@ -1,19 +1,16 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { IDBFactory } from "fake-indexeddb";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { createServer } from "vite";
+import { createTestServer } from "./ui-test-server.mjs";
 import { recoveryFixture, servingFixture, switchFixture } from "./score-recovery-fixtures.mjs";
 
 // Real App -> ReadyProjectEditor -> useDesignReview -> RallyDesk, with only
 // source decoding and GPU inference stubbed. No media, browser server or port.
 const harness = { requests: [], rallyRuns: 0, evidenceRuns: 0, opened: 0, disposed: 0, behavior: null };
 globalThis.__scoreRecoveryHarness = harness;
-const server = await createServer({
-  root: fileURLToPath(new URL("..", import.meta.url)),
-  server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+const server = await createTestServer({
   plugins: [{ name: "synthetic-inference", enforce: "pre", transform(_code, id) {
     if (id.endsWith("/src/lib/on-device/media.ts")) return `
       export async function openLocalMedia(file) {

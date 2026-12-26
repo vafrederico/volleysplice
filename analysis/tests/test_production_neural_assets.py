@@ -57,14 +57,14 @@ class ProductionNeuralAssetsTest(unittest.TestCase):
             original.mkdir(parents=True)
             config = self.config()
             (original / "mobile-large-pipeline.json").write_text(json.dumps(config), encoding="utf8")
-            (original / "mobile-large-encoder-fp32.onnx").write_bytes(b"changed encoder")
+            (original / "mobile-large-encoder-fp32.onnx").write_bytes(b"broken encoder")
             (original / "mobile-large-tcn-dynamic-fp32.onnx").write_bytes(b"head")
             entry = dict(name="encoder.onnx", sha256=assets.digest(b"frozen encoder"), sizeBytes=len(b"frozen encoder"))
-            manifest = dict(schemaVersion=1, defaultVariant="high-f1", variants={
+            manifest = dict(schemaVersion=1, defaultVariant="high-recall", variants={
                 "high-recall": dict(directory="recall", files=dict(encoder=entry)),
             })
             (manifests / "android-manifest.json").write_text(json.dumps(manifest), encoding="utf8")
-            with patch.object(assets, "REPOSITORY", repository), self.assertRaisesRegex(ValueError, "identity"):
+            with patch.object(assets, "REPOSITORY", repository), self.assertRaisesRegex(ValueError, "android/recall/encoder identity"):
                 assets.prepare(root / "private", root / "output")
             self.assertFalse((root / "output/android/rally-models/manifest.json").exists())
 

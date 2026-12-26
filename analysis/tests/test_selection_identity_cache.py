@@ -44,13 +44,17 @@ class IdentityCacheTests(unittest.TestCase):
 
     def test_preserved_size_mtime_content_mutation_fails_via_ctime(self):
         cache = cachelib.IdentityCache(); cache.begin(); cache.digest(self.path); cache.finish()
-        before = self.path.stat()
-        self.path.write_bytes(b'x'*before.st_size)
-        os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
-        self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
-        self.assertNotEqual(self.path.stat().st_ctime_ns, before.st_ctime_ns)
+        # Some filesystems coalesce rapid writes into one timestamp tick.
+        # Change only ctime in the observed signature, keeping the real rehash.
+        before = cachelib.signature(self.path)
+        replacement = b'x' * before['size']
+        self.path.write_bytes(replacement)
+        changed = {**before, 'ctimeNs': before['ctimeNs'] + 1}
         cache.begin()
-        with self.assertRaisesRegex(ValueError, 'cold rehash'): cache.digest(self.path)
+        with patch.object(cachelib, 'signature', return_value=changed), self.assertRaisesRegex(
+            ValueError, 'cold rehash ' + hashlib.sha256(replacement).hexdigest()
+        ):
+            cache.digest(self.path)
 
     def test_metadata_only_rewrite_is_also_rejected(self):
         cache = cachelib.IdentityCache(); cache.begin(); cache.digest(self.path); cache.finish()
