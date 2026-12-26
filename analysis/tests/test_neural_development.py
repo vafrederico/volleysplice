@@ -93,6 +93,19 @@ class NeuralDevelopmentDataTests(unittest.TestCase):
             observed[ticks] += mask
         np.testing.assert_array_equal(observed, supervision_mask(row))
 
+    def test_dino_halos_share_storage_and_stop_at_ignored_ticks(self) -> None:
+        row = example(length=400)
+        row.values = np.broadcast_to(np.arange(400, dtype=np.float32)[:, None], (400, 3944))
+        chunks = training_chunks([row], np.zeros(104), np.ones(104), "dino_tcn")
+        self.assertEqual(len(chunks), 4)
+        for (values, targets, mask, _), (left, right) in zip(chunks, [(0, 100), (104, 294), (170, 400), (298, 400)]):
+            self.assertEqual(values.dtype, np.float32)
+            np.testing.assert_array_equal(values[:, 104:], row.values[left:right, 104:])
+            np.testing.assert_array_equal(targets, row.targets[left:right])
+            self.assertEqual(len(mask), right - left)
+        self.assertTrue(np.shares_memory(chunks[1][0], chunks[2][0]))
+        self.assertFalse(np.shares_memory(chunks[1][2], chunks[2][2]))
+
     def test_sampling_weights_give_equal_mass_to_groups_with_unequal_recordings(self) -> None:
         first = example("first", "a", 33)
         second = example("second", "a", 400)
