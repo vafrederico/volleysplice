@@ -157,7 +157,10 @@ def attach_visual(example, features, family, precision='fp32', student_features=
         left = np.maximum(right-1, 0)
         nearest = np.where(abs(times[left]-example.times) <= abs(times[right]-example.times), left, right)
         require(np.max(abs(times[nearest]-example.times)) <= .125+1e-8, 'DINO timeline does not cover AV ticks')
-        extra = tokens[nearest].reshape(len(example.times), -1)
+        # The common one-to-one grid needs no gather. Keep the nearest-time
+        # selection for shifted grids and repeated samples.
+        selected = tokens if np.array_equal(nearest, np.arange(len(tokens))) else tokens[nearest]
+        extra = (selected.reshape(len(example.times), -1),)
     else:
         if family == 'distilled':
             require(student_features is not None and example.id in student_features, 'Missing fold-specific student features')
@@ -172,7 +175,8 @@ def attach_visual(example, features, family, precision='fp32', student_features=
                     and np.isfinite(tokens).all() and np.isfinite(quality).all() and np.isfinite(pts).all(), 'Invalid student cache')
             require(times.dtype == np.float64 and len(times) and np.isfinite(times).all()
                     and np.all(np.diff(times) > 0), 'Invalid student timestamps')
-            cache = mobile.MobileVisualCache(Path(reference['path']), times, tokens.astype(np.float32), quality, pts, {})
+            # Alignment only gathers and masks. Widen FP16 once in the final matrix.
+            cache = mobile.MobileVisualCache(Path(reference['path']), times, tokens, quality, pts, {})
         else:
             cache = mobile.load_mobile_visual_cache(verified(features['mobile']))
             require(cache.metadata.get('completed') is True and cache.metadata.get('partialVideo') is False
@@ -180,9 +184,9 @@ def attach_visual(example, features, family, precision='fp32', student_features=
             require(cache.metadata['recordingId'] == example.id, 'Mobile recording identity differs')
         aligned = mobile.align_mobile_features(cache, example.times)
         require(np.all(aligned['available'] == 1), 'Mobile cache leaves AV ticks uncovered')
-        extra = np.concatenate((aligned['tokens'].reshape(len(example.times), -1), aligned['quality'],
-                    aligned['feature_age_seconds'][:, None], aligned['available'][:, None]), axis=1)
-    values = np.concatenate((example.values, extra), axis=1).astype(np.float32)
+        extra = (aligned['tokens'].reshape(len(example.times), -1), aligned['quality'],
+                 aligned['feature_age_seconds'][:, None], aligned['available'][:, None])
+    values = np.concatenate((example.values, *extra), axis=1, dtype=np.float32)
     require(values.shape[1] == (3944 if family == 'dino' else 2416) and np.isfinite(values).all(), 'Invalid attached visual inputs')
     return replace(example, values=values)
 
