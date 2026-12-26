@@ -38,6 +38,11 @@ On the configured Windows/macOS lab (`${VOLLEYCUT_IOS_SSH_HOST}` and `${VOLLEYCU
 ./ios/scripts/build-device.ps1 -Install
 ```
 
+For fast LAN transfers, add `-FastArchive` to `test-core.ps1` or `build-device.ps1`
+(`--fast` when invoking `prepare-source.py` directly). This keeps the gzip
+container and all asset checks but skips compression. The archive is about
+5 MB larger. Keep the default compression on slower links.
+
 - `scripts/prepare-source.py` uploads the source manifest to `${VOLLEYCUT_IOS_REMOTE_PROJECT_ROOT}` and stages legacy models from `android/app/src/main/assets`, neural bundles verified against `models/distilled-large/ios-manifest.json`, licenses, and test inputs into generated `Fixtures/` (never commit `Fixtures/`, recordings, signing files, or build output; checked-in synthetic inputs live under `Tests/Fixtures`—see [provenance](Tests/Fixtures/README.md)).
 - Requires official static OpenCV 4.12.0 at `~/wslmac-dependencies/opencv-4.12.0/opencv2.framework` (`prepare-opencv.ps1` checks its download hash; keep upstream Apache-2.0 notices when distributing). Swift owns reductions, DSP, and models; OpenCV provides color conversion, flow, filtering, phase correlation, and morphology.
 - Run builds, installs, and device tests serially. The Mac lab has no GPU acceleration, so test real-video analysis and export on the physical iPad. See [Testing](TESTING.md).

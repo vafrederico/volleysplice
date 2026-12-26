@@ -10,7 +10,8 @@ const { JSDOM } = require("jsdom");
 const { createServer } = await import(pathToFileURL(require.resolve("vite")).href);
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const server = await createServer({ configFile: false, root: repository,
-  resolve: { alias: { "@": repository } }, server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  resolve: { alias: { "@": repository } }, server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] }, appType: "custom" });
 const dom = new JSDOM('<div id="root"></div>', { url: "https://example.test", pretendToBeVisual: true });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,

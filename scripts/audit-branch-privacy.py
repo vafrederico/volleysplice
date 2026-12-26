@@ -180,6 +180,48 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
+def read_object(process, oid):
+    process.stdin.write(oid.encode("ascii") + b"\n")
+    process.stdin.flush()
+    header = process.stdout.readline().decode("ascii").split()
+    if len(header) != 3 or header[0] != oid:
+        raise ValueError("Cannot read Git object for privacy audit")
+    data = process.stdout.read(int(header[2]))
+    if process.stdout.read(1) != b"\n":
+        raise ValueError("Truncated Git object during privacy audit")
+    return header[1], data
+
+
+def revision_files(comparison):
+    # One destination path per record, including the new side of renames.
+    raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=d", "-z", comparison)
+    fields = iter(raw.split(b"\0")[:-1])
+    blobs = {}
+    for header, path in zip(fields, fields, strict=True):
+        _, mode, _, oid, _ = header.split()
+        if mode != b"160000":  # Gitlinks point into a different repository.
+            blobs[path.decode("utf8", "surrogateescape")] = oid.decode("ascii")
+    with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as process:
+        for path, oid in sorted(blobs.items()):
+            kind, data = read_object(process, oid)
+            if kind != "blob":
+                raise ValueError("Expected a blob for privacy audit")
+            yield path, data
+        process.stdin.close()
+        if process.wait():
+            raise ValueError("Git failed while scanning revision")
+
+
+def working_files(comparison):
+    paths = set(git("diff", "--name-only", comparison).decode().splitlines())
+    paths.update(git("ls-files", "--modified", "--others", "--exclude-standard").decode().splitlines())
+    for path in sorted(paths):
+        source = Path(path)
+        if source.is_file():
+            yield path, source.read_bytes()
+
+
 def categories(text, identities, source_path=None):
     # Apply the same version exception to individual lines and historical blobs.
     text = "\n".join(line for line in text.splitlines()
@@ -211,22 +253,10 @@ def main():
     identities.update(v for v in ledger.get("privateValues", {}).values()
                       if len(v) > 12 and ("/" in v or "\\" in v))
     revision = args.revision or "HEAD"
-    paths = set(git("diff", "--name-only", f"{args.base}...{revision}").decode().splitlines())
-    if not args.revision:
-        paths.update(git("ls-files", "--modified", "--others", "--exclude-standard").decode().splitlines())
+    files = revision_files if args.revision else working_files
     findings = []
     inspected = 0
-    for path in sorted(paths):
-        if args.revision:
-            result = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output=True)
-            if result.returncode:
-                continue  # Deleted path.
-            data = result.stdout
-        else:
-            source = Path(path)
-            if not source.is_file():
-                continue
-            data = source.read_bytes()
+    for path, data in files(f"{args.base}...{revision}"):
         inspected += 1
         scan_text, parse_findings = audit_text(data, path)
         if parse_findings:
@@ -246,16 +276,14 @@ def main():
             for entry in objects:
                 oid = entry.split(" ", 1)[0]
                 object_path = entry.split(" ", 1)[1] if " " in entry else ""
-                process.stdin.write((oid + "\n").encode()); process.stdin.flush()
-                header = process.stdout.readline().decode().split()
-                data = process.stdout.read(int(header[2])); process.stdout.read(1)
+                kind, data = read_object(process, oid)
                 # Commit metadata includes author identities; count separately.
-                if header[1] == "blob":
+                if kind == "blob":
                     scan_text, parse_findings = audit_text(data, object_path)
                     kinds = sorted(set(parse_findings + categories(scan_text, identities, object_path)
                                        + categories(object_path, identities)))
                     if kinds: historical.append({"object": oid, "categories": kinds})
-                elif header[1] == "commit":
+                elif kind == "commit":
                     message = data.decode("utf8", errors="replace").split("\n\n", 1)[-1]
                     kinds = categories(message, identities)
                     if kinds: historical.append({"object": oid, "categories": kinds, "kind": "commit-message"})

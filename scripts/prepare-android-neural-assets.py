@@ -13,9 +13,6 @@ from pathlib import Path
 import shutil
 import tempfile
 
-import onnx
-from onnx import helper
-
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 MANIFESTS = REPOSITORY / "models" / "distilled-large"
@@ -31,6 +28,9 @@ def checked_bytes(path: Path, entry: dict) -> bytes:
 
 
 def native_encoder(web_graph: bytes) -> bytes:
+    import onnx
+    from onnx import helper
+
     model = onnx.load_model_from_string(web_graph)
     nodes = model.graph.node
     matches = [index for index, node in enumerate(nodes)
@@ -71,7 +71,16 @@ def native_encoder(web_graph: bytes) -> bytes:
     return model.SerializeToString()
 
 
-def prepare(output: Path) -> None:
+def encoder_bytes(web_data: bytes, cached: Path, entry: dict, reuse: bool) -> bytes:
+    if reuse and cached.resolve() == cached and cached.is_file():
+        try:
+            return checked_bytes(cached, entry)
+        except (OSError, ValueError):
+            pass  # Rebuild a missing or damaged local copy from the verified web graph.
+    return native_encoder(web_data)
+
+
+def prepare(output: Path, *, reuse: bool = False) -> None:
     output = output.resolve()
     if output == REPOSITORY or REPOSITORY in output.parents:
         raise ValueError("Use an output directory outside the checkout")
@@ -84,6 +93,7 @@ def prepare(output: Path) -> None:
         raise ValueError("Checked-in web and Android model manifests differ")
 
     output.mkdir(parents=True, exist_ok=True)
+    destination = output / "android" / "rally-models"
     with tempfile.TemporaryDirectory(prefix="android-neural-", dir=output) as temporary:
         staged = Path(temporary) / "rally-models"
         for key, android_variant in android_manifest["variants"].items():
@@ -102,7 +112,8 @@ def prepare(output: Path) -> None:
                 if Path(name).name != name:
                     raise ValueError("Unsafe asset name")
                 web_data = checked_bytes(WEB_ASSETS / directory / name, web_entry)
-                native_data = native_encoder(web_data) if component == "encoder" else web_data
+                native_data = (encoder_bytes(web_data, destination / directory / name, android_entry, reuse)
+                               if component == "encoder" else web_data)
                 if (len(native_data) != android_entry["sizeBytes"]
                         or hashlib.sha256(native_data).hexdigest() != android_entry["sha256"]):
                     raise ValueError(f"Pinned Android neural asset differs: {directory}/{name}")
@@ -110,7 +121,6 @@ def prepare(output: Path) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(native_data)
         shutil.copyfile(android_manifest_path, staged / "manifest.json")
-        destination = output / "android" / "rally-models"
         destination.parent.mkdir(parents=True, exist_ok=True)
         if output not in destination.resolve().parents:
             raise ValueError("Android bundle destination escapes the output directory")
@@ -122,8 +132,10 @@ def prepare(output: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reuse", action="store_true",
+                        help="Reuse existing encoders only after verifying their pinned Android hashes")
     args = parser.parse_args()
-    prepare(args.output)
+    prepare(args.output, reuse=args.reuse)
     print("Prepared both pinned Android neural model variants")
 
 

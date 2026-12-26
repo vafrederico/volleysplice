@@ -5,7 +5,8 @@ param(
     [string]$RemoteUser = $env:VOLLEYCUT_IOS_REMOTE_USER,
     [string]$RemoteUid = $env:VOLLEYCUT_IOS_REMOTE_UID,
     [switch]$Install,
-    [switch]$Unsigned
+    [switch]$Unsigned,
+    [switch]$FastArchive
 )
 $ErrorActionPreference = 'Stop'
 if ($Unsigned -and $Install) { throw 'Unsigned builds cannot be installed' }
@@ -29,7 +30,8 @@ if (-not $Unsigned) {
 }
 python "$PSScriptRoot/generate-project.py"
 if ($LASTEXITCODE -ne 0) { throw 'Project generation failed' }
-python "$PSScriptRoot/prepare-source.py" --output "$LabRoot/artifacts/volleysplice-source.tar.gz"
+$archiveOptions = @(if ($FastArchive) { '--fast' })
+python "$PSScriptRoot/prepare-source.py" --output "$LabRoot/artifacts/volleysplice-source.tar.gz" @archiveOptions
 if ($LASTEXITCODE -ne 0) { throw 'Source preparation failed' }
 scp "$LabRoot/artifacts/volleysplice-source.tar.gz" "${SshHost}:volleysplice-source.tar.gz"
 if ($LASTEXITCODE -ne 0) { throw 'Upload failed' }

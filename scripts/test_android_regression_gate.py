@@ -121,6 +121,8 @@ class TaskEvidenceGateTest(unittest.TestCase):
 
 
 class PinnedGradleFalseSuccessTest(unittest.TestCase):
+    # Only the six synthetic builds share a small JVM. Each still runs the
+    # actual gate with fresh task receipts and its own report directory.
     def test_cached_compilation_still_runs_tests_and_all_asset_checks(self):
         parent = gate.REPOSITORY / "android" / "build" / "regression-probes"
         parent.mkdir(parents=True, exist_ok=True)
@@ -128,15 +130,19 @@ class PinnedGradleFalseSuccessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=parent) as temporary:
             project = Path(temporary).resolve()
             (project / "settings.gradle").write_text("rootProject.name = 'cached-gate-probe'\ninclude ':app'\n")
-            (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\n")
+            (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=15000\n")
             app = project / "app"
             sources = app / "src" / "test" / "java"
             sources.mkdir(parents=True)
             (sources / "FreshExecutionTest.java").write_text('''
 import org.junit.Test;
-import static org.junit.Assert.assertTrue;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import static org.junit.Assert.assertEquals;
 public class FreshExecutionTest {
-    @Test public void executes() { assertTrue(System.nanoTime() > 0); }
+    @Test public void assetsWerePrepared() throws Exception {
+        assertEquals("verified again", Files.readString(Paths.get("build/verifyServingSideAsset.txt")));
+    }
 }
 ''')
             (app / "build.gradle").write_text('''
@@ -157,12 +163,12 @@ tasks.register('testDebugUnitTest', Test) {
     dependsOn 'verifySuppressionAsset', 'verifyServingSideAsset', 'verifySideSwitchAsset'
 }
 ''')
-            self.assertEqual(gate.run_gate(project, wrapper, reuse_probe_daemon=True)["tests"], 1)
+            self.assertEqual(gate.run_gate(project, wrapper, reuse_daemon=True)["tests"], 1)
             # Remove only this temporary project's outputs, retaining Gradle's
             # build cache. The next run must restore compilation, not test results.
             self.assertTrue(app.resolve().is_relative_to(parent.resolve()))
             shutil.rmtree(app / "build")
-            self.assertEqual(gate.run_gate(project, wrapper, reuse_probe_daemon=True)["tests"], 1)
+            self.assertEqual(gate.run_gate(project, wrapper, reuse_daemon=True)["tests"], 1)
             logs = [(path / "gradle.log").read_text(encoding="utf-8")
                     for path in sorted((project / "build" / "regression-gate").glob("jvm-*"),
                                        key=lambda path: path.stat().st_mtime_ns)]
@@ -189,7 +195,7 @@ tasks.register('testDebugUnitTest', Test) {
                 project = Path(temporary).resolve()
                 self.assertTrue(project.is_relative_to(parent.resolve()))
                 (project / "settings.gradle").write_text("rootProject.name = 'gate-probe'\ninclude ':app'\n")
-                (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\n")
+                (project / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx256m\norg.gradle.daemon.idletimeout=15000\n")
                 app = project / "app"
                 app.mkdir()
                 (app / "build.gradle").write_text("""
@@ -210,7 +216,7 @@ tasks.register('testDebugUnitTest', Test) {
                     '<testcase name="previous"/></testsuite>'
                 )
                 with self.assertRaisesRegex(gate.GateFailure, expected):
-                    gate.run_gate(project, wrapper, reuse_probe_daemon=True)
+                    gate.run_gate(project, wrapper, reuse_daemon=True)
                 log = next((project / "build" / "regression-gate").glob("jvm-*/gradle.log")).read_text(encoding="utf-8")
                 self.assertIn("BUILD SUCCESSFUL", log)
                 self.assertIn("NO-SOURCE" if name != "disabled-test" else "SKIPPED", log)

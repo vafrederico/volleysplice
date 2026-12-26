@@ -73,7 +73,7 @@ def verify_reports(directory: Path, started_ns: int) -> dict:
     return {"tests": total, "suites": len(reports), "skipped": 0, "errors": 0, "failures": 0}
 
 
-def run_gate(project: Path, wrapper: Path, *, reuse_probe_daemon: bool = False) -> dict:
+def run_gate(project: Path, wrapper: Path, *, reuse_daemon: bool = False) -> dict:
     workers = os.environ.get("VOLLEYCUT_GRADLE_WORKERS", "2")
     require(workers.isascii() and workers.isdecimal() and 1 <= int(workers) <= 8,
             "VOLLEYCUT_GRADLE_WORKERS must be an integer from 1 to 8")
@@ -86,10 +86,7 @@ def run_gate(project: Path, wrapper: Path, *, reuse_probe_daemon: bool = False) 
     environment.update(VOLLEYCUT_REGRESSION_RUN_DIR=str(run_directory), VOLLEYCUT_REGRESSION_RUN_ID=run_id)
     for key in ("GITHUB_TOKEN", "FORGEJO_TOKEN", "GITEA_TOKEN"):
         environment.pop(key, None)
-    # Only the tiny self-test projects share startup. The actual Android build
-    # still runs in its own single-use JVM. Never stop unrelated Gradle daemons.
-    daemon = ["--daemon", "-Dorg.gradle.daemon.idletimeout=15000"] if reuse_probe_daemon else ["--no-daemon"]
-    command = [str(wrapper), *daemon, "--stacktrace", "--console=plain", f"--max-workers={workers}",
+    command = [str(wrapper), "--daemon" if reuse_daemon else "--no-daemon", "--stacktrace", "--console=plain", f"--max-workers={workers}",
                "--build-cache", "--no-configuration-cache", "--init-script",
                str(REPOSITORY / "android" / "scripts" / "regression-gate.init.gradle"),
                ":app:prepareNeuralAssets", "--rerun", ":app:prepareServingAssets", "--rerun",
