@@ -247,25 +247,18 @@ def training_chunks(examples: list[Example], mean: np.ndarray, scale: np.ndarray
     groups = {row.group for row in examples}
     group_recordings = {group: sum(row.group == group for row in examples) for group in groups}
     for example in examples:
-        values = standardized(example, mean, scale, kind)
+        # Overlapping halos can share one float32 recording. Batch assembly
+        # stacks these slices before passing them to the model.
+        values = standardized(example, mean, scale, kind).astype(np.float32, copy=False)
         head_valid = supervision_mask(example)
         one = []
         for start, finish in segments(example.valid):
             for core_start in range(start, finish, 128):
                 core_end = min(finish, core_start + 128)
-                indexes = np.arange(core_start - 62, core_start + 128 + 62)
-                inside = (indexes >= start) & (indexes < finish)
-                safe = np.clip(indexes, start, finish - 1)
-                x = np.zeros((252, values.shape[1]), dtype=np.float32)
-                x[inside] = values[safe[inside]]
-                y = example.targets[safe].copy()
-                mask = np.zeros((252, 3), dtype=np.float32)
-                core_slice = slice(62, 62 + core_end-core_start)
-                mask[core_slice] = head_valid[safe[core_slice]]
-                # Actual clip edges need the same boundary behavior as inference.
-                # Slice shorter chunks later rather than supplying extra temporal zeros.
-                first, last = np.flatnonzero(inside)[[0, -1]]
-                one.append((x[first:last+1], y[first:last+1], mask[first:last+1]))
+                left, right = max(start, core_start - 62), min(finish, core_end + 62)
+                mask = np.zeros((right - left, 3), dtype=np.float32)
+                mask[core_start-left:core_end-left] = head_valid[core_start:core_end]
+                one.append((values[left:right], example.targets[left:right], mask))
         for x, y, mask in one:
             weight = 1.0 / (group_recordings[example.group] * max(1, len(one)))
             rows.append((x, y, mask, weight))
