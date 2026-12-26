@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from analysis.neural_context_development import identity, read
+from analysis.queue_memory import check_windows_headroom
 
 
 def memory_snapshot():
@@ -63,6 +64,7 @@ def main():
         resources = memory_snapshot()
         if resources['availableRamBytes'] < 3*1024**3 or resources['windowsCFreeBytes'] < 20*1024**3:
             raise RuntimeError('Resource floor reached before next fit: '+json.dumps(resources))
+        check_windows_headroom()
         print(json.dumps({'starting': task['taskId'], 'resources': resources}), flush=True)
         log_path = logs/(task['taskId'].replace('/', '__')+'.log')
         with log_path.open('a') as log:

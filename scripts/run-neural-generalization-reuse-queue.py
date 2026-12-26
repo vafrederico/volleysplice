@@ -15,6 +15,7 @@ sys.path.insert(0, str(REPO))
 from analysis.neural_generalization_experiment import load_task
 from analysis.neural_generalization_inputs import verified
 from analysis.neural_recall_sweep import identity, read, require, write_new
+from analysis.queue_memory import check_windows_headroom
 
 
 def resource_gate(device='cuda'):
@@ -55,6 +56,7 @@ def check_gate(path, task_path, fit, kind):
 
 def run_commands(commands, log_path, task_id):
     for command in commands:
+        check_windows_headroom()
         with log_path.open('a') as stream:
             result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
         require(result.returncode == 0, 'Logical task failed; inspect NAS reuse log: '+task_id)

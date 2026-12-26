@@ -29,6 +29,21 @@ a fallback. Before committing research changes, run the branch publication audit
 described in [`docs/research/private-research-ledger.md`](docs/research/private-research-ledger.md)
 against the changed files and branch history.
 
+## Research compute
+
+For new WSL research runs, check free physical memory on Windows as well as
+Linux memory, swap activity and GPU headroom. Start with one memory-heavy fit
+and measure its peak before adding workers. Reuse verified feature caches and
+saved scores for decoder sweeps when the registered inputs and code match.
+Keep existing experiments on their frozen source revisions.
+
+The generalization fit, reuse and evaluation queues accept an optional
+`VOLLEYCUT_MIN_WINDOWS_FREE_MIB` in the WSL environment. For example, set it
+to `2048` to stop before the next child process if Windows has less than 2 GiB
+free or the read-only PowerShell query fails. Choose a floor for the workload.
+This checks available memory at launch and reserves none. Resume with the same
+queue command after headroom recovers. Leave it unset to skip the Windows probe.
+
 ## Android release signing
 
 Do not open PowerShell, a terminal window, or any other interactive process to sign
