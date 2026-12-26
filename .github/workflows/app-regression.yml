@@ -150,7 +150,9 @@ jobs:
             ~/.cache/volleycut-ci/android-tools
             ~/.cache/volleycut-ci/android-sdk
             ~/.cache/pip
-          key: android-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-environment.outputs.python-abi }}-${{ hashFiles('.github/workflows/app-regression.yml', 'android/build.gradle.kts', 'android/app/build.gradle.kts') }}
+          # SDK packages, Java and pip inputs are pinned here. App version
+          # bumps should not force a new download of the SDK and NDK.
+          key: android-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-environment.outputs.python-abi }}-${{ hashFiles('.github/workflows/app-regression.yml') }}
 
       - uses: https://github.com/actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -187,10 +189,11 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          # Content identity avoids another full cache archive for no-code merges.
-          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/*.gradle.kts', 'android/gradle.properties', 'android/app/build.gradle.kts') }}-${{ hashFiles('android/**', 'tests/fixtures/**', 'scripts/android-regression-gate.py') }}
+          # The full key includes app/build.gradle.kts via android/**. Keep
+          # the fallback compatible across app releases and let Gradle check inputs.
+          key: gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/*.gradle.kts', 'android/gradle.properties') }}-${{ hashFiles('android/**', 'tests/fixtures/**', 'scripts/android-regression-gate.py') }}
           restore-keys: |
-            gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/*.gradle.kts', 'android/gradle.properties', 'android/app/build.gradle.kts') }}-
+            gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/*.gradle.kts', 'android/gradle.properties') }}-
 
       - name: Prepare and test public Android model bootstrap
         run: |
