@@ -12,9 +12,11 @@ import joint_assets
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--fast', action='store_true',
+                    help='Store gzip blocks without compression for fast local network transfers')
 args = parser.parse_args()
 args.output.parent.mkdir(parents=True, exist_ok=True)
-with tarfile.open(args.output, 'w:gz') as archive:
+with tarfile.open(args.output, 'w:gz', compresslevel=0 if args.fast else 9) as archive:
     for folder in ('Sources', 'Tests', 'App', 'scripts', 'VolleySplice.xcodeproj'):
         for path in sorted((root / folder).rglob('*')):
             if path.is_file() and (path.suffix in ('.swift', '.py', '.sh', '.ps1', '.plist', '.xcprivacy', '.pbxproj', '.xcscheme', '.h', '.mm') or ('Assets.xcassets' in path.parts and path.suffix in ('.json', '.png'))):
