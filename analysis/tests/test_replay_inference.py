@@ -22,6 +22,26 @@ from analysis.replay_features import FeatureBlocks
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    def test_pose_warmup_overlaps_distinct_sessions_without_graph_capture(self):
+        barrier = Barrier(2, timeout=5)
+        wide, center = Mock(), Mock()
+        options = [Mock(), Mock()]
+
+        def run(io, opts):
+            opts.add_run_config_entry.assert_called_once_with("gpu_graph_id", "-1")
+            barrier.wait()
+            if io is wide.io:
+                raise RuntimeError("wide setup failed")
+
+        wide.session.run_with_iobinding.side_effect = run
+        center.session.run_with_iobinding.side_effect = run
+        runtime = SimpleNamespace(RunOptions=Mock(side_effect=options))
+        with patch.dict(sys.modules, {"onnxruntime": runtime}):
+            with self.assertRaisesRegex(RuntimeError, "wide setup failed"):
+                cuda._warm_pose(wide, center)
+        for model in (wide, center):
+            self.assertIs(model.session.run_with_iobinding.call_args.args[0], model.io)
+
     @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
     def test_ball_normalization_preserves_triplet_order_for_short_batches(self):
         import onnx

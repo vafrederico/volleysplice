@@ -281,6 +281,24 @@ def _post(arrays, marks, start, images, rows, far):
         _store_detections(arrays, marks, start + i, image, det, points)
 
 
+def _warm_pose(wide, center):
+    """Let the two independent sessions select their convolution plans together."""
+    import onnxruntime as ort
+
+    def warm(model):
+        # Run once on the already initialized padding pixels. Both sessions
+        # use the same CUDA stream. Keep graph capture on the inference thread
+        # after these calls finish, and discard both sets of warmup outputs.
+        options = ort.RunOptions()
+        options.add_run_config_entry("gpu_graph_id", "-1")
+        model.session.run_with_iobinding(model.io, options)
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(warm, wide)
+        warm(center)
+        pending.result()
+
+
 class ReplayCuda:
     def __init__(self, root, *, cuda_ops=None):
         import torch
@@ -300,6 +318,7 @@ class ReplayCuda:
             self.center = _Model(root / "center.onnx", "output0", size=pose._CENTER_SIZE,
                                  pose_options=options)
             self.ball = _Model(root / "ball.onnx", "peaks")
+            _warm_pose(self.wide, self.center)
 
         # The reader fills one set while the GPU consumes the other.
         shapes = ((BATCH, 480, 1280, 3), (BATCH, 420, 960, 3), (BATCH + 2, 288, 512, 3))

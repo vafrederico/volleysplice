@@ -125,6 +125,11 @@ The last line of standard output is JSON. All times are wall seconds.
 `elapsed` includes loading the bundle and excludes verification.
 `seconds.total` measures the recording, including any model initialization
 inside that call. The `reused` flag identifies an observation cache hit.
+On a fresh CUDA invocation, `model_setup` includes one initialization
+pass on the padding pixels of each pose model. The two sessions select
+convolution plans concurrently with graph capture disabled. The first
+real batch starts graph capture on the inference thread. The runner
+discards the initialization outputs.
 
 * `audio` includes FFmpeg and acoustic features. It overlaps visual work.
 * `visual` covers decode, pose, appearance crops, grayscale and any sixes
@@ -175,13 +180,38 @@ cache reuse. Durations use the full source frame count at 30 fps.
 | 6m 39s | CUDA, four players | 33.95 | 11.76× | 10.78 | 37.03× | 3.15× |
 | 6m 39s | CPU, four players | 619.89 | 0.64× | 198.16 | 2.01× | 3.13× |
 | 14m 45s | CUDA, eight players | 87.81 | 10.08× | 25.36 | 34.90× | 3.46× |
-| 13m 54s | CUDA and CPU, twelve players | 474.59 | 1.76× | 284.84 | 2.93× | 1.67× |
+| 13m 54s | CUDA and CPU, twelve players | 474.59 | 1.76× | 291.83 | 2.86× | 1.63× |
 
 Both four-player runs used the same recording. The CPU baseline here
 is a repeat of the original release with the other benchmark jobs idle.
 The mixed twelve-player baseline included cold GPU calls and concurrent
-diagnostic work. It also requires a separate CPU pose pass. Only the
-four- and eight-player CUDA rows use the optional CUDA operator.
+diagnostic work. It also requires a separate CPU pose pass. All three
+current GPU runs use the optional CUDA operator.
+
+### One video from a fresh process
+
+These CUDA timings include Python startup, imports, model loading, the
+first GPU calls and output writes. The original job sums the time from
+starting each of its two processes to its completion message. The current
+job uses one process. Both exclude process shutdown, any queue polling
+after completion and output verification. Neither uses cached observations.
+
+| Video | Original release (s) | Original realtime | Current (s) | Current realtime | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 6m 39s, four players | 42.89 | 9.31× | 20.96 | 19.04× | 2.05× |
+| 14m 45s, eight players | 96.28 | 9.19× | 35.31 | 25.07× | 2.73× |
+
+The original release ran once per video. The current times are medians
+of three launches. Immediately before parallel pose initialization the
+same runner took 21.01 and 39.60 seconds (medians of three). The shorter
+video was essentially flat. The longer median fell by 4.29 seconds
+(10.8%). Individual measurements varied with host load. The first pair
+on the longer video went from 33.10 to 34.94 seconds, while the two
+repeat pairs went from 39.60 to 35.31 and from 41.61 to 38.17 seconds.
+All twelve runs matched event bytes, track arrays and dense peaks.
+With and without the optional CUDA library, both pose models reproduced
+the raw outputs and selected rows on 24 frames and a repeated batch.
+The warmed measurements above predate the startup change.
 
 ### CPU
 
@@ -412,6 +442,14 @@ for both roster views, 1.18 for features and 0.48 for team inference.
 The visual stage varied by more than the scoring improvement. An earlier
 nine-worker run with the CUDA changes and original stripes also verified
 in 286.18 seconds. The extra CPU view still dominates this workload.
+
+The latest seven-worker run with both the CUDA operator and compiled
+resize passed the same checks in **291.83 seconds**. Visual work took
+284.55 seconds, including 61.36 seconds of CUDA calls. The background
+feature process ran for 13.09 seconds and its final wait was 0.10 seconds.
+Contact processing took 6.63 seconds. The total rose by 6.99 seconds
+from the preceding measurement. Neither change speeds up the CPU pose
+model for the far view.
 
 The current batch job and older archived prediction both contain 232
 events, but have different scores and tracks. Two implementation details
