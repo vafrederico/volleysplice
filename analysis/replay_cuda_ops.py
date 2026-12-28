@@ -1,4 +1,4 @@
-"""Optional exact FP16 pose activation for an explicitly supplied CUDA library."""
+"""Optional checked pose and ball kernels for an explicitly supplied CUDA library."""
 
 from collections import Counter
 
@@ -91,3 +91,114 @@ def fuse_bias_silu(model):
     del graph.node[:]
     graph.node.extend(nodes)
     model.opset_import.append(helper.make_opsetid("volleycut", 1))
+
+
+def _ball_stem(graph):
+    """Recognize the exact six-plane input to the first ball convolution."""
+    from onnx import TensorProto, helper, numpy_helper
+
+    # The shared frame slices have already replaced the triplet gathers.
+    prefix = []
+    values = {t.name: t for t in graph.initializer}
+    for node in graph.node:
+        if node.domain or len(node.output) != 1:
+            raise ValueError("Unexpected ball input operation")
+        prefix.append(node)
+        if node.op_type == "Constant":
+            values[node.output[0]] = node.attribute[0].t
+        if node.op_type == "Concat":
+            break
+    steps = iter(n for n in prefix if n.op_type != "Constant")
+    intermediates = set()
+
+    def take(op, *inputs, **attrs):
+        node = next(steps, None)
+        if (node is None or node.op_type != op or len(node.input) != len(inputs)
+                or {a.name: helper.get_attribute_value(a) for a in node.attribute} != attrs):
+            raise ValueError(f"Expected {op} in ball input chain")
+        for name, expected in zip(node.input, inputs, strict=True):
+            if isinstance(expected, str):
+                if name != expected:
+                    raise ValueError(f"Unexpected {op} input in ball model")
+            elif name not in values or numpy_helper.to_array(values[name]).item() != expected:
+                raise ValueError(f"Unexpected {op} constant in ball model")
+        intermediates.add(node.output[0])
+        return node.output[0]
+
+    def motion(current, neighbor):
+        diff = take("Sub", current, neighbor)
+        return take("ReduceMean", take("Abs", diff), axes=[1], keepdims=1)
+
+    planes = take("Transpose", graph.input[0].name, perm=[0, 3, 1, 2])
+    pixels = take("Cast", planes, to=TensorProto.FLOAT)
+    normalized = take("Div", take("Sub", pixels, 114), 60)
+    current = take("Slice", normalized, 1, -1)
+    previous = take("Slice", normalized, 0, -2)
+    following = take("Slice", normalized, 2, np.iinfo(np.int64).max)
+    a, b = motion(current, previous), motion(current, following)
+    out = take("Concat", current, a, b, take("Min", a, b), axis=1)
+    used = {name for node in graph.node[len(prefix):] for name in node.input}
+    used.update(output.name for output in graph.output)
+    if used.intersection(intermediates - {out}):
+        raise ValueError("Shared intermediate in ball input chain")
+    return prefix, used
+
+
+def _check_ball(model, prefix, options):
+    """Check all batch lengths against the installed provider, on the GPU."""
+    import onnxruntime as ort
+    import torch
+    from onnx import TensorProto, helper
+
+    graph = model.graph
+    src, = graph.input
+    names = {x for n in prefix for x in n.input}
+    nodes = [n for n in prefix if n.output[0] in names or n is prefix[-1]]
+    nodes.append(helper.make_node("BallInputs", [src.name], ["fused"], domain="volleycut"))
+    outputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT, ["ticks", 6, 288, 512])
+               for name in (prefix[-1].output[0], "fused")]
+    probe = helper.make_graph(nodes, "check_ball", [src], outputs,
+                              initializer=[v for v in graph.initializer if v.name in names])
+    check = helper.make_model(probe, ir_version=model.ir_version, opset_imports=model.opset_import)
+    session = ort.InferenceSession(check.SerializeToString(), options, providers=["CUDAExecutionProvider"])
+    frames = np.random.default_rng(24).integers(256, size=(14, 288, 512, 3), dtype=np.uint8)
+    buffers = torch.empty((2, 12, 6, 288, 512), device="cuda", dtype=torch.float32)
+    for ticks in range(1, 13):
+        io = session.io_binding()
+        io.bind_cpu_input(src.name, frames[:ticks+2])
+        for output, buf in zip(outputs, buffers, strict=True):
+            io.bind_output(output.name, "cuda", 0, np.float32, tuple(buf[:ticks].shape), buf.data_ptr())
+        session.run_with_iobinding(io)
+        expected, actual = buffers[:, :ticks].view(torch.int32)
+        if not torch.equal(expected, actual):
+            raise RuntimeError("CUDA BallInputs differs from this runtime. Omit --cuda-ops.")
+
+
+def fuse_ball_inputs(blob, options):
+    """Keep older pose-only libraries usable, and never fuse an unchecked stem."""
+    import onnx
+
+    try:
+        enabled = options.get_session_config_entry("volleycut.ball_inputs")
+    except RuntimeError:
+        return blob
+    if enabled != "1":
+        return blob
+    model = onnx.load_from_string(blob)
+    graph = model.graph
+    prefix, used = _ball_stem(graph)
+    model.opset_import.append(onnx.helper.make_opsetid("volleycut", 1))
+    _check_ball(model, prefix, options)
+    # Some exported constants also serve the peak decoder.
+    shared = [n for n in prefix if n.op_type == "Constant" and n.output[0] in used]
+    out, = prefix[-1].output
+    fused = onnx.helper.make_node("BallInputs", [graph.input[0].name], [out], domain="volleycut")
+    del graph.node[:len(prefix)]
+    for i, node in enumerate([*shared, fused]):
+        graph.node.insert(i, node)
+    graph.value_info.append(onnx.helper.make_tensor_value_info(
+        out, onnx.TensorProto.FLOAT, ["ticks", 6, 288, 512]))
+    for tensor in list(graph.initializer):
+        if tensor.name not in used:
+            graph.initializer.remove(tensor)
+    return model.SerializeToString()

@@ -155,11 +155,11 @@ def _normalize_pose(images, target):
 class _Model:
     """Bind reusable input and output buffers on the same stream as PyTorch."""
 
-    def __init__(self, model, output, *, size=None, pose_options=None):
+    def __init__(self, model, output, *, size=None, options=None):
         import onnxruntime as ort
         import torch
 
-        config = pose_options if pose_options is not None else ort.SessionOptions()
+        config = options if options is not None else ort.SessionOptions()
         config.intra_op_num_threads = config.inter_op_num_threads = 1
         provider = ("CUDAExecutionProvider", {
             "cudnn_conv_algo_search": "HEURISTIC",
@@ -171,8 +171,12 @@ class _Model:
         if size is None:
             import onnx
             source = _ball_frames(onnx.load(model))
+            if options is not None:
+                from .replay_cuda_ops import fuse_ball_inputs
+
+                source = fuse_ball_inputs(source, options)
         else:
-            source = _batched_pose(model, size, fused=pose_options is not None)
+            source = _batched_pose(model, size, fused=options is not None)
         # Keep the pose Add explicit. Leave the dynamic ball model untouched.
         disabled = {"ConvAddFusion"} if size is not None else set()
         self.session = ort.InferenceSession(source, config, providers=[provider],
@@ -314,10 +318,10 @@ class ReplayCuda:
         self.stream = torch.cuda.Stream()
         with torch.cuda.stream(self.stream):
             self.wide = _Model(root / "wide.onnx", "output0", size=pose._WIDE_SIZE,
-                               pose_options=options)
+                               options=options)
             self.center = _Model(root / "center.onnx", "output0", size=pose._CENTER_SIZE,
-                                 pose_options=options)
-            self.ball = _Model(root / "ball.onnx", "peaks")
+                                 options=options)
+            self.ball = _Model(root / "ball.onnx", "peaks", options=options)
             _warm_pose(self.wide, self.center)
 
         # The reader fills one set while the GPU consumes the other.

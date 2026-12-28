@@ -1,4 +1,4 @@
-// Optional ONNX Runtime CUDA operator for the release's FP16 pose models.
+// Optional ONNX Runtime CUDA operators for the release's pose and ball models.
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
 #include <cuda_fp16.h>
@@ -67,6 +67,79 @@ struct BiasSilu : Ort::CustomOpBase<BiasSilu, Kernel, true> {
         return nullptr;
     }
 };
+
+// Each block owns 256 pixels of one output tick. All planes tile exactly.
+constexpr int plane = 288 * 512;
+static_assert(plane % 256 == 0);
+
+__device__ float normalize(unsigned char value) {
+    return __fdiv_rn(float(value) - 114.f, 60.f);
+}
+
+__device__ float motion(float b, float g, float r) {
+    // Match the reduction order used by cuDNN, including a one-tick tail.
+    if (gridDim.y == 1) return __fdiv_rn((b + g) + r, 3.f);
+    return ((b + r) + g) * (1.f / 3.f);
+}
+
+__global__ void ball_inputs(const unsigned char* x, float* output) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int tick = blockIdx.y;
+    const int p = ((tick + 1) * plane + i) * 3;
+    float* out = output + tick * 6 * plane + i;
+    float prev[3], next[3];
+    #pragma unroll
+    for (int k = 0; k < 3; ++k) {
+        const float now = normalize(x[p + k]);
+        out[k * plane] = now;
+        prev[k] = fabsf(now - normalize(x[p + k - 3 * plane]));
+        next[k] = fabsf(now - normalize(x[p + k + 3 * plane]));
+    }
+    const float a = motion(prev[0], prev[1], prev[2]);
+    const float b = motion(next[0], next[1], next[2]);
+    out[3 * plane] = a;
+    out[4 * plane] = b;
+    out[5 * plane] = fminf(a, b);
+}
+
+struct BallKernel {
+    OrtStatusPtr ComputeV2(OrtKernelContext* raw) noexcept {
+        try {
+            Ort::KernelContext ctx(raw);
+            auto x = ctx.GetInput(0);
+            auto shape = x.GetTensorTypeAndShapeInfo().GetShape();
+            if (shape.size() != 4 || shape[0] < 3 || shape[0] > 14 ||
+                shape[1] != 288 || shape[2] != 512 || shape[3] != 3) {
+                return Ort::Status("Expected 3 to 14 ball frames", ORT_INVALID_ARGUMENT).release();
+            }
+            const int n = shape[0] - 2;
+            auto y = ctx.GetOutput(0, std::vector<int64_t>{n, 6, 288, 512});
+            auto stream = static_cast<cudaStream_t>(ctx.GetGPUComputeStream());
+            const dim3 grid(plane / 256, n);
+            ball_inputs<<<grid, 256, 0, stream>>>(
+                x.GetTensorData<unsigned char>(), y.GetTensorMutableData<float>());
+            auto err = cudaGetLastError();
+            if (err != cudaSuccess) return Ort::Status(cudaGetErrorString(err), ORT_FAIL).release();
+            return nullptr;
+        } catch (const std::exception& e) {
+            return Ort::Status(e.what(), ORT_FAIL).release();
+        }
+    }
+};
+
+struct BallInputs : Ort::CustomOpBase<BallInputs, BallKernel, true> {
+    const char* GetName() const { return "BallInputs"; }
+    const char* GetExecutionProviderType() const { return "CUDAExecutionProvider"; }
+    size_t GetInputTypeCount() const { return 1; }
+    size_t GetOutputTypeCount() const { return 1; }
+    ONNXTensorElementDataType GetInputType(size_t) const { return ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8; }
+    ONNXTensorElementDataType GetOutputType(size_t) const { return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT; }
+    OrtStatusPtr CreateKernelV2(const OrtApi&, const OrtKernelInfo*, void** out) const {
+        *out = new (std::nothrow) BallKernel;
+        if (!*out) return Ort::Status("Cannot allocate ball kernel", ORT_FAIL).release();
+        return nullptr;
+    }
+};
 }  // namespace
 
 #ifdef _WIN32
@@ -84,11 +157,13 @@ extern "C" REPLAY_EXPORT OrtStatus* ORT_API_CALL RegisterCustomOps(
         static auto domain = [api]() {
             Ort::InitApi(api);
             static BiasSilu op;
+            static BallInputs ball;
             Ort::CustomOpDomain dom("volleycut");
             dom.Add(&op);
+            dom.Add(&ball);
             return dom;
         }();
-        Ort::UnownedSessionOptions(opts).Add(domain);
+        Ort::UnownedSessionOptions(opts).Add(domain).AddConfigEntry("volleycut.ball_inputs", "1");
         return nullptr;
     } catch (const std::exception& e) {
         return api->CreateStatus(ORT_FAIL, e.what());

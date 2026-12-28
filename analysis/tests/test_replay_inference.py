@@ -79,6 +79,71 @@ class ReplayInferenceTests(unittest.TestCase):
                 self.assertEqual(view.tobytes(), normalized[offset:offset+n].tobytes())
 
     @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
+    def test_fused_ball_stem_preserves_decoder_constants_and_rejects_variants(self):
+        import onnx
+        from onnx import TensorProto, helper, numpy_helper
+        from analysis import replay_cuda_ops as ops
+
+        def constant(name, value):
+            return helper.make_node("Constant", [], [name], value=numpy_helper.from_array(value))
+
+        def model(scale=60, reverse=False, shared=False):
+            src = helper.make_tensor_value_info("images", TensorProto.UINT8, ["batch", 3, 288, 512, 3])
+            out = helper.make_tensor_value_info("features", TensorProto.FLOAT, ["batch", 6, 288, 512])
+            idx = helper.make_tensor_value_info("index", TensorProto.INT64, [])
+            nodes = [
+                helper.make_node("Transpose", ["images"], ["planes"], perm=[0, 1, 4, 2, 3]),
+                helper.make_node("Cast", ["planes"], ["pixels"], to=TensorProto.FLOAT),
+                constant("offset", np.array(114, np.float32)),
+                constant("scale", np.array(scale, np.float32)),
+                helper.make_node("Sub", ["pixels", "offset"], ["centered"]),
+                helper.make_node("Div", ["centered", "scale"], ["values"]),
+            ]
+            for i, name in enumerate(("current", "prev", "next")):
+                offset = (1, 2, 0)[i] if reverse else (1, 0, 2)[i]
+                nodes.append(constant(name + "_id", np.array(offset, np.int64)))
+                nodes.append(helper.make_node("Gather", ["values", name + "_id"], [name], axis=1))
+            for name in ("prev", "next"):
+                nodes.append(helper.make_node("Sub", ["current", name], [name + "_diff"]))
+                nodes.append(helper.make_node("Abs", [name + "_diff"], [name + "_abs"]))
+                nodes.append(helper.make_node("ReduceMean", [name + "_abs"], [name + "_mean"],
+                                              axes=[1], keepdims=1))
+            nodes.extend([
+                helper.make_node("Min", ["prev_mean", "next_mean"], ["min"]),
+                helper.make_node("Concat", ["current", "prev_mean", "next_mean", "min"],
+                                 ["features"], axis=1),
+                helper.make_node("Identity", ["prev_id"], ["index"]),
+            ])
+            if shared:
+                nodes.append(helper.make_node("Identity", ["prev_mean"], ["extra"]))
+            graph = helper.make_graph(nodes, "ball", [src], [out, idx])
+            return cuda._ball_frames(helper.make_model(
+                graph, ir_version=9, opset_imports=[helper.make_opsetid("", 17)]))
+
+        opts = Mock()
+        opts.get_session_config_entry.side_effect = RuntimeError("old library")
+        blob = model()
+        self.assertEqual(ops.fuse_ball_inputs(blob, opts), blob)
+        opts.get_session_config_entry.side_effect = None
+        opts.get_session_config_entry.return_value = "1"
+        with patch.object(ops, "_check_ball") as check:
+            for variant in [model(scale=61), model(reverse=True), model(shared=True)]:
+                with self.assertRaises(ValueError):
+                    ops.fuse_ball_inputs(variant, opts)
+            check.assert_not_called()
+            result = onnx.load_from_string(ops.fuse_ball_inputs(blob, opts))
+            check.assert_called_once()
+            check.side_effect = RuntimeError("provider mismatch")
+            with self.assertRaisesRegex(RuntimeError, "provider mismatch"):
+                ops.fuse_ball_inputs(blob, opts)
+        onnx.checker.check_model(result)
+        constant, fused, decoder = result.graph.node
+        self.assertEqual(constant.output, decoder.input)
+        self.assertEqual((fused.domain, fused.op_type), ("volleycut", "BallInputs"))
+        self.assertEqual(list(fused.output), ["features"])
+        self.assertEqual(len(result.graph.initializer), 0)
+
+    @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
     def test_cuda_bias_rewrite_preserves_shared_bias_and_output_names(self):
         from onnx import helper, numpy_helper
 
