@@ -1,4 +1,5 @@
 from concurrent.futures import Future
+from contextlib import nullcontext
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -98,6 +99,34 @@ class ReplayInferenceTests(unittest.TestCase):
                 self.assertLessEqual(len(images), cuda.BATCH)
                 triples.extend(zip([left, *images], images, [*images[1:], right]))
             self.assertEqual(triples, [(max(0, i-1), i, min(i+1, n-1)) for i in range(n)])
+
+    def test_prefetch_orders_samples_and_propagates_reader_failure(self):
+        runner = cuda.ReplayCuda.__new__(cuda.ReplayCuda)
+        runner.stream = None
+        runner.buffers = [[], []]
+
+        def prepare(batch, buffers, pool):
+            buffers[:] = batch[1]
+            return batch[1]
+
+        def infer(buffers, n, times):
+            return None, np.broadcast_to(np.array(buffers)[:, None, None], (n, 12, 3))
+
+        runner._infer = infer
+        torch = SimpleNamespace(cuda=SimpleNamespace(stream=lambda stream: nullcontext()))
+        with (patch.dict(sys.modules, {"torch": torch}), patch.object(cuda, "_post"),
+              patch.object(cuda, "_prepare", prepare),
+              patch.object(cuda, "_samples", return_value=iter(range(37)))):
+            _, peaks = runner.visual(None, 37 * 3, 3, {})
+            np.testing.assert_array_equal(peaks[:, 0, 0], np.arange(37))
+
+            def broken():
+                yield from range(16)
+                raise ValueError("decoder stopped")
+
+            with patch.object(cuda, "_samples", return_value=broken()):
+                with self.assertRaisesRegex(ValueError, "decoder stopped"):
+                    runner.visual(None, 37 * 3, 3, {})
 
     def test_release_resizes_and_postprocessing(self):
         frame = np.random.default_rng(33).integers(256, size=(540, 960, 3), dtype=np.uint8)

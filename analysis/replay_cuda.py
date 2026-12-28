@@ -188,10 +188,18 @@ class ReplayCuda:
         peaks = np.empty((ticks, 12, 3), np.float32)
         batches = _batches(_samples(cap, count, step))
         post_workers = workers if far else 1
-        with (ThreadPoolExecutor(1) as reader, ThreadPoolExecutor(3) as resize,
-              ThreadPoolExecutor(post_workers) as post, torch.cuda.stream(self.stream)):
+        with (ThreadPoolExecutor(1) as decoder, ThreadPoolExecutor(3) as resize,
+              ThreadPoolExecutor(1) as reader, ThreadPoolExecutor(post_workers) as post,
+              torch.cuda.stream(self.stream)):
+            # One lookahead batch lets the codec work while the previous
+            # frames are resized. Only the decoder ever advances the iterator.
+            batch = decoder.submit(next, batches)
+
             def read(buffers):
-                return _prepare(next(batches), buffers, resize)
+                nonlocal batch
+                current = batch.result()
+                batch = decoder.submit(next, batches, None)
+                return _prepare(current, buffers, resize)
 
             pending = []
             ready = reader.submit(read, self.buffers[0])
