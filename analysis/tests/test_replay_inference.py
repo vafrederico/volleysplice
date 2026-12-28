@@ -1,0 +1,75 @@
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import cv2
+import numpy as np
+
+from analysis import replay_cuda as cuda, replay_inference as replay
+from analysis.contact_tracking_predict import _visual_arrays
+
+
+class ReplayInferenceTests(unittest.TestCase):
+    def test_verification_catches_one_changed_ball_score_and_signed_zero(self):
+        with TemporaryDirectory() as tmp:
+            before, after = Path(tmp) / "before", Path(tmp) / "after"
+            for folder in (before, after):
+                folder.mkdir()
+                (folder / "events.jsonl").write_bytes(b"{}\n")
+                np.savez(folder / "tracks.npz", box=np.zeros(1), roster=np.array(["A"]))
+                np.savez(folder / "ball-peaks.npz", peaks=np.zeros(1, np.float32))
+            replay.verify_outputs(before, after)
+            for value in (-0., 1.e-9):
+                np.savez_compressed(after / "ball-peaks.npz", peaks=np.array([value], np.float32))
+                with self.assertRaisesRegex(ValueError, "peaks"):
+                    replay.verify_outputs(before, after)
+
+    def test_triplet_neighbors_cross_batch_and_clip_boundaries(self):
+        for n in (1, 2, 11, 12, 13, 23, 24, 25):
+            batches = list(cuda._batches(iter(range(n))))
+            triples = []
+            for left, images, right in batches:
+                self.assertLessEqual(len(images), cuda.BATCH)
+                triples.extend(zip([left, *images], images, [*images[1:], right]))
+            self.assertEqual(triples, [(max(0, i-1), i, min(i+1, n-1)) for i in range(n)])
+
+    def test_release_resizes_and_postprocessing(self):
+        frame = np.random.default_rng(33).integers(256, size=(540, 960, 3), dtype=np.uint8)
+        wide, center, ball = [np.empty((*shape, 3), np.uint8) for shape in
+                              [(480, 1280), (420, 960), (288, 512)]]
+        cuda._resize(frame, wide, center, ball)
+        np.testing.assert_array_equal(wide, cv2.resize(frame[180:], (1280, 480)))
+        np.testing.assert_array_equal(center, cv2.resize(frame[170:422, 192:768], (960, 420)))
+        np.testing.assert_array_equal(ball, cv2.resize(frame, (512, 288), interpolation=cv2.INTER_AREA))
+
+        arrays = _visual_arrays(3)
+        rows = np.zeros((2, 1, 180, 56), np.float32)
+        rows[0, 0, 0, :5] = [640, 160, 80, 160, .75]
+        cuda._post(arrays, None, 2, [frame], rows, None)
+        boxes, crops, _, _ = arrays
+        np.testing.assert_array_equal(boxes[2, 0], [450, 240, 510, 360, .75])
+        np.testing.assert_array_equal(boxes[:2], 0)
+        patch_image = cv2.resize(frame[240:360, 450:510], (40, 80))
+        np.testing.assert_array_equal(crops[2, 0], cv2.resize(patch_image, (16, 32), interpolation=cv2.INTER_AREA))
+
+    def test_pass_decoder_sees_only_requested_peaks_and_hooks_restore_on_error(self):
+        peaks = np.ones((9, 12, 3), np.float32)
+        release = Mock()
+        original = release.team_outputs
+        runtime = SimpleNamespace(detect=Mock())
+        detect = runtime.detect
+        with patch.dict(sys.modules, {"passmix": SimpleNamespace(runtime=runtime),
+                                     "passmix.runtime": runtime}):
+            with self.assertRaisesRegex(ValueError, "contact grid"):
+                with replay._release_hooks(release, peaks, {}):
+                    found = runtime.detect(None, None, [8, 0, 0], 9)
+                    np.testing.assert_array_equal(found[[0, 8]], 1)
+                    np.testing.assert_array_equal(found[1:-1], 0)
+                    np.testing.assert_array_equal(runtime.detect(None, None, [], 9), 0)
+                    runtime.detect(None, None, [-1], 9)
+        self.assertIs(runtime.detect, detect)
+        self.assertIs(release.team_outputs, original)
+        np.testing.assert_array_equal(peaks, 1)

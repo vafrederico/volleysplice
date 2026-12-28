@@ -1,0 +1,210 @@
+"""Batched pose and ball observations for the Rally Replay CUDA release."""
+
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
+from time import perf_counter
+
+import cv2
+import numpy as np
+
+from . import contact_pose as pose
+from .contact_tracking_predict import _samples, _store_sample, _visual_arrays
+
+
+# The release uses this batch size, FP16 pose and torch.topk. Even changing
+# how equal scores are ordered can change the roster assignment.
+BATCH = 12
+
+
+def _batched_pose(path, size):
+    """Specialize the release's static batch-one graph in memory."""
+    import onnx
+
+    model = onnx.load(path)
+    graph = model.graph
+    source, = graph.input
+    result, = graph.output
+    for value, expected in ((source, (1, 3, *size)), (result, pose._output_shape(size))):
+        spec = value.type.tensor_type
+        if (spec.elem_type != onnx.TensorProto.FLOAT16 or
+                tuple(d.dim_value for d in spec.shape.dim) != expected):
+            raise ValueError("Expected release FP16 pose shapes")
+        spec.shape.dim[0].dim_value = BATCH
+    del graph.value_info[:]
+    constants = {node.output[0]: node for node in graph.node if node.op_type == "Constant"}
+    for node in graph.node:
+        if node.op_type != "Reshape":
+            continue
+        constant = constants.get(node.input[1])
+        if constant is None:
+            raise ValueError("Expected a constant pose reshape")
+        tensor = constant.attribute[0].t
+        shape = onnx.numpy_helper.to_array(tensor).copy()
+        if shape.ndim != 1 or not shape.size or shape[0] not in (1, BATCH):
+            raise ValueError("Unexpected pose batch dimension")
+        shape[0] = BATCH
+        tensor.CopyFrom(onnx.numpy_helper.from_array(shape))
+    return model.SerializeToString()
+
+
+class _Model:
+    """Bind reusable input and output buffers on the same stream as PyTorch."""
+
+    def __init__(self, model, output, *, size=None):
+        import onnxruntime as ort
+        import torch
+
+        config = ort.SessionOptions()
+        config.intra_op_num_threads = config.inter_op_num_threads = 1
+        provider = ("CUDAExecutionProvider", {
+            "cudnn_conv_algo_search": "HEURISTIC",
+            "user_compute_stream": str(torch.cuda.current_stream().cuda_stream),
+        })
+        source = str(model) if size is None else _batched_pose(model, size)
+        self.session = ort.InferenceSession(source, config, providers=[provider])
+        if self.session.get_providers()[0] != provider[0]:
+            raise RuntimeError("Replay CUDA requires the ONNX Runtime CUDA provider")
+        self.io = self.session.io_binding()
+        inp, = self.session.get_inputs()
+        out = next(o for o in self.session.get_outputs() if o.name == output)
+        if size is None:
+            if (inp.shape[1:] != [3, 288, 512, 3] or inp.type != "tensor(uint8)"
+                    or out.shape[1:] != [12, 3] or out.type != "tensor(float)"):
+                raise ValueError("Expected release ball triplets and peaks")
+            src, dst = np.uint8, np.float32
+            x_dtype, y_dtype = torch.uint8, torch.float32
+        else:
+            src = dst = np.float16
+            x_dtype = y_dtype = torch.float16
+        self.x = torch.empty((BATCH, *inp.shape[1:]), device="cuda", dtype=x_dtype)
+        self.y = torch.empty((BATCH, *out.shape[1:]), device="cuda", dtype=y_dtype)
+        self.io.bind_input(inp.name, "cuda", 0, src, tuple(self.x.shape), self.x.data_ptr())
+        self.io.bind_output(out.name, "cuda", 0, dst, tuple(self.y.shape), self.y.data_ptr())
+
+    def run(self):
+        self.session.run_with_iobinding(self.io)
+
+    def candidates(self, images):
+        import torch
+
+        n = len(images)
+        rgb = images.cuda(non_blocking=True).permute(0, 3, 1, 2).flip(1)
+        offset = (self.x.shape[2] - rgb.shape[2]) // 2
+        if offset:
+            self.x.fill_(114 / 255)
+        self.x[:n, :, offset:offset + rgb.shape[2]].copy_(rgb.float().div_(255))
+        self.run()
+        top = torch.topk(self.y[:n, 4], 180, dim=1).indices
+        return torch.gather(self.y[:n].transpose(1, 2), 1, top[:, :, None].expand(-1, -1, 56))
+
+
+def _batches(samples):
+    """Include both neighbors of every ball frame, duplicating only at EOF and start."""
+    first = next(samples)
+    previous = first
+    while first is not None:
+        images = [first, *islice(samples, BATCH - 1)]
+        first = next(samples, None)
+        yield previous, images, images[-1] if first is None else first
+        previous = images[-1]
+
+
+def _resize(image, wide, center, ball):
+    cv2.resize(image[180:], (1280, 480), dst=wide)
+    cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
+    cv2.resize(image, (512, 288), dst=ball, interpolation=cv2.INTER_AREA)
+
+
+def _prepare(batch, buffers, pool):
+    previous, images, following = batch
+    wide, center, ball = (v.numpy() for v in buffers)
+    tasks = [pool.submit(_resize, im, wide[i], center[i], ball[i + 1])
+             for i, im in enumerate(images)]
+    for im, i in ((previous, 0), (following, len(images) + 1)):
+        cv2.resize(im, (512, 288), dst=ball[i], interpolation=cv2.INTER_AREA)
+    for task in tasks:
+        task.result()
+    return images
+
+
+def _post(arrays, marks, start, images, rows, far):
+    for i, image in enumerate(images):
+        det, points = pose._merge(
+            pose._decode_view(rows[0, i], pose._WIDE, pose._WIDE_SIZE, False),
+            pose._decode_view(rows[1, i], pose._CENTER, pose._CENTER_SIZE, False),
+        )
+        if far is not None:
+            det, points = far(image, det, points)
+        _store_sample(arrays, marks, start + i, image, det, points)
+
+
+class ReplayCuda:
+    def __init__(self, root):
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable")
+        self.stream = torch.cuda.Stream()
+        with torch.cuda.stream(self.stream):
+            self.wide = _Model(root / "wide.onnx", "output0", size=pose._WIDE_SIZE)
+            self.center = _Model(root / "center.onnx", "output0", size=pose._CENTER_SIZE)
+            self.ball = _Model(root / "ball.onnx", "peaks")
+
+        # The reader fills one set while the GPU consumes the other.
+        shapes = ((BATCH, 480, 1280, 3), (BATCH, 420, 960, 3), (BATCH + 2, 288, 512, 3))
+        self.buffers = [[torch.empty(s, dtype=torch.uint8, pin_memory=True) for s in shapes]
+                        for _ in range(2)]
+
+    def _infer(self, inputs, n, times):
+        import torch
+
+        wide, center, ball = inputs
+        begin = perf_counter()
+        a = self.wide.candidates(wide[:n])
+        mid = perf_counter()
+        b = self.center.candidates(center[:n])
+        end = perf_counter()
+        if n == BATCH:
+            # Transfer each ball frame once. Expand overlapping triplets on device.
+            frames = ball.cuda(non_blocking=True)
+            self.ball.x.copy_(frames.unfold(0, 3, 1).movedim(-1, 1))
+            self.ball.run()
+            peaks = self.ball.y.cpu().numpy()
+        else:
+            # The release runs the dynamic ball graph with a short final batch.
+            # Padding it can select a different convolution and change scores.
+            triplets = ball[:n+2].unfold(0, 3, 1).movedim(-1, 1)
+            peaks, = self.ball.session.run(["peaks"], {"images": triplets.contiguous().numpy()})
+        times["wide"] = times.get("wide", 0.) + mid - begin
+        times["center"] = times.get("center", 0.) + end - mid
+        times["ball"] = times.get("ball", 0.) + perf_counter() - end
+        return torch.stack((a, b)).cpu().numpy().astype(np.float32), peaks
+
+    def visual(self, cap, count, step, times, *, marks=None, far=None, workers=4):
+        import torch
+
+        ticks = (count + step - 1) // step
+        arrays = _visual_arrays(ticks)
+        peaks = np.empty((ticks, 12, 3), np.float32)
+        batches = _batches(_samples(cap, count, step))
+        post_workers = workers if far else 1
+        with (ThreadPoolExecutor(1) as reader, ThreadPoolExecutor(3) as resize,
+              ThreadPoolExecutor(post_workers) as post, torch.cuda.stream(self.stream)):
+            def read(buffers):
+                return _prepare(next(batches), buffers, resize)
+
+            pending = []
+            ready = reader.submit(read, self.buffers[0])
+            for j, start in enumerate(range(0, ticks, BATCH)):
+                images = ready.result()
+                if start + BATCH < ticks:
+                    ready = reader.submit(read, self.buffers[(j + 1) % 2])
+                before = perf_counter()
+                rows, peaks[start:start+BATCH] = self._infer(self.buffers[j % 2], len(images), times)
+                times["cuda"] = times.get("cuda", 0.) + perf_counter() - before
+                pending.append(post.submit(_post, arrays, marks, start, images, rows, far))
+                if len(pending) >= 2 * post_workers:
+                    pending.pop(0).result()
+            for task in pending:
+                task.result()
+        return arrays, peaks
