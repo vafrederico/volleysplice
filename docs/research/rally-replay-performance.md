@@ -25,8 +25,12 @@ FFmpeg dependencies. For the measured CPU optimization install the optional
 `onnx` package on x86-64. The runner uses a temporary directory to inspect
 the graph optimized for that host. It removes matching layout conversions
 around pointwise activations only for complete channel blocks without
-other consumers. Other platforms and installations without `onnx` use
-the ordinary CPU session. The release files stay unchanged.
+other consumers. With these conversions removed, concurrent CPU workers
+use up to five sessions per pose graph. Each session can use its own
+helper thread and briefly spin between calls. Additional workers share
+the sessions. The separate single-threaded far view on CUDA still uses
+one session. Other platforms and installations without `onnx` use the
+ordinary CPU session. The release files stay unchanged.
 
 To accelerate the shared CPU roster work on either backend, build the
 optional Cython extension locally. In the measured Linux environment,
@@ -147,16 +151,16 @@ one additional source frame after stream copying.
 
 | CPU scope | Original contacts | Extra dense ball pass | Original total | Five workers | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 360 ticks, four players | 52.91 | 4.09 | 57.01 | 19.57 | 2.91× |
-| 361 ticks, twelve players | 98.34 | 4.90 | 103.23 | 31.96 | 3.23× |
+| 360 ticks, four players | 52.91 | 4.09 | 57.01 | 18.47 | 3.09× |
+| 361 ticks, twelve players | 98.34 | 4.90 | 103.23 | 30.01 | 3.44× |
 
 | CPU stage, seconds | Four players before | After | Twelve players before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 51.93 | 18.91 | 96.57 | 31.00 |
-| Dense ball pass | 4.09 | 7.29 | 4.90 | 7.92 |
-| Audio and acoustic features | 0.34 | 0.55 | 0.42 | 0.57 |
-| Team inference | 0.006 | 0.004 | 0.021 | 0.017 |
-| Complete contact stage including tracking | 0.40 | 0.31 | 1.09 | 0.61 |
+| Visual pipeline including decode | 51.93 | 17.66 | 96.57 | 28.91 |
+| Dense ball pass | 4.09 | 8.88 | 4.90 | 10.37 |
+| Audio and acoustic features | 0.34 | 0.61 | 0.42 | 0.77 |
+| Team inference | 0.006 | 0.005 | 0.021 | 0.019 |
+| Complete contact stage including tracking | 0.40 | 0.32 | 1.09 | 0.57 |
 
 The original wide and center pose calls took 27.00 and 19.18 seconds
 on the four-player clip. With twelve players they took 64.29 and 22.61
@@ -169,12 +173,24 @@ ball detection took longer in parallel but finished before the visual
 stage. Scoring reused the requested ball samples.
 
 Repeating the unmodified CPU runs gave 57.03 and 88.36 seconds. Relative
-to those runs the gains were 2.91× and 2.76×. Before the optional compiled
+to those runs the gains were 3.09× and 2.94×. Before the optional compiled
 roster loops, five workers took 19.60 and 32.23 seconds. With seven workers
 the same clips took 19.73 and 29.92 seconds. All of these runs matched
 the release events, track arrays and ball peaks. Removing 40 pairs of
 layout conversions per model also preserved 72 raw pose tensors across
 the wide and center models and the single-threaded far-court configuration.
+
+After the compiled roster and link changes, five workers sharing a
+single session per graph took 19.57 and 31.96 seconds. The shared
+configuration repeated at 19.45 and 32.09. Two trials with independent
+session pools took 18.43 and 29.20 seconds, then 18.67 and 29.17. The
+integrated runner took 18.47 and 29.15. The table uses the subsequent
+twelve-player run after the color stripe change below. Contact processing
+fell from 0.61 to 0.57 seconds while the visual stage took 0.87 seconds
+longer. Every trial passed verification. On a separate two-model pose
+test, the peak resident size grew from about
+1.04 GiB to 1.37 GiB and average CPU use rose from 6.3 to 10.9 cores.
+Reduce `--workers` if memory or CPU capacity is tight.
 
 An additional full CPU run on 3,992 ticks took 796.61 seconds originally
 and 262.18 seconds with five workers. Other research jobs shared the
@@ -193,18 +209,18 @@ short batch. A 360-tick clip warmed the sessions before each run.
 
 | Stage, seconds | 3,992 ticks before | After | 8,851 ticks before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 27.57 | 11.70 | 73.18 | 25.76 |
-| Wide pose call | 6.63 | 6.10 | 15.71 | 12.97 |
-| Center pose call | 4.89 | 3.91 | 11.39 | 8.69 |
-| Ball call | 1.87 | 1.41 | 4.29 | 3.16 |
-| Audio and acoustic features | 2.41 | 3.09 | 5.35 | 7.16 |
-| Background motion maps and trajectories | — | 3.96 | — | 8.94 |
-| Wait for final feature results | — | 0.12 | — | 0.03 |
-| Tracking and remaining feature generation | 3.62 | 0.36 | 8.61 | 1.14 |
-| Team inference | 0.045 | 0.056 | 0.164 | 0.188 |
-| Complete contact stage including tracking | 3.76 | 0.50 | 8.97 | 1.52 |
-| **Total** | **33.95** | **12.42** | **87.81** | **27.60** |
-| **Speedup** | | **2.73×** | | **3.18×** |
+| Visual pipeline including decode | 27.57 | 10.77 | 73.18 | 24.66 |
+| Wide pose call | 6.63 | 5.63 | 15.71 | 11.40 |
+| Center pose call | 4.89 | 3.63 | 11.39 | 7.83 |
+| Ball call | 1.87 | 1.22 | 4.29 | 2.78 |
+| Audio and acoustic features | 2.41 | 3.24 | 5.35 | 7.33 |
+| Background motion maps and trajectories | — | 3.91 | — | 9.01 |
+| Wait for final feature results | — | 0.12 | — | 0.05 |
+| Tracking and remaining feature generation | 3.62 | 0.38 | 8.61 | 1.30 |
+| Team inference | 0.045 | 0.048 | 0.164 | 0.166 |
+| Complete contact stage including tracking | 3.76 | 0.51 | 8.97 | 1.67 |
+| **Total** | **33.95** | **11.51** | **87.81** | **26.68** |
+| **Speedup** | | **2.95×** | | **3.29×** |
 
 Most savings came from overlapping decode, resize, inference, postprocessing
 and audio, dropping redundant host copies and avoiding the handoff through
@@ -229,15 +245,48 @@ weights then lowered the link calculation from 54 to 23 ms and from 139
 to 65 ms. The link indices and weights were identical on all three full
 recordings, including both sets of links for twelve players.
 
+After the link changes, the totals were 12.42 and 27.60 seconds. Writing
+normalized bytes directly into the FP16 pose inputs and adding biases
+with a separate broadcast operation reduced them to 11.68 and 26.56.
+Both pose graphs reproduced every raw value across 24 frames. The ball
+model now normalizes 14 frames per full batch and takes overlapping slices
+for the 12 triplets. Ball calls fell from 1.41 to 1.22 seconds and from
+3.22 to 2.78. The longer recording's total stayed roughly flat. All logits
+and peaks agreed on a sample at each batch length from one to twelve.
+Reusing adjacent differences in both directions changed 200 logits and
+one peak value on a single-frame tail, so the two differences stay separate.
+
 Both fresh runs missed the 10× target. On the shorter recording, the measured
-CUDA stage alone occupied 11.60 seconds against a 3.39-second budget for the
+CUDA stage alone occupied 10.67 seconds against a 3.39-second budget for the
 whole pipeline. The corresponding figures on the longer recording were
-25.26 and 8.78 seconds. These are measurements of this implementation on this
+22.51 and 8.78 seconds. These are measurements of this implementation on this
 machine. Changes to precision, batch size, score ordering or convolution
 selection require fresh parity checks. In particular, padding the last ball
 batch changed confidence scores even when the contact stream was identical.
 Pose batches of 6 or 24 and a channels-last CUDA layout changed selected
 pose values on a 24-frame comparison, so the runner keeps batches of 12.
+
+A separate PyTorch profiler trace covered ten warmed calls to
+`ReplayCuda._infer` on the first full batch of `video-24`. The following
+numbers sum CUDA activity durations grouped by kernel name, divided by
+ten. They exclude CPU preparation and host waits. They describe this batch
+and kernel selection, and are not a theoretical minimum.
+
+| Device work | Milliseconds per 12 ticks |
+| --- | ---: |
+| Convolutions and matrix multiplications | 9.57 |
+| Additions including bias | 3.79 |
+| Layout conversions and transposes | 3.39 |
+| QuickGelu activations | 3.33 |
+| Concatenation and splitting | 2.40 |
+| Memory copies | 1.67 |
+| Remaining kernels | 2.57 |
+| **All device activity** | **26.72** |
+
+For 10×, the whole job has about 10.21 ms per 12 ticks on the shorter
+recording and 11.91 ms on the longer one. The measured convolutions,
+matrix multiplications and activations alone took 12.90 ms. Improving
+Python feature generation alone cannot close that gap with these kernels.
 
 The two optimized outputs matched all 66 and 178 published events,
 respectively, as well as every track array and every dense ball peak.
@@ -271,6 +320,27 @@ for the two roster views, 1.09 for features and 0.45 for team inference.
 Rescoring the saved batch observations with the final link code also
 matched all three output files.
 
+On the same 8,341 ticks, the twelve-player tracker computes appearance
+features over six horizontal stripes on each player crop. Gathering the
+pixels in channel and pixel order lets NumPy reduce across many crops at
+once while retaining each stripe's summation order. Sorting 30 brightness
+values and interpolating the two percentiles directly was faster than
+partitioning at the four required ranks. The stripe calculation fell
+from 1.594 to 0.371 seconds (4.29×) and both roster views together from
+5.40 to 4.16 seconds on fixed detections (medians of three). All 60
+features matched byte for byte on 115,064 crops. Both sets of slot IDs
+and the two template maps also matched.
+
+With the CUDA input, ball and stripe changes, a fresh seven-worker run
+matched all 232 events, tracks and peaks in **284.84 seconds** (1.67×).
+The visual stage took 277.07 seconds, including 61.58 seconds in CUDA
+calls. Background features took 12.78 seconds and the final wait was
+0.11 seconds. Contact scoring fell to 7.13 seconds, including 4.34 seconds
+for both roster views, 1.18 for features and 0.48 for team inference.
+The visual stage varied by more than the scoring improvement. An earlier
+nine-worker run with the CUDA changes and original stripes also verified
+in 286.18 seconds. The extra CPU view still dominates this workload.
+
 The current batch job and older archived prediction both contain 232
 events, but have different scores and tracks. Two implementation details
 matter here. The fifteen nonzero seeks landed one source frame later than
@@ -285,12 +355,14 @@ There is no corresponding original wall time for the older runtime.
 ### Repeated input
 
 With `--cache`, a fresh standalone CUDA invocation on `video-24` took
-20.13 seconds including model initialization and cache creation. Three
-subsequent invocations all passed `--verify`. The median was 1.095 seconds
-per recording, or 1.73 seconds including bundle loading. That is **31.01×**
-against the original 33.95-second batch job and **11.35×** against the
-optimized 12.42-second fresh pass. On the twelve-player CPU clip, creating
-the cache took 33.42 seconds and a subsequent run took 1.04 seconds, both
+19.46 seconds including model initialization and cache creation. Three
+subsequent invocations all passed `--verify`. The median was 1.112 seconds
+per recording, or 1.73 seconds including bundle loading. That is **30.54×**
+against the original 33.95-second batch job and **10.36×** against the
+optimized 11.51-second fresh pass. Checking the inputs took 0.42 seconds
+and reading and verifying the cache took 0.08 seconds (medians).
+In an earlier twelve-player CPU clip run, creating the cache took 33.42
+seconds and a subsequent run took 1.04 seconds, both
 including bundle loading and passing verification. A cache hit skips the
 visual networks, audio extraction, motion maps and trajectory fit. These
 gains apply only to rescoring an existing recording.
