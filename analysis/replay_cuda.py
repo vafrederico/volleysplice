@@ -112,6 +112,33 @@ def _batches(samples):
         previous = images[-1]
 
 
+def sixes_frames(video, ticks, step):
+    """Reproduce the release's sixteen independent chunks for the far pass.
+
+    OpenCV can report the requested position but return the following
+    frame. The main pose, ball and grayscale streams stay sequential.
+    """
+    bounds = np.linspace(0, ticks, 17, dtype=int)
+    for start, stop in zip(bounds, bounds[1:]):
+        if start == stop:
+            continue
+        cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
+        try:
+            frame = step * int(start)
+            if frame and (not cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
+                          or int(cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame):
+                raise ValueError(f"Could not seek to sixes frame {frame}")
+            for tick in range(start, stop):
+                ok, image = cap.read()
+                if not ok:
+                    raise ValueError(f"Early end of sixes video at tick {tick} after seeking")
+                for _ in range(step - 1):
+                    cap.grab()
+                yield image
+        finally:
+            cap.release()
+
+
 def _resize(image, wide, center, ball, gray):
     cv2.resize(image[180:], (1280, 480), dst=wide)
     cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
@@ -184,7 +211,8 @@ class ReplayCuda:
         times["ball"] = times.get("ball", 0.) + perf_counter() - end
         return torch.stack((a, b)).cpu().numpy().astype(np.float32), peaks
 
-    def visual(self, cap, count, step, times, *, marks=None, far=None, workers=4, features=None):
+    def visual(self, cap, count, step, times, *, marks=None, far=None, far_frames=None,
+               workers=4, features=None):
         import torch
 
         ticks = (count + step - 1) // step
@@ -216,6 +244,8 @@ class ReplayCuda:
                 before = perf_counter()
                 rows, peaks[start:start+BATCH] = self._infer(self.buffers[j % 2], len(images), times)
                 times["cuda"] = times.get("cuda", 0.) + perf_counter() - before
+                if far_frames is not None:
+                    images = [next(far_frames) for _ in images]
                 task = post.submit(_post, arrays, marks, start, images, rows, far)
                 pending.append((start + len(images), task))
                 if len(pending) >= 2 * post_workers:

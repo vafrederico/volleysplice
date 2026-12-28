@@ -6,7 +6,7 @@ stay outside this checkout. The repository supplies the contact feature code.
 
 import argparse
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from functools import partial
 import importlib.util
 import json
@@ -127,11 +127,22 @@ def _release_hooks(release, peaks, times, paths=None, measurements=None):
             setattr(module, name, original)
 
 
-def _far_detector(release, anchors, near):
+def _far_detector(release, anchors, near, *, archive=False):
     # The published sixes pass was scored on CPU with one inference thread.
     crop, region = release.geometry(anchors, near)
     part, = region["parts"]
-    model = pose._Runtime(pose_model(release.ROOT / "wide.onnx", 1), 1, pose._WIDE_SIZE)
+    path = release.ROOT / "wide.onnx"
+    if archive:
+        # The archived CPU pass used planar convolutions. Newer ORT builds
+        # can fuse the FP16 model into a different blocked CPU graph.
+        import onnxruntime as ort
+
+        options = pose._cpu_options(1)
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    else:
+        session = pose_model(path, 1)
+    model = pose._Runtime(session, 1, pose._WIDE_SIZE)
 
     def detect(image, boxes, points):
         pixels = release.preprocess([image], crop)[0]
@@ -158,15 +169,24 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
     with ThreadPoolExecutor(2) as pool:
         audio = pool.submit(_timed, times, "audio", _audio, args.audio or args.video, ticks)
         if cuda is not None:
-            far = _far_detector(release, anchors, near) if marks is not None else None
+            far = None
+            frames = nullcontext()
+            if marks is not None:
+                from .replay_cuda import sixes_frames
+
+                mode = getattr(args, "sixes_pass", "batch")
+                far = _far_detector(release, anchors, near, archive=mode == "archive")
+                if mode != "linear":
+                    frames = closing(sixes_frames(args.video, ticks, step))
             worker = nullcontext()
             if ticks >= 1200 and args.workers > 1:
                 worker = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
                                              initializer=cv2.setNumThreads, initargs=(1,))
-            with worker as executor:
+            with worker as executor, frames as far_frames:
                 features = FeatureBlocks(executor) if executor is not None else None
                 arrays, peaks = _timed(times, "visual", cuda.visual, cap, count, step, times,
-                                       marks=marks, far=far, workers=args.workers, features=features)
+                                       marks=marks, far=far, far_frames=far_frames,
+                                       workers=args.workers, features=features)
                 if features is not None:
                     extra["paths"], extra["measurements"] = _timed(
                         times, "feature_wait", features.result
@@ -226,6 +246,10 @@ def predict(release, args, cuda=None):
             raise ValueError("Expected a 960x540 replay proxy at constant 30 or 60 fps")
         step = fps // 10
         players, anchors, near, valid = _roster(roster, count, step)
+        sixes = args.device == "cuda" and len(players) == 12
+        mode = getattr(args, "sixes_pass", "batch")
+        if mode != "batch" and not sixes:
+            raise ValueError("--sixes-pass requires CUDA and a twelve-player roster")
         if (len(valid) < 2 or len(players) not in (*range(2, 9), 12)
                 or (len(players) == 12 and not np.all(near.sum(1) == 6))):
             raise ValueError("Expected at least two ticks and 2–8 players or six per side")
@@ -247,7 +271,10 @@ def predict(release, args, cuda=None):
         np.savez_compressed(f, peaks=peaks)
     times["write"] = perf_counter() - before
     times["total"] = perf_counter() - start
-    return dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
+    report = dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
+    if sixes:
+        report["sixes_pass"] = mode
+    return report
 
 
 def verify_outputs(expected, actual):
@@ -272,6 +299,8 @@ def main(argv=None):
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--sixes-pass", choices=("batch", "archive", "linear"), default="batch",
+                        help="CUDA sixes far view: release seeks, older planar CPU + seeks, or sequential")
     parser.add_argument("--workers", type=int, default=4, help="concurrent CPU pose frames")
     args = parser.parse_args(argv)
     if args.workers < 1:

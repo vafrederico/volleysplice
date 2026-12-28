@@ -115,8 +115,73 @@ class ReplayInferenceTests(unittest.TestCase):
             self.assertNotEqual(fingerprint(12, [1, 2, 3, 4]), fingerprint(12, [2, 3, 4, 5]))
             args.device = "cuda"
             self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+            current = fingerprint(12, [1, 2, 3, 4])
+            args.sixes_pass = "archive"
+            self.assertNotEqual(current, fingerprint(12, [1, 2, 3, 4]))
+            args.sixes_pass = "linear"
+            self.assertNotEqual(current, fingerprint(12, [1, 2, 3, 4]))
+            args.sixes_pass = "batch"
             args.device, args.audio = "cpu", Path("sound")
             self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+
+    def test_archive_sixes_uses_planar_far_session_only_on_request(self):
+        release = SimpleNamespace(ROOT=Path("release"), geometry=lambda *_: ((), {"parts": [()]}))
+        ort = Mock()
+        with (patch.dict(sys.modules, {"onnxruntime": ort}),
+              patch.object(replay.pose, "_Runtime") as model,
+              patch.object(replay, "pose_model") as optimized):
+            replay._far_detector(release, [], [], archive=True)
+            options = ort.SessionOptions.return_value
+            self.assertEqual(options.intra_op_num_threads, 1)
+            self.assertIs(options.graph_optimization_level, ort.GraphOptimizationLevel.ORT_ENABLE_BASIC)
+            ort.InferenceSession.assert_called_once_with(
+                str(release.ROOT / "wide.onnx"), options, providers=["CPUExecutionProvider"]
+            )
+            optimized.assert_not_called()
+            self.assertIs(model.call_args.args[0], ort.InferenceSession.return_value)
+            replay._far_detector(release, [], [])
+            optimized.assert_called_once_with(release.ROOT / "wide.onnx", 1)
+            self.assertIs(model.call_args.args[0], optimized.return_value)
+
+    def test_sixes_seeks_match_release_even_if_codec_advances_one_extra_frame(self):
+        captures = []
+
+        class Capture:
+            def __init__(self, *args):
+                self.position = 0
+                self.released = False
+                captures.append(self)
+
+            def set(self, key, frame):
+                self.position = frame
+                return True
+
+            def get(self, key):
+                return self.position
+
+            def read(self):
+                self.position += 1
+                return True, self.position if len(captures) > 1 else self.position - 1
+
+            def grab(self):
+                self.position += 1
+
+            def release(self):
+                self.released = True
+
+        with patch.object(cv2, "VideoCapture", Capture):
+            self.assertEqual(list(cuda.sixes_frames("input", 33, 3)),
+                             [0, 3] + [3*t + 1 for t in range(2, 33)])
+        self.assertEqual(len(captures), 16)
+        self.assertTrue(all(cap.released for cap in captures))
+
+    def test_incomplete_sixes_chunk_fails_and_closes_reader(self):
+        cap = Mock()
+        cap.read.return_value = False, None
+        with patch.object(cv2, "VideoCapture", return_value=cap):
+            with self.assertRaisesRegex(ValueError, "tick 0"):
+                next(cuda.sixes_frames("input", 17, 3))
+        cap.release.assert_called_once()
 
     def test_cache_requires_matching_input_and_unmodified_payload(self):
         with TemporaryDirectory() as tmp:

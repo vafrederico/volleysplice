@@ -51,7 +51,8 @@ def observation_key(args, root, roster):
     if args.audio is not None:
         files.append(args.audio)
     identity = [_runtime(args.device), [_digest(path) for path in files],
-                roster if len(roster["players"]) == 12 else None]
+                roster if len(roster["players"]) == 12 else None,
+                getattr(args, "sixes_pass", "batch")]
     return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
