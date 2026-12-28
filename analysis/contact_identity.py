@@ -46,7 +46,9 @@ def _appearance(crops, valid):
     ids = np.flatnonzero(valid)
     for start in range(0, len(ids), 1024):
         batch = ids[start:start + 1024]
-        pixels = crops[np.unravel_index(batch, valid.shape)][:, regions, 3:13].reshape(-1, 70, 3)
+        # Gather just the four patches, including their overlapping rows.
+        tick, slot = np.unravel_index(batch[:, None, None], valid.shape)
+        pixels = crops[tick, slot, regions, 3:13].reshape(-1, 70, 3)
         desc = _histograms(pixels)
         result[batch] = (desc.reshape(-1, 4, 32) * region_weights[None, :, None]).reshape(-1, 128)
     return result.reshape(*valid.shape, -1)

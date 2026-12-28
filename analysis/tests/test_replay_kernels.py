@@ -43,6 +43,33 @@ class ReplayKernelTests(unittest.TestCase):
         actual = identity._appearance(crops, valid)
         self.assertEqual(actual.tobytes(), expected.tobytes())
 
+    def test_patch_order_with_trimmed_slots_and_overlapping_rows(self):
+        rng = np.random.default_rng(43)
+        crops = rng.integers(256, size=(303, 9, 32, 16, 3), dtype=np.uint8)
+        valid = rng.random((303, 6)) > .25
+        rows = np.array([5, 11, 16, 23])[:, None] + np.arange(7)
+        weights = np.sqrt(np.array([.34, .26, .26, .14], np.float32))
+        patches = crops[np.nonzero(valid)][:, rows, 3:13].reshape(-1, 70, 3)
+        with patch.object(identity, "_kernels", None):
+            raw = identity._histograms(patches).reshape(-1, 4, 32)
+        expected = np.zeros((*valid.shape, 128), np.float32)
+        expected[valid] = (raw * weights[None, :, None]).reshape(-1, 128)
+        self.assertEqual(identity._appearance(crops, valid).tobytes(), expected.tobytes())
+
+    def test_histogram_bounds_and_full_bins(self):
+        pixels = np.zeros((3, 70, 3), np.uint8)
+        pixels[1] = 255
+        pixels[2, ::2] = 255
+        hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+        gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+        with patch.object(identity, "_kernels", None):
+            expected = identity._histograms(pixels)
+        actual = identity._kernels.histograms(hsv, gray)
+        self.assertEqual(actual.tobytes(), expected.tobytes())
+        for h, g in ((hsv[:, :-1], gray), (hsv[:, :, :2], gray), (hsv, gray[:-1]), (hsv, gray[:, :-1])):
+            with self.assertRaises(ValueError):
+                identity._kernels.histograms(h, g)
+
     def test_assignment_scores_and_smoothing_across_missing_slots_and_side_changes(self):
         rng = np.random.default_rng(36)
         for slots, players in ((1, 2), (9, 4), (11, 8), (20, 12)):

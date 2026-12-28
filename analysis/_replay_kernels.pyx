@@ -111,12 +111,26 @@ def smooth(const float[:, :, :] features, links):
     return result
 
 
+@cython.boundscheck(False)
+@cython.wraparound(False)
+@cython.cdivision(True)
 def histograms(const unsigned char[:, :, :] hsv, const unsigned char[:, :] gray):
     """Accumulate the three weighted histograms for each 7 by 10 pixel patch."""
-    cdef int i, j, col, h, s, v, tone, edge, weight
-    counts = np.zeros((hsv.shape[0], 32), np.int32)
-    cdef int[:, :] bins = counts
+    if (hsv.shape[1] != 70 or hsv.shape[2] != 3 or gray.shape[0] != hsv.shape[0]
+            or gray.shape[1] != 70):
+        raise ValueError("Expected aligned HSV and grayscale patches of 70 pixels")
+    # Seven rows of weights 1, 2, 3, 4, 5, 5, 4, 3, 2, 1. Each bin has
+    # only 211 possible counts. Retain _hist's float64 sqrt and float32 scaling.
+    roots = np.sqrt(np.arange(211) / 210).astype(np.float32)
+    cdef const float[:, ::1] scale = np.stack((roots * .78, roots * .55, roots * .30))
+    desc = np.empty((hsv.shape[0], 32), np.float32)
+    cdef float[:, ::1] out = desc
+    cdef int bins[32]
+    cdef Py_ssize_t i
+    cdef int j, col, h, s, v, tone, edge, weight
     for i in range(hsv.shape[0]):
+        for j in range(32):
+            bins[j] = 0
         for j in range(70):
             col = j % 10
             weight = min(col + 1, 10 - col)
@@ -125,14 +139,15 @@ def histograms(const unsigned char[:, :, :] hsv, const unsigned char[:, :] gray)
             edge = abs(<int>gray[i, j] - gray[i, j-1]) if col else 0
             if j >= 10:
                 edge += abs(<int>gray[i, j] - gray[i, j-10])
-            bins[i, tone] += weight
-            bins[i, 18 + v // 32] += weight
-            bins[i, 26 + min(edge // 18, 5)] += weight
-    # Seven rows of weights 1, 2, 3, 4, 5, 5, 4, 3, 2, 1. Match _hist's float64 sqrt.
-    desc = np.sqrt(counts / 210).astype(np.float32)
-    desc[:, :18] *= .78
-    desc[:, 18:26] *= .55
-    desc[:, 26:] *= .30
+            bins[tone] += weight
+            bins[18 + v // 32] += weight
+            bins[26 + min(edge // 18, 5)] += weight
+        for j in range(18):
+            out[i, j] = scale[0, bins[j]]
+        for j in range(18, 26):
+            out[i, j] = scale[1, bins[j]]
+        for j in range(26, 32):
+            out[i, j] = scale[2, bins[j]]
     return desc
 
 
