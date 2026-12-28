@@ -142,6 +142,28 @@ release batch job, including its detector cache writes, prefetch, dense
 ball pass and cached contact prediction. The CUDA job matched the archived
 predictions on both full recordings before optimization.
 
+### Full recordings
+
+Realtime speed is video duration divided by processing time. At 2× realtime
+a two-minute clip takes one minute. Speedup is the original processing time
+divided by the current processing time. These results include inference,
+features and exports starting from prepared proxies, with no observation
+cache reuse. Durations use the full source frame count at 30 fps.
+
+| Video | Pipeline | Before (s) | Before realtime | Now (s) | Now realtime | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 6m 39s | CUDA, four players | 33.95 | 11.76× | 11.51 | 34.67× | 2.95× |
+| 6m 39s | CPU, four players | 619.89 | 0.64× | 204.10 | 1.96× | 3.04× |
+| 14m 45s | CUDA, eight players | 87.81 | 10.08× | 26.68 | 33.17× | 3.29× |
+| 13m 54s | CUDA and CPU, twelve players | 474.59 | 1.76× | 284.84 | 2.93× | 1.67× |
+
+Both four-player runs used the same recording. The CPU baseline here
+is a repeat of the original release with the other benchmark jobs idle.
+The mixed twelve-player baseline included cold GPU calls and concurrent
+diagnostic work. It also requires a separate CPU pose pass.
+
+### CPU
+
 The tables use wall seconds per recording. The CPU clip runs include model
 setup. Both CUDA jobs ran separately with the same warmup, excluding process
 startup. Each table entry is one full pass, so small differences are not
@@ -192,8 +214,15 @@ test, the peak resident size grew from about
 1.04 GiB to 1.37 GiB and average CPU use rose from 6.3 to 10.9 cores.
 Reduce `--workers` if memory or CPU capacity is tight.
 
-An additional full CPU run on 3,992 ticks took 796.61 seconds originally
-and 262.18 seconds with five workers. Other research jobs shared the
+The full CPU run on 3,992 ticks matched all 66 events, track arrays and
+ball peaks from the original release. Its visual stage fell from 566.88
+to 201.03 seconds. The original input preparation, wide and center pose
+calls took 45.55, 293.91 and 209.62 seconds. The separate dense ball
+pass took 43.44 seconds originally and 96.29 seconds while overlapping
+the visual stage. Contact processing fell from 6.73 to 2.28 seconds.
+
+An earlier full CPU run took 796.61 seconds originally and 262.18
+seconds with five workers. Other research jobs shared the
 machine during those runs, and the latter included saving intermediate
 arrays for verification. This measurement predates both the separate
 trajectory process and CPU layout changes. All boxes, crops, grayscale
