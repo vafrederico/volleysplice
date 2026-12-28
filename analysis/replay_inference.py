@@ -210,15 +210,21 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
 
 
 def _observations(release, args, cap, count, step, anchors, near, times, roster, cuda):
+    cuda_ops = getattr(args, "cuda_ops", None)
+    if cuda is not None:
+        if cuda_ops is not None and cuda_ops != cuda.cuda_ops:
+            raise ValueError("CUDA library does not match the initialized runner")
+        cuda_ops = getattr(cuda, "cuda_ops", None)
     if args.cache:
-        key = _timed(times, "fingerprint", replay_cache.observation_key, args, release.ROOT, roster)
+        key = _timed(times, "fingerprint", replay_cache.observation_key, args, release.ROOT, roster,
+                     cuda_ops=cuda_ops)
         data = _timed(times, "cache_read", replay_cache.load, args.cache, key)
         if data is not None:
             return data
     if args.device == "cuda" and cuda is None:
         from .replay_cuda import ReplayCuda
 
-        cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT)
+        cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT, cuda_ops=cuda_ops)
     data = _observe(release, args, cap, count, step, anchors, near, times, cuda)
     if args.cache:
         if "paths" not in data:
@@ -226,7 +232,7 @@ def _observations(release, args, cap, count, step, anchors, near, times, roster,
                                    data["gray"], data["boxes"])
             data["measurements"] = _timed(times, "motion_maps", measure_slots,
                                           data["gray"], data["boxes"])
-        if key != replay_cache.observation_key(args, release.ROOT, roster):
+        if key != replay_cache.observation_key(args, release.ROOT, roster, cuda_ops=cuda_ops):
             raise ValueError("Replay inputs changed during feature generation")
         _timed(times, "cache_write", replay_cache.save, args.cache, key, data)
     return data
@@ -300,12 +306,17 @@ def main(argv=None):
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--cuda-ops", type=Path, help="trusted compiled replay CUDA operator library")
     parser.add_argument("--sixes-pass", choices=("batch", "archive", "linear"), default="batch",
                         help="CUDA sixes far view: release seeks, older planar CPU + seeks, or sequential")
     parser.add_argument("--workers", type=int, default=4, help="concurrent CPU pose frames")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if args.cuda_ops is not None:
+        if args.device != "cuda" or not args.cuda_ops.is_file():
+            parser.error("--cuda-ops requires --device cuda and a library file")
+        args.cuda_ops = args.cuda_ops.resolve()
     if args.output.exists():
         parser.error("Choose a new output directory")
     start = perf_counter()

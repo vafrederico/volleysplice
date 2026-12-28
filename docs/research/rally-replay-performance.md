@@ -59,6 +59,26 @@ the selected borrow, formation, body motion, service, court label and pass
 checks. The two backends can give different predictions. Compare each
 against its own baseline.
 
+For the faster CUDA pose measurements below, optionally compile the
+FP16 bias and activation operator. Use the CUDA toolkit matching the
+runtime and the ONNX Runtime C and C++ session headers matching the
+installed package. The following Linux build targets the measured GPU
+(compute capability 8.6). Set the architecture for the actual device
+and keep the shared library outside Git.
+
+~~~sh
+nvcc -O3 -std=c++17 -arch=sm_86 -Xcompiler -fPIC --shared --cudart shared \
+  -I"$ORT_HEADERS" analysis/replay_bias_silu.cu -o "$REPLAY_CUDA_OPS"
+~~~
+
+Add `--cuda-ops "$REPLAY_CUDA_OPS"` to the CUDA command, or pass
+`cuda_ops=Path(library)` when constructing `ReplayCuda`. Only load a
+trusted library. The runner checks every FP16 bit pattern with four
+biases against the installed CUDA provider before loading either pose
+model. It stops on a mismatch. The ordinary CUDA path needs no compiler
+or custom operator. Cache keys include the operator library bytes when
+it is selected.
+
 For CUDA with twelve players, the default `--sixes-pass batch` decodes
 the far view in sixteen chunks like the current batch job. A seek can
 return the frame following the requested position even when OpenCV reports
@@ -152,15 +172,16 @@ cache reuse. Durations use the full source frame count at 30 fps.
 
 | Video | Pipeline | Before (s) | Before realtime | Now (s) | Now realtime | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 6m 39s | CUDA, four players | 33.95 | 11.76× | 11.51 | 34.67× | 2.95× |
+| 6m 39s | CUDA, four players | 33.95 | 11.76× | 10.81 | 36.93× | 3.14× |
 | 6m 39s | CPU, four players | 619.89 | 0.64× | 204.10 | 1.96× | 3.04× |
-| 14m 45s | CUDA, eight players | 87.81 | 10.08× | 26.68 | 33.17× | 3.29× |
+| 14m 45s | CUDA, eight players | 87.81 | 10.08× | 26.05 | 33.98× | 3.37× |
 | 13m 54s | CUDA and CPU, twelve players | 474.59 | 1.76× | 284.84 | 2.93× | 1.67× |
 
 Both four-player runs used the same recording. The CPU baseline here
 is a repeat of the original release with the other benchmark jobs idle.
 The mixed twelve-player baseline included cold GPU calls and concurrent
-diagnostic work. It also requires a separate CPU pose pass.
+diagnostic work. It also requires a separate CPU pose pass. Only the
+four- and eight-player CUDA rows use the optional CUDA operator.
 
 ### CPU
 
@@ -238,18 +259,18 @@ short batch. A 360-tick clip warmed the sessions before each run.
 
 | Stage, seconds | 3,992 ticks before | After | 8,851 ticks before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 27.57 | 10.77 | 73.18 | 24.66 |
-| Wide pose call | 6.63 | 5.63 | 15.71 | 11.40 |
-| Center pose call | 4.89 | 3.63 | 11.39 | 7.83 |
-| Ball call | 1.87 | 1.22 | 4.29 | 2.78 |
-| Audio and acoustic features | 2.41 | 3.24 | 5.35 | 7.33 |
-| Background motion maps and trajectories | — | 3.91 | — | 9.01 |
-| Wait for final feature results | — | 0.12 | — | 0.05 |
-| Tracking and remaining feature generation | 3.62 | 0.38 | 8.61 | 1.30 |
-| Team inference | 0.045 | 0.048 | 0.164 | 0.166 |
-| Complete contact stage including tracking | 3.76 | 0.51 | 8.97 | 1.67 |
-| **Total** | **33.95** | **11.51** | **87.81** | **26.68** |
-| **Speedup** | | **2.95×** | | **3.29×** |
+| Visual pipeline including decode | 27.57 | 10.09 | 73.18 | 24.16 |
+| Wide pose call | 6.63 | 4.96 | 15.71 | 9.84 |
+| Center pose call | 4.89 | 3.26 | 11.39 | 6.87 |
+| Ball call | 1.87 | 1.22 | 4.29 | 2.80 |
+| Audio and acoustic features | 2.41 | 3.56 | 5.35 | 7.30 |
+| Background motion maps and trajectories | — | 4.12 | — | 8.99 |
+| Wait for final feature results | — | 0.12 | — | 0.03 |
+| Tracking and remaining feature generation | 3.62 | 0.35 | 8.61 | 1.21 |
+| Team inference | 0.045 | 0.046 | 0.164 | 0.166 |
+| Complete contact stage including tracking | 3.76 | 0.48 | 8.97 | 1.57 |
+| **Total** | **33.95** | **10.81** | **87.81** | **26.05** |
+| **Speedup** | | **3.14×** | | **3.37×** |
 
 Most savings came from overlapping decode, resize, inference, postprocessing
 and audio, dropping redundant host copies and avoiding the handoff through
@@ -285,10 +306,18 @@ and peaks agreed on a sample at each batch length from one to twelve.
 Reusing adjacent differences in both directions changed 200 logits and
 one peak value on a single-frame tail, so the two differences stay separate.
 
+Without the optional CUDA library, the totals were 11.51 and 26.68 seconds.
+The library combines 83 bias and activation pairs per pose graph. On
+24 frames both raw tensors and selected rows were identical. An additional
+instrumented pass matched all boxes, crops, gray frames, pose points, audio
+features and peaks on both recordings. Its totals were 10.78 and 26.76
+seconds. Decode alone occupied 23.80 seconds of the longer recording,
+limiting the end-to-end gain despite faster model calls.
+
 Both fresh runs missed the 10× target. On the shorter recording, the measured
-CUDA stage alone occupied 10.67 seconds against a 3.39-second budget for the
+CUDA stage alone occupied 9.64 seconds against a 3.39-second budget for the
 whole pipeline. The corresponding figures on the longer recording were
-22.51 and 8.78 seconds. These are measurements of this implementation on this
+20.04 and 8.78 seconds. These are measurements of this implementation on this
 machine. Changes to precision, batch size, score ordering or convolution
 selection require fresh parity checks. In particular, padding the last ball
 batch changed confidence scores even when the contact stream was identical.
@@ -301,20 +330,21 @@ numbers sum CUDA activity durations grouped by kernel name, divided by
 ten. They exclude CPU preparation and host waits. They describe this batch
 and kernel selection, and are not a theoretical minimum.
 
-| Device work | Milliseconds per 12 ticks |
-| --- | ---: |
-| Convolutions and matrix multiplications | 9.57 |
-| Additions including bias | 3.79 |
-| Layout conversions and transposes | 3.39 |
-| QuickGelu activations | 3.33 |
-| Concatenation and splitting | 2.40 |
-| Memory copies | 1.67 |
-| Remaining kernels | 2.57 |
-| **All device activity** | **26.72** |
+| Milliseconds per 12 ticks | Separate | Fused |
+| --- | ---: | ---: |
+| Convolutions and matrix multiplications | 9.57 | 9.64 |
+| Additions including bias | 3.79 | 0.91 |
+| Layout conversions and transposes | 3.39 | 3.41 |
+| QuickGelu activations | 3.33 | 0.29 |
+| Combined bias and activation | — | 3.07 |
+| Concatenation and splitting | 2.40 | 2.41 |
+| Memory copies | 1.67 | 1.67 |
+| Remaining kernels | 2.57 | 2.58 |
+| **All device activity** | **26.72** | **23.98** |
 
 For 10×, the whole job has about 10.21 ms per 12 ticks on the shorter
 recording and 11.91 ms on the longer one. The measured convolutions,
-matrix multiplications and activations alone took 12.90 ms. Improving
+matrix multiplications and combined bias and activation took 12.70 ms. Improving
 Python feature generation alone cannot close that gap with these kernels.
 
 The two optimized outputs matched all 66 and 178 published events,
@@ -383,13 +413,16 @@ There is no corresponding original wall time for the older runtime.
 
 ### Repeated input
 
-With `--cache`, a fresh standalone CUDA invocation on `video-24` took
+With `--cache` and separate activations, a fresh standalone CUDA invocation on `video-24` took
 19.46 seconds including model initialization and cache creation. Three
 subsequent invocations all passed `--verify`. The median was 1.112 seconds
 per recording, or 1.73 seconds including bundle loading. That is **30.54×**
 against the original 33.95-second batch job and **10.36×** against the
-optimized 11.51-second fresh pass. Checking the inputs took 0.42 seconds
+11.51-second fresh pass with separate activations. Checking the inputs took 0.42 seconds
 and reading and verifying the cache took 0.08 seconds (medians).
+With the optional library, creating a new cache took 18.75 seconds and the
+three verified hits had a median of 1.160 seconds (1.82 with bundle loading).
+The GPU kernels only run when creating the cache.
 In an earlier twelve-player CPU clip run, creating the cache took 33.42
 seconds and a subsequent run took 1.04 seconds, both
 including bundle loading and passing verification. A cache hit skips the
@@ -414,14 +447,14 @@ from analysis.replay_cuda import ReplayCuda
 from analysis.replay_inference import _load_release, predict, verify_outputs
 
 
-def benchmark(bundle, recordings):
+def benchmark(bundle, recordings, cuda_ops=None):
     # Keep PyTorch out of the spawned feature worker.
     import torch
 
     cv2.setNumThreads(1)
     torch.set_num_threads(1)
     release = _load_release(Path(bundle).resolve(strict=True))
-    cuda = ReplayCuda(release.ROOT)
+    cuda = ReplayCuda(release.ROOT, cuda_ops=cuda_ops)
     for video, roster, output, reference in recordings:
         args = SimpleNamespace(
             video=Path(video), roster=Path(roster), output=Path(output),

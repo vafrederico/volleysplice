@@ -39,12 +39,14 @@ def _runtime(device):
     return info
 
 
-def observation_key(args, root, roster):
+def observation_key(args, root, roster, *, cuda_ops=None):
     """Hash contents, including the roster only when it sets the far view."""
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
                "contact_motion", "contact_landmarks", "replay_features", "replay_cuda",
                "replay_cpu", "replay_inference", "replay_cache"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
+    if cuda_ops is not None:
+        files.extend((Path(__file__).with_name("replay_cuda_ops.py"), cuda_ops))
     files += [root / name for name in ("wide.onnx", "center.onnx", "ball.onnx", "run.py",
                                        "passcpu/detect.py", "pocket/gamma.py")]
     files.append(args.video)

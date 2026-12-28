@@ -3,6 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
+from pathlib import Path
 from time import perf_counter
 
 import cv2
@@ -45,7 +46,7 @@ def _separate_bias(graph):
     graph.node.extend(nodes)
 
 
-def _batched_pose(path, size):
+def _batched_pose(path, size, *, fused=False):
     """Specialize the release's static batch-one graph in memory."""
     import onnx
 
@@ -74,6 +75,10 @@ def _batched_pose(path, size):
         shape[0] = BATCH
         tensor.CopyFrom(onnx.numpy_helper.from_array(shape))
     _separate_bias(graph)
+    if fused:
+        from .replay_cuda_ops import fuse_bias_silu
+
+        fuse_bias_silu(model)
     return model.SerializeToString()
 
 
@@ -150,11 +155,11 @@ def _normalize_pose(images, target):
 class _Model:
     """Bind reusable input and output buffers on the same stream as PyTorch."""
 
-    def __init__(self, model, output, *, size=None):
+    def __init__(self, model, output, *, size=None, pose_options=None):
         import onnxruntime as ort
         import torch
 
-        config = ort.SessionOptions()
+        config = pose_options if pose_options is not None else ort.SessionOptions()
         config.intra_op_num_threads = config.inter_op_num_threads = 1
         provider = ("CUDAExecutionProvider", {
             "cudnn_conv_algo_search": "HEURISTIC",
@@ -167,7 +172,7 @@ class _Model:
             import onnx
             source = _ball_frames(onnx.load(model))
         else:
-            source = _batched_pose(model, size)
+            source = _batched_pose(model, size, fused=pose_options is not None)
         # Keep the pose Add explicit. Leave the dynamic ball model untouched.
         disabled = {"ConvAddFusion"} if size is not None else set()
         self.session = ort.InferenceSession(source, config, providers=[provider],
@@ -277,15 +282,23 @@ def _post(arrays, marks, start, images, rows, far):
 
 
 class ReplayCuda:
-    def __init__(self, root):
+    def __init__(self, root, *, cuda_ops=None):
         import torch
 
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is unavailable")
+        self.cuda_ops = None if cuda_ops is None else Path(cuda_ops).resolve(strict=True)
+        options = None
+        if cuda_ops is not None:
+            from .replay_cuda_ops import checked_options
+
+            options = checked_options(self.cuda_ops)
         self.stream = torch.cuda.Stream()
         with torch.cuda.stream(self.stream):
-            self.wide = _Model(root / "wide.onnx", "output0", size=pose._WIDE_SIZE)
-            self.center = _Model(root / "center.onnx", "output0", size=pose._CENTER_SIZE)
+            self.wide = _Model(root / "wide.onnx", "output0", size=pose._WIDE_SIZE,
+                               pose_options=options)
+            self.center = _Model(root / "center.onnx", "output0", size=pose._CENTER_SIZE,
+                                 pose_options=options)
             self.ball = _Model(root / "ball.onnx", "peaks")
 
         # The reader fills one set while the GPU consumes the other.

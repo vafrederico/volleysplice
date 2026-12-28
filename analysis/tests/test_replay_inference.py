@@ -98,6 +98,43 @@ class ReplayInferenceTests(unittest.TestCase):
                 cuda._normalize_pose(images, target)
                 self.assertTrue(torch.equal(target.view(torch.int16), reference.view(torch.int16)))
 
+    @unittest.skipUnless(find_spec("onnx") and find_spec("onnxruntime"), "Optional ONNX dependencies")
+    def test_fused_pose_activation_requires_private_values_and_preserves_shape(self):
+        from onnx import TensorProto, helper, numpy_helper
+        from analysis.replay_cuda_ops import fuse_bias_silu
+
+        def model(width, shared=None):
+            def value(name):
+                return helper.make_tensor_value_info(name, TensorProto.FLOAT16, [2, 4, 3, width])
+
+            bias = numpy_helper.from_array(np.ones((1, 4, 1, 1), np.float16), "bias")
+            outputs = [value("output")]
+            if shared:
+                outputs.append(value(shared))
+            graph = helper.make_graph([
+                helper.make_node("Add", ["x", "bias"], ["sum"]),
+                helper.make_node("Sigmoid", ["sum"], ["sig"]),
+                helper.make_node("Mul", ["sum", "sig"], ["activated"]),
+                helper.make_node("Identity", ["activated"], ["output"]),
+            ], "activation", [value("x")], outputs, [bias])
+            return helper.make_model(graph, ir_version=9, opset_imports=[helper.make_opsetid("", 17)])
+
+        pose = model(10)
+        fuse_bias_silu(pose)
+        fused, identity = pose.graph.node
+        self.assertEqual((fused.domain, fused.op_type), ("volleycut", "BiasSilu"))
+        self.assertEqual(list(fused.input), ["x", "bias"])
+        self.assertEqual(fused.output, identity.input)
+        shape, = pose.graph.value_info
+        self.assertEqual([d.dim_value for d in shape.type.tensor_type.shape.dim], [2, 4, 3, 10])
+        for shared in ("sum", "sig"):
+            with self.assertRaisesRegex(ValueError, "No compatible"):
+                fuse_bias_silu(model(10, shared))
+        odd = model(5)
+        with self.assertRaisesRegex(ValueError, "paired pixels"):
+            fuse_bias_silu(odd)
+        self.assertEqual(len(odd.graph.output), 1)
+
     @staticmethod
     def blocked_graph(channels=16):
         def node(op, source, target):
@@ -218,6 +255,9 @@ class ReplayInferenceTests(unittest.TestCase):
             self.assertNotEqual(fingerprint(12, [1, 2, 3, 4]), fingerprint(12, [2, 3, 4, 5]))
             args.device = "cuda"
             self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+            with_ops = replay_cache.observation_key(args, Path("release"),
+                                                     {"players": list(range(4))}, cuda_ops=Path("ops"))
+            self.assertNotEqual(with_ops, fingerprint(4, [1, 2, 3, 4]))
             current = fingerprint(12, [1, 2, 3, 4])
             args.sixes_pass = "archive"
             self.assertNotEqual(current, fingerprint(12, [1, 2, 3, 4]))
