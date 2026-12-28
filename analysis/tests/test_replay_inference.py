@@ -8,11 +8,47 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from analysis import replay_cuda as cuda, replay_inference as replay
+from analysis import replay_cache, replay_cuda as cuda, replay_inference as replay
 from analysis.contact_tracking_predict import _visual_arrays
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    def test_observation_identity_excludes_only_roster_independent_inputs(self):
+        args = SimpleNamespace(video=Path("input"), audio=None, device="cpu")
+
+        def fingerprint(players, rect):
+            roster = {"players": list(range(players)), "anchors": [[0, 0, rect]]}
+            return replay_cache.observation_key(args, Path("release"), roster)
+
+        with (patch.object(replay_cache, "_runtime", side_effect=lambda device: device),
+              patch.object(replay_cache, "_digest", side_effect=str)):
+            initial = fingerprint(4, [1, 2, 3, 4])
+            self.assertEqual(initial, fingerprint(8, [2, 3, 4, 5]))
+            self.assertNotEqual(fingerprint(12, [1, 2, 3, 4]), fingerprint(12, [2, 3, 4, 5]))
+            args.device = "cuda"
+            self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+            args.device, args.audio = "cpu", Path("sound")
+            self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+
+    def test_cache_requires_matching_input_and_unmodified_payload(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = dict(peaks=np.arange(6, dtype=np.float32).reshape(3, 2), landmarks=None)
+            replay_cache.save(root, "good", data)
+            self.assertIsNone(replay_cache.load(root, "other"))
+            copy = replay_cache.load(root, "good")
+            self.assertIsNone(copy["landmarks"])
+            np.testing.assert_array_equal(copy["peaks"], data["peaks"])
+            path = root / "good.npz"
+            (root / "other.npz").write_bytes(path.read_bytes())
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                replay_cache.load(root, "other")
+            with np.load(path) as saved:
+                checksum = saved["checksum"]
+            np.savez(path, checksum=checksum, peaks=data["peaks"] + 1)
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                replay_cache.load(root, "good")
+
     def test_verification_catches_one_changed_ball_score_and_signed_zero(self):
         with TemporaryDirectory() as tmp:
             before, after = Path(tmp) / "before", Path(tmp) / "after"

@@ -1,0 +1,82 @@
+"""Private, content-addressed replay observations. Never cache a contact decision."""
+
+from hashlib import sha256
+from importlib.metadata import version
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+from tempfile import NamedTemporaryFile
+
+import cv2
+import numpy as np
+
+
+def _digest(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(2**20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _runtime(device):
+    import onnxruntime as ort
+
+    info = [device, platform.machine(), platform.processor(), platform.python_version(),
+            np.__version__, cv2.getBuildInformation(), ort.__version__, ort.get_build_info(),
+            subprocess.check_output(["ffmpeg", "-version"]).decode(errors="replace")]
+    if device == "cuda":
+        info.extend([version("torch"), version("onnx"), os.environ.get("CUDA_VISIBLE_DEVICES"),
+                     subprocess.check_output(["nvidia-smi", "--query-gpu=name,driver_version",
+                                              "--format=csv,noheader"]).decode()])
+    return info
+
+
+def observation_key(args, root, roster):
+    """Hash contents, including the roster only when it sets the far view."""
+    sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
+               "contact_landmarks", "replay_cuda", "replay_inference", "replay_cache"]
+    files = [Path(__file__).with_name(name + ".py") for name in sources]
+    files += [root / name for name in ("wide.onnx", "center.onnx", "ball.onnx", "run.py",
+                                       "passcpu/detect.py", "pocket/gamma.py")]
+    files.append(args.video)
+    if args.audio is not None:
+        files.append(args.audio)
+    identity = [_runtime(args.device), [_digest(path) for path in files],
+                roster if len(roster["players"]) == 12 else None]
+    return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _checksum(key, arrays):
+    digest = sha256(key.encode())
+    for name, value in sorted(arrays.items()):
+        digest.update(repr((name, value.shape, value.dtype.str)).encode())
+        digest.update(memoryview(np.ascontiguousarray(value)).cast("B"))
+    return digest.hexdigest()
+
+
+def save(directory, key, data):
+    directory.mkdir(parents=True, exist_ok=True)
+    arrays = {k: v for k, v in data.items() if v is not None}
+    checksum = _checksum(key, arrays)
+    temp = NamedTemporaryFile(dir=directory, delete=False)
+    try:
+        with temp:
+            np.savez(temp, checksum=checksum, **arrays)
+        os.replace(temp.name, directory / (key + ".npz"))
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def load(directory, key):
+    path = directory / (key + ".npz")
+    if not path.exists():
+        return None
+    with np.load(path, allow_pickle=False) as archive:
+        data = {name: archive[name] for name in archive.files if name != "checksum"}
+        if _checksum(key, data) != archive["checksum"].item():
+            raise ValueError("Replay observation checksum failed")
+    data.setdefault("landmarks", None)
+    return data

@@ -17,7 +17,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
-from . import contact_pose as pose
+from . import contact_pose as pose, replay_cache
 from .contact_tracking_predict import _audio, _roster, _visual, _write
 
 
@@ -49,7 +49,7 @@ def _requested(peaks, media, model, wanted, n, **kwargs):
 
 
 @contextmanager
-def _release_hooks(release, peaks, times):
+def _release_hooks(release, peaks, times, paths=None):
     # The selected offline release imports detect inside the pass decoder.
     # Scope its overrides to one invocation of this single-recording CLI.
     import passmix.runtime as passes
@@ -57,7 +57,13 @@ def _release_hooks(release, peaks, times):
     hooks = [(passes, "detect", partial(_requested, peaks))]
     for name in ("track_features", "track_views", "features", "team_outputs",
                  "adaptive", "refine_local", "checked", "sixes"):
-        hooks.append((release, name, partial(_timed, times, name, getattr(release, name))))
+        fn = getattr(release, name)
+        if paths is not None and name == "track_features":
+            fn = partial(fn, trajectories=paths)
+        hooks.append((release, name, partial(_timed, times, name, fn)))
+    if paths is not None:
+        # Sixes calls this separately before scoring both roster assignments.
+        hooks.append((release, "trajectory_features", lambda gray, boxes: paths))
     originals = [(module, name, getattr(module, name)) for module, name, _ in hooks]
     try:
         for module, name, override in hooks:
@@ -117,6 +123,26 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
                     audio=audio.result(), landmarks=marks)
 
 
+def _observations(release, args, cap, count, step, anchors, near, times, roster, cuda):
+    if args.cache:
+        key = _timed(times, "fingerprint", replay_cache.observation_key, args, release.ROOT, roster)
+        data = _timed(times, "cache_read", replay_cache.load, args.cache, key)
+        if data is not None:
+            return data
+    if args.device == "cuda" and cuda is None:
+        from .replay_cuda import ReplayCuda
+
+        cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT)
+    data = _observe(release, args, cap, count, step, anchors, near, times, cuda)
+    if args.cache:
+        data["paths"] = _timed(times, "trajectory", release.trajectory_features,
+                               data["gray"], data["boxes"])
+        if key != replay_cache.observation_key(args, release.ROOT, roster):
+            raise ValueError("Replay inputs changed during feature generation")
+        _timed(times, "cache_write", replay_cache.save, args.cache, key, data)
+    return data
+
+
 def predict(release, args, cuda=None):
     times = {}
     start = perf_counter()
@@ -135,11 +161,11 @@ def predict(release, args, cuda=None):
         if (len(valid) < 2 or len(players) not in (*range(2, 9), 12)
                 or (len(players) == 12 and not np.all(near.sum(1) == 6))):
             raise ValueError("Expected at least two ticks and 2–8 players or six per side")
-        data = _observe(release, args, cap, count, step, anchors, near, times, cuda)
+        data = _observations(release, args, cap, count, step, anchors, near, times, roster, cuda)
     finally:
         cap.release()
     peaks = data.pop("peaks")
-    with _release_hooks(release, peaks, times):
+    with _release_hooks(release, peaks, times, data.pop("paths", None)):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,
@@ -152,7 +178,7 @@ def predict(release, args, cuda=None):
         np.savez_compressed(f, peaks=peaks)
     times["write"] = perf_counter() - before
     times["total"] = perf_counter() - start
-    return dict(ticks=len(valid), contacts=len(events), seconds=times)
+    return dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
 
 
 def verify_outputs(expected, actual):
@@ -175,6 +201,7 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
+    parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--workers", type=int, default=4, help="concurrent CPU pose frames")
     args = parser.parse_args(argv)
@@ -185,12 +212,7 @@ def main(argv=None):
     start = perf_counter()
     cv2.setNumThreads(1)
     release = _load_release(args.bundle.resolve(strict=True))
-    cuda = None
-    if args.device == "cuda":
-        from .replay_cuda import ReplayCuda
-
-        cuda = ReplayCuda(release.ROOT)
-    report = predict(release, args, cuda)
+    report = predict(release, args)
     report.update(device=args.device, elapsed=perf_counter() - start)
     if args.verify:
         verify_outputs(args.verify, args.output)
