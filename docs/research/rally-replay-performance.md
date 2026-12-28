@@ -75,8 +75,9 @@ and viewer packaging outside this measurement.
 ## Rerun scoring
 
 Add `--cache "$PRIVATE_CACHE"` on both runs to store observations on the first
-run and reuse them on the second. Budget roughly 75 KiB per tick for smaller
-rosters, plus landmark descriptors for sixes. The cache contains sensitive
+run and reuse them on the second. The four-player benchmark used roughly
+17 KiB per tick. More detections and sixes landmark descriptors increase
+that size. The cache contains sensitive
 video-derived data including player crops. Use a private local directory.
 It is safe to discard these files when finished.
 
@@ -87,6 +88,9 @@ without repeating detections. On a hit the runner checks the payload,
 then recomputes roster assignments, player motion, normalized features,
 temporal scores, contact decisions and exports. It can reuse the motion
 grid, detection zones and peaks before assigning players to those detections.
+Once both motion measurements and trajectories are available, the cache
+omits the original grayscale frames. A mask restores zero-filled crop
+slots exactly. The four-player cache fell from 312.7 MB to 69.1 MB.
 An invalid checksum stops the run.
 CUDA cache validation needs `nvidia-smi`. To measure a fresh run omit
 `--cache` entirely.
@@ -281,12 +285,12 @@ There is no corresponding original wall time for the older runtime.
 ### Repeated input
 
 With `--cache`, a fresh standalone CUDA invocation on `video-24` took
-20.80 seconds including model initialization and cache creation. Three
-subsequent invocations all passed `--verify`. The median was 1.39 seconds
-per recording, or 2.05 seconds including bundle loading. That is **24.36×**
-against the original 33.95-second batch job and **8.92×** against the
+20.13 seconds including model initialization and cache creation. Three
+subsequent invocations all passed `--verify`. The median was 1.095 seconds
+per recording, or 1.73 seconds including bundle loading. That is **31.01×**
+against the original 33.95-second batch job and **11.35×** against the
 optimized 12.42-second fresh pass. On the twelve-player CPU clip, creating
-the cache took 33.02 seconds and a subsequent run took 1.23 seconds, both
+the cache took 33.42 seconds and a subsequent run took 1.04 seconds, both
 including bundle loading and passing verification. A cache hit skips the
 visual networks, audio extraction, motion maps and trajectory fit. These
 gains apply only to rescoring an existing recording.

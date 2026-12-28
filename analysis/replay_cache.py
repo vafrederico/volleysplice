@@ -60,7 +60,8 @@ def _checksum(key, arrays):
     digest = sha256(key.encode())
     for name, value in sorted(arrays.items()):
         digest.update(repr((name, value.shape, value.dtype.str)).encode())
-        digest.update(memoryview(np.ascontiguousarray(value)).cast("B"))
+        if value.size:
+            digest.update(memoryview(np.ascontiguousarray(value)).cast("B"))
     return digest.hexdigest()
 
 
@@ -70,6 +71,16 @@ def save(directory, key, data):
     if "measurements" in arrays:
         # Keep each shape separate so the file never needs pickle support.
         arrays["grid"], arrays["zones"], arrays["motion_peaks"] = arrays.pop("measurements")
+        if "paths" in arrays:
+            # Neither motion nor trajectory extraction needs to revisit the video.
+            arrays.pop("gray", None)
+    if "crops" in arrays:
+        # A 20-slot frame often has only four people. Keep the exact nonzero
+        # patches, independently of thresholds or future roster assignments.
+        crops = arrays.pop("crops")
+        mask = crops.any(axis=(2, 3, 4))
+        arrays["crop_mask"] = mask
+        arrays["patches"] = crops[mask]
     checksum = _checksum(key, arrays)
     temp = NamedTemporaryFile(dir=directory, delete=False)
     try:
@@ -89,6 +100,14 @@ def load(directory, key):
         if _checksum(key, data) != archive["checksum"].item():
             raise ValueError("Replay observation checksum failed")
     data.setdefault("landmarks", None)
+    if "crop_mask" in data:
+        mask = data.pop("crop_mask")
+        patches = data.pop("patches")
+        crops = np.zeros((*mask.shape, *patches.shape[1:]), patches.dtype)
+        crops[mask] = patches
+        data["crops"] = crops
     if "grid" in data:
         data["measurements"] = data.pop("grid"), data.pop("zones"), data.pop("motion_peaks")
+        if "paths" in data:
+            data.setdefault("gray", None)
     return data

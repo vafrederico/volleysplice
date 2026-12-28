@@ -73,8 +73,14 @@ class ReplayInferenceTests(unittest.TestCase):
             paths, maps = blocks.result()
         self.assertEqual(paths.tobytes(), trajectory_features(gray, boxes).tobytes())
         actual = features(*inputs, trajectories=paths, measurements=maps)
-        for before, after in zip(features(*inputs), actual):
+        cached = features(None, *inputs[1:], trajectories=paths, measurements=maps)
+        for before, after, restored in zip(features(*inputs), actual, cached, strict=True):
             self.assertEqual(before.tobytes(), after.tobytes())
+            self.assertEqual(before.tobytes(), restored.tobytes())
+        with self.assertRaisesRegex(ValueError, "Missing gray"):
+            features(None, *inputs[1:], measurements=maps)
+        with self.assertRaisesRegex(ValueError, "Missing gray"):
+            features(None, *inputs[1:], trajectories=paths)
 
     def test_pending_trajectories_equal_completed_array(self):
         boxes, _, gray, points = _visual_arrays(23)
@@ -212,6 +218,29 @@ class ReplayInferenceTests(unittest.TestCase):
             for x, y in zip(data["measurements"], copy["measurements"]):
                 np.testing.assert_array_equal(x, y)
             np.testing.assert_array_equal(data["peaks"], copy["peaks"])
+
+    def test_sparse_crops_and_complete_measurements_replace_gray_only_on_disk(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crops = np.zeros((3, 20, 32, 16, 3), np.uint8)
+            gray = np.ones((3, 144, 256), np.uint8)
+            data = dict(crops=crops, gray=gray, paths=np.ones(3))
+            replay_cache.save(root, "empty", data)
+            copy = replay_cache.load(root, "empty")
+            np.testing.assert_array_equal(copy["gray"], gray)
+            np.testing.assert_array_equal(copy["crops"], crops)
+            crops[2, 18, -1, -1, 1] = 1
+            crops[0, 9] = 255
+            data["measurements"] = (np.ones(1), np.ones(2), np.ones(3))
+            replay_cache.save(root, "complete", data)
+            with np.load(root / "complete.npz") as stored:
+                self.assertNotIn("gray", stored)
+                self.assertNotIn("crops", stored)
+                self.assertEqual(len(stored["patches"]), 2)
+            copy = replay_cache.load(root, "complete")
+            self.assertIsNone(copy["gray"])
+            self.assertIs(data["gray"], gray)
+            np.testing.assert_array_equal(copy["crops"], crops)
 
     def test_verification_catches_one_changed_ball_score_and_signed_zero(self):
         with TemporaryDirectory() as tmp:

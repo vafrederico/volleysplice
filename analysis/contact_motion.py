@@ -210,17 +210,19 @@ def measure_slots(gray, boxes):
     return _measure_maps(gray, (left + right) / 2, top, np.maximum(8, bottom - top))
 
 
-def extract_motion(gray: np.ndarray, boxes: np.ndarray, tracks: np.ndarray, *,
+def extract_motion(gray: np.ndarray | None, boxes: np.ndarray, tracks: np.ndarray, *,
                    measurements=None) -> tuple[np.ndarray, np.ndarray]:
     """Return float32 features [T,52] and [T,P,89], in the named column orders.
 
     Supply uint8 [T,144,256] gray frames, [T,N,5] xyxy + confidence boxes in
     960x540 pixels, and [T,P] integer slot assignments (-1 for missing). Missing
     players have all-zero features. Optional measurements come from measure_slots
-    on the same gray frames and boxes. This function does not modify the inputs.
+    on the same gray frames and boxes. With these measurements the original
+    gray frames may be omitted. This function does not modify the inputs.
     """
-    n = len(gray)
-    if (gray.shape != (n, _HEIGHT, _WIDTH) or gray.dtype != np.uint8
+    n = len(tracks)
+    if ((gray is None and measurements is None)
+            or (gray is not None and (gray.shape != (n, _HEIGHT, _WIDTH) or gray.dtype != np.uint8))
             or boxes.ndim != 3 or boxes.shape[0] != n or boxes.shape[2] != 5
             or tracks.ndim != 2 or tracks.shape[0] != n or not np.issubdtype(tracks.dtype, np.integer)
             or np.any(tracks < -1) or np.any(tracks >= boxes.shape[1])):

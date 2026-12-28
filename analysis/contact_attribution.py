@@ -47,6 +47,8 @@ def _normalize(x, mask):
 
 def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None, measurements=None):
     """Scene and player features, optionally sharing completed or pending trajectories."""
+    if gray is None and (trajectories is None or measurements is None):
+        raise ValueError("Missing gray frames require both trajectories and motion measurements")
     visible = valid[:, None] & (ids >= 0)
     global_motion, local = extract_motion(gray, boxes, ids, measurements=measurements)
     local = _normalize(local, visible)
@@ -111,7 +113,7 @@ def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, po
         n < 2
         or valid.shape != (n,)
         or valid.dtype != bool
-        or gray.shape != (n, 144, 256)
+        or (gray is not None and gray.shape != (n, 144, 256))
         or audio.shape != (n, 36)
         or pose.shape != (*boxes.shape[:2], 17, 3)
     ):
