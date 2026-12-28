@@ -177,7 +177,7 @@ class _Model:
                 source = fuse_ball_inputs(source, options)
         else:
             source = _batched_pose(model, size, fused=options is not None)
-        # Keep the pose Add explicit. Leave the dynamic ball model untouched.
+        # Keep explicit pose bias additions when using standard operators.
         disabled = {"ConvAddFusion"} if size is not None else set()
         self.session = ort.InferenceSession(source, config, providers=[provider],
                                             disabled_optimizers=disabled)
@@ -208,10 +208,12 @@ class _Model:
         self.session.run_with_iobinding(self.io)
 
     def candidates(self, images):
+        _normalize_pose(images.cuda(non_blocking=True), self.x)
+        return self.top(len(images))
+
+    def top(self, n):
         import torch
 
-        n = len(images)
-        _normalize_pose(images.cuda(non_blocking=True), self.x)
         self.run()
         top = torch.topk(self.y[:n, 4], 180, dim=1).indices
         return torch.gather(self.y[:n].transpose(1, 2), 1, top[:, :, None].expand(-1, -1, 56))
@@ -256,16 +258,20 @@ def sixes_frames(video, ticks, step):
 
 
 def _resize(image, wide, center, ball, gray):
-    cv2.resize(image[180:], (1280, 480), dst=wide)
-    cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
+    if center is None:
+        # One pinned copy of the original frame feeds both CUDA crops.
+        wide[:] = image
+    else:
+        cv2.resize(image[180:], (1280, 480), dst=wide)
+        cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
     _area_resize(image, ball)
     _store_gray(image, gray)
 
 
 def _prepare(batch, buffers, pool, gray):
     previous, images, following = batch
-    wide, center, ball = (v.numpy() for v in buffers)
-    tasks = [pool.submit(_resize, im, wide[i], center[i], ball[i + 1], gray[i])
+    wide, center, ball = (None if v is None else v.numpy() for v in buffers)
+    tasks = [pool.submit(_resize, im, wide[i], None if center is None else center[i], ball[i + 1], gray[i])
              for i, im in enumerate(images)]
     for im, i in ((previous, 0), (following, len(images) + 1)):
         _area_resize(im, ball[i])
@@ -323,10 +329,17 @@ class ReplayCuda:
                                  options=options)
             self.ball = _Model(root / "ball.onnx", "peaks", options=options)
             _warm_pose(self.wide, self.center)
+            self.prepare_pose = None
+            if options is not None:
+                from .replay_cuda_ops import pose_preparer
+
+                self.prepare_pose = pose_preparer(options, self.wide.x, self.center.x)
 
         # The reader fills one set while the GPU consumes the other.
-        shapes = ((BATCH, 480, 1280, 3), (BATCH, 420, 960, 3), (BATCH + 2, 288, 512, 3))
-        self.buffers = [[torch.empty(s, dtype=torch.uint8, pin_memory=True) for s in shapes]
+        views = (((BATCH, 540, 960, 3), None) if self.prepare_pose is not None else
+                 ((BATCH, 480, 1280, 3), (BATCH, 420, 960, 3)))
+        shapes = (*views, (BATCH + 2, 288, 512, 3))
+        self.buffers = [[torch.empty(s, dtype=torch.uint8, pin_memory=True) if s else None for s in shapes]
                         for _ in range(2)]
 
     def _infer(self, inputs, n, times):
@@ -334,9 +347,15 @@ class ReplayCuda:
 
         wide, center, ball = inputs
         begin = perf_counter()
-        a = self.wide.candidates(wide[:n])
-        mid = perf_counter()
-        b = self.center.candidates(center[:n])
+        if self.prepare_pose is None:
+            a = self.wide.candidates(wide[:n])
+            mid = perf_counter()
+            b = self.center.candidates(center[:n])
+        else:
+            self.prepare_pose(wide[:n])
+            a = self.wide.top(n)
+            mid = perf_counter()
+            b = self.center.top(n)
         end = perf_counter()
         if n == BATCH:
             self.ball.x.copy_(ball, non_blocking=True)

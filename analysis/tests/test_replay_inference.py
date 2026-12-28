@@ -2,6 +2,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from importlib.util import find_spec
 from itertools import cycle
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -124,6 +125,7 @@ class ReplayInferenceTests(unittest.TestCase):
         opts.get_session_config_entry.side_effect = RuntimeError("old library")
         blob = model()
         self.assertEqual(ops.fuse_ball_inputs(blob, opts), blob)
+        self.assertIsNone(ops.pose_preparer(opts, None, None))
         opts.get_session_config_entry.side_effect = None
         opts.get_session_config_entry.return_value = "1"
         with patch.object(ops, "_check_ball") as check:
@@ -142,6 +144,46 @@ class ReplayInferenceTests(unittest.TestCase):
         self.assertEqual((fused.domain, fused.op_type), ("volleycut", "BallInputs"))
         self.assertEqual(list(fused.output), ["features"])
         self.assertEqual(len(result.graph.initializer), 0)
+
+        if os.environ.get("VOLLEYCUT_TEST_REPLAY_CUDA_OPS"):
+            library = Path(os.environ["VOLLEYCUT_TEST_REPLAY_CUDA_OPS"]).resolve(strict=True)
+            actual = ops.fuse_ball_inputs(blob, ops.checked_options(library))
+            self.assertEqual(actual, result.SerializeToString())
+
+    @unittest.skipUnless(os.environ.get("VOLLEYCUT_TEST_REPLAY_CUDA_OPS"), "Optional compiled operators")
+    def test_cuda_pose_inputs_match_opencv_and_preserve_unused_batch_slots(self):
+        import torch
+        from analysis import replay_cuda_ops as ops
+
+        library = Path(os.environ["VOLLEYCUT_TEST_REPLAY_CUDA_OPS"]).resolve(strict=True)
+        options = ops.checked_options(library)
+        frames = np.random.default_rng(101).integers(256, size=(4, 540, 960, 3), dtype=np.uint8)
+        frames[0] = 0
+        frames[0, 180, :] = 255
+        frames[0, :, 192] = 255
+        frames[1] = 255
+        expected = [cuda.pose.preprocess_dual(frame, np.float16) for frame in frames]
+        with torch.cuda.stream(torch.cuda.Stream()):
+            buffers = [torch.empty((4, *x.shape[1:]), device="cuda", dtype=torch.float16)
+                       for x in expected[0]]
+            prepare = ops.pose_preparer(options, *buffers)
+            self.assertIsNotNone(prepare)
+            with self.assertRaisesRegex(ValueError, "input buffer"):
+                ops.pose_preparer(options, buffers[0], buffers[1].transpose(2, 3))
+            pinned = torch.from_numpy(frames).pin_memory()
+            for n in (4, 1, 3, 1):
+                for buf in buffers:
+                    buf.fill_(-1)
+                prepare(pinned[:n])
+                for view, buf in enumerate(buffers):
+                    actual = buf.cpu().numpy()
+                    reference = np.concatenate([pair[view] for pair in expected[:n]])
+                    self.assertEqual(actual[:n].tobytes(), reference.tobytes())
+                    self.assertTrue(np.all(actual[n:] == -1))
+            with self.assertRaises(ValueError):
+                prepare(pinned[:0])
+            with self.assertRaises(ValueError):
+                prepare(pinned[:, :-1])
 
     @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
     def test_cuda_bias_rewrite_preserves_shared_bias_and_output_names(self):
@@ -528,6 +570,13 @@ class ReplayInferenceTests(unittest.TestCase):
         np.testing.assert_array_equal(wide, cv2.resize(frame[180:], (1280, 480)))
         np.testing.assert_array_equal(center, cv2.resize(frame[170:422, 192:768], (960, 420)))
         np.testing.assert_array_equal(ball, cv2.resize(frame, (512, 288), interpolation=cv2.INTER_AREA))
+        original = np.empty_like(frame)
+        motion = np.empty_like(gray)
+        resized = np.empty_like(ball)
+        cuda._resize(frame, original, None, resized, motion)
+        np.testing.assert_array_equal(original, frame)
+        np.testing.assert_array_equal(motion, gray)
+        np.testing.assert_array_equal(resized, ball)
         flipped = frame[:, ::-1]
         cuda._area_resize(flipped, ball)
         np.testing.assert_array_equal(ball, cv2.resize(flipped, (512, 288), interpolation=cv2.INTER_AREA))

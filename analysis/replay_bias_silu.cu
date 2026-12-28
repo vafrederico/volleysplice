@@ -6,6 +6,8 @@
 #include <new>
 
 namespace {
+#include "replay_pose_inputs.cuh"
+
 __global__ void bias_silu(const half2* x, const half* bias, half2* out,
                           int pairs_per_plane, int channels) {
     const int offset = blockIdx.x * blockDim.x + threadIdx.x;
@@ -153,17 +155,21 @@ extern "C" REPLAY_EXPORT OrtStatus* ORT_API_CALL RegisterCustomOps(
     const auto* api = base->GetApi(ORT_API_VERSION);
     if (!api) return base->GetApi(1)->CreateStatus(ORT_FAIL, "Rebuild with matching ORT headers");
     try {
-        // Both pose sessions use this domain, which must outlive them.
+        // The domain must outlive every session that uses it.
         static auto domain = [api]() {
             Ort::InitApi(api);
             static BiasSilu op;
             static BallInputs ball;
+            static PoseInputs pose;
             Ort::CustomOpDomain dom("volleycut");
             dom.Add(&op);
             dom.Add(&ball);
+            dom.Add(&pose);
             return dom;
         }();
-        Ort::UnownedSessionOptions(opts).Add(domain).AddConfigEntry("volleycut.ball_inputs", "1");
+        Ort::UnownedSessionOptions(opts).Add(domain)
+            .AddConfigEntry("volleycut.ball_inputs", "1")
+            .AddConfigEntry("volleycut.pose_inputs", "1");
         return nullptr;
     } catch (const std::exception& e) {
         return api->CreateStatus(ORT_FAIL, e.what());

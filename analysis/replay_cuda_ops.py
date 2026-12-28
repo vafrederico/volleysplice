@@ -174,15 +174,74 @@ def _check_ball(model, prefix, options):
             raise RuntimeError("CUDA BallInputs differs from this runtime. Omit --cuda-ops.")
 
 
+def _available(options, name):
+    """Older builds of the optional library register fewer operators."""
+    try:
+        return options.get_session_config_entry("volleycut." + name) == "1"
+    except RuntimeError:  # Unknown key.
+        return False
+
+
+def pose_preparer(options, wide, center):
+    """Bind both crop outputs directly to the pose networks' existing inputs."""
+    if not _available(options, "pose_inputs"):
+        return None
+
+    import onnxruntime as ort
+    import torch
+    from onnx import TensorProto, helper
+
+    from .contact_pose import preprocess_dual
+
+    # ORT writes directly to these data pointers without tensor stride information.
+    batch = len(wide)
+    for buf, size in ((wide, (480, 1280)), (center, (448, 960))):
+        if (buf.device != torch.device("cuda:0") or buf.dtype != torch.float16
+                or not buf.is_contiguous() or buf.shape != (batch, 3, *size) or not 1 <= batch <= 12):
+            raise ValueError("Invalid CUDA pose input buffer")
+    src = helper.make_tensor_value_info("frames", TensorProto.UINT8, ["n", 540, 960, 3])
+    targets = {"wide": wide, "center": center}
+    outputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT16, ["n", *buf.shape[1:]])
+               for name, buf in targets.items()]
+    node = helper.make_node("PoseInputs", [src.name], list(targets), domain="volleycut")
+    model = helper.make_model(helper.make_graph([node], "pose_inputs", [src], outputs),
+                              ir_version=9, opset_imports=[helper.make_opsetid("volleycut", 1)])
+    stream = torch.cuda.current_stream()
+    provider = ("CUDAExecutionProvider", {"user_compute_stream": str(stream.cuda_stream)})
+    session = ort.InferenceSession(model.SerializeToString(), options, providers=[provider])
+
+    # OpenCV implementations can use different rounding. Check both the
+    # interpolated pixels and the center padding before touching model inputs.
+    frame = np.random.default_rng(25).integers(256, size=(540, 960, 3), dtype=np.uint8)
+    actual = session.run(None, {src.name: frame[None]})
+    for a, b in zip(actual, preprocess_dual(frame, np.float16), strict=True):
+        if a.shape != b.shape or a.tobytes() != b.tobytes():
+            raise RuntimeError("CUDA PoseInputs differs from OpenCV. Omit --cuda-ops.")
+
+    raw = torch.empty((batch, 540, 960, 3), dtype=torch.uint8, device=wide.device)
+    bindings = {}
+
+    def prepare(frames):
+        n = len(frames)
+        if not 1 <= n <= batch or frames.shape[1:] != raw.shape[1:] or frames.dtype != raw.dtype:
+            raise ValueError("Expected a batch of BGR replay frames")
+        if n not in bindings:
+            io = session.io_binding()
+            io.bind_input(src.name, "cuda", 0, np.uint8, tuple(raw[:n].shape), raw.data_ptr())
+            for name, buf in targets.items():
+                io.bind_output(name, "cuda", 0, np.float16, tuple(buf[:n].shape), buf.data_ptr())
+            bindings[n] = io
+        raw[:n].copy_(frames, non_blocking=True)
+        session.run_with_iobinding(bindings[n])
+
+    return prepare
+
+
 def fuse_ball_inputs(blob, options):
     """Keep older pose-only libraries usable, and never fuse an unchecked stem."""
     import onnx
 
-    try:
-        enabled = options.get_session_config_entry("volleycut.ball_inputs")
-    except RuntimeError:
-        return blob
-    if enabled != "1":
+    if not _available(options, "ball_inputs"):
         return blob
     model = onnx.load_from_string(blob)
     graph = model.graph

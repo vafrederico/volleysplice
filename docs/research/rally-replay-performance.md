@@ -60,7 +60,8 @@ checks. The two backends can give different predictions. Compare each
 against its own baseline.
 
 For the faster CUDA measurements below, optionally compile the
-pose and ball operators. Use the CUDA toolkit matching the
+pose and ball operators. Keep the adjacent `replay_pose_inputs.cuh`
+header beside the CUDA source. Use the CUDA toolkit matching the
 runtime and the ONNX Runtime C and C++ session headers matching the
 installed package. The following Linux build targets the measured GPU
 (compute capability 8.6). Set the architecture for the actual device
@@ -77,9 +78,18 @@ trusted library. The runner checks every FP16 bit pattern with four
 biases against the installed CUDA provider before loading either pose
 model. For ball inference it checks the structure of the input graph
 and compares all six feature planes against the installed provider on
-randomized pixels for each batch length from one to twelve. A mismatch
-stops the run. Older pose-only builds still use the standard ONNX ball
-input pipeline. Rebuild the library to enable both optimizations.
+randomized pixels for each batch length from one to twelve. For the
+pose inputs it checks both crops and the padded center rows against
+OpenCV. A mismatch stops the run. Older libraries still use OpenCV or
+the standard ONNX ball input pipeline for operators they lack. Rebuild
+the library to enable all three optimizations. To run the optional tests
+against your trusted build, use the following command.
+
+~~~sh
+VOLLEYCUT_TEST_REPLAY_CUDA_OPS="$REPLAY_CUDA_OPS" \
+  python -m unittest analysis.tests.test_replay_inference
+~~~
+
 The ordinary CUDA path needs no compiler
 or custom operator. Cache keys include the operator library bytes when
 it is selected.
@@ -142,7 +152,9 @@ discards the initialization outputs.
   parallel with the pose reader.
 * `cuda` covers the batched input transfers, normalization, ONNX calls and
   candidate retrieval. Its `wide`, `center` and `ball` times include host
-  overhead and synchronization. These are not kernel profiler timings.
+  overhead and synchronization. With the pose input operator, `wide`
+  includes the shared transfer and both resizes. Use `cuda` for the whole
+  stage. These are wall times including waits.
 * `slot_features` sums the background worker's trajectory and motion map
   computations. `feature_wait` measures the time spent collecting the final
   results after visual inference. Most of the worker time overlaps `visual`.
@@ -182,17 +194,17 @@ cache reuse. Durations use the full source frame count at 30 fps.
 
 | Video | Pipeline | Before (s) | Before realtime | Now (s) | Now realtime | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 6m 39s | CUDA, four players | 33.95 | 11.76× | 10.87 | 36.71× | 3.12× |
+| 6m 39s | CUDA, four players | 33.95 | 11.76× | 10.22 | 39.05× | 3.32× |
 | 6m 39s | CPU, four players | 619.89 | 0.64× | 198.16 | 2.01× | 3.13× |
-| 14m 45s | CUDA, eight players | 87.81 | 10.08× | 26.01 | 34.03× | 3.38× |
+| 14m 45s | CUDA, eight players | 87.81 | 10.08× | 25.85 | 34.25× | 3.40× |
 | 13m 54s | CUDA and CPU, twelve players | 474.59 | 1.76× | 291.83 | 2.86× | 1.63× |
 
 Both four-player runs used the same recording. The CPU baseline here
 is a repeat of the original release with the other benchmark jobs idle.
 The mixed twelve-player baseline included cold GPU calls and concurrent
 diagnostic work. It also requires a separate CPU pose pass. All three
-current GPU runs use the optional pose operator. The four- and eight-player
-GPU rows average two runs with the additional ball operator.
+current GPU runs use the optional pose activation operator. The four- and
+eight-player GPU rows average two runs with both input operators enabled.
 
 ### One video from a fresh process
 
@@ -217,7 +229,7 @@ repeat pairs went from 39.60 to 35.31 and from 41.61 to 38.17 seconds.
 All twelve runs matched event bytes, track arrays and dense peaks.
 With and without the optional CUDA library, both pose models reproduced
 the raw outputs and selected rows on 24 frames and a repeated batch.
-These process-launch measurements predate the ball operator.
+These process-launch measurements predate the ball and pose input operators.
 
 ### CPU
 
@@ -296,18 +308,18 @@ short batch. A 360-tick clip warmed the sessions before each run.
 
 | Stage, seconds | 3,992 ticks before | After | 8,851 ticks before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 27.57 | 10.10 | 73.18 | 23.89 |
-| Wide pose call | 6.63 | 5.50 | 15.71 | 9.76 |
-| Center pose call | 4.89 | 3.31 | 11.39 | 7.10 |
-| Ball call | 1.87 | 0.76 | 4.29 | 1.87 |
-| Audio and acoustic features | 2.41 | 3.47 | 5.35 | 7.30 |
-| Background motion maps and trajectories | — | 4.00 | — | 9.09 |
-| Wait for final feature results | — | 0.13 | — | 0.05 |
-| Tracking and remaining feature generation | 3.62 | 0.37 | 8.61 | 1.36 |
-| Team inference | 0.045 | 0.048 | 0.164 | 0.172 |
-| Complete contact stage including tracking | 3.76 | 0.50 | 8.97 | 1.74 |
-| **Total** | **33.95** | **10.87** | **87.81** | **26.01** |
-| **Speedup** | | **3.12×** | | **3.38×** |
+| Visual pipeline including decode | 27.57 | 9.39 | 73.18 | 23.79 |
+| Wide pose call including shared input | 6.63 | 5.19 | 15.71 | 9.88 |
+| Center pose call | 4.89 | 2.87 | 11.39 | 6.52 |
+| Ball call | 1.87 | 0.78 | 4.29 | 1.94 |
+| Audio and acoustic features | 2.41 | 3.38 | 5.35 | 7.14 |
+| Background motion maps and trajectories | — | 3.99 | — | 8.96 |
+| Wait for final feature results | — | 0.15 | — | 0.06 |
+| Tracking and remaining feature generation | 3.62 | 0.39 | 8.61 | 1.27 |
+| Team inference | 0.045 | 0.050 | 0.164 | 0.175 |
+| Complete contact stage including tracking | 3.76 | 0.53 | 8.97 | 1.64 |
+| **Total** | **33.95** | **10.22** | **87.81** | **25.85** |
+| **Speedup** | | **3.32×** | | **3.40×** |
 
 Most savings came from overlapping decode, resize, inference, postprocessing
 and audio, dropping redundant host copies and avoiding the handoff through
@@ -379,37 +391,53 @@ seconds (38% and 36%). The corresponding total times fell from 11.20 to
 longer video one pair improved by 0.70 seconds and the other regressed
 by 0.19 seconds. The gain in the model stage was consistent across pairs.
 
+The pose input operator transfers one 960×540 frame and writes both resized
+views directly into the fixed FP16 model inputs. It reproduces OpenCV's
+integer interpolation and rounding before normalization. Pose uploads fell
+from 3,052,800 to 1,555,200 bytes per tick. Transfer and preparation together
+fell from 1.86 to 0.95 ms per 12 ticks in isolation. The two input tensors
+matched across 72 real and 24 synthetic frames. Raw pose outputs and selected
+rows also matched on the 24-frame comparison and short batches.
+
+With the ball kernel on both sides of a new paired comparison, the total
+fell from 10.75 to 10.22 seconds on four players (4.9%). The eight-player
+job was effectively flat at 25.91 and 25.85 seconds. Both configurations
+ran twice in opposite order, with identical events, track arrays and peaks
+on every run. An instrumented comparison also matched the intermediate
+observations. Decode occupied 22.98 seconds of the longer run.
+
 Both fresh runs missed the 10× target. On the shorter recording, the measured
-CUDA stage alone occupied 9.76 seconds against a 3.39-second budget for the
+CUDA stage alone occupied 9.04 seconds against a 3.39-second budget for the
 whole pipeline. The corresponding figures on the longer recording were
-19.30 and 8.78 seconds. These are measurements of this implementation on this
+19.00 and 8.78 seconds. These are measurements of this implementation on this
 machine. Changes to precision, batch size, score ordering or convolution
 selection require fresh parity checks. In particular, padding the last ball
 batch changed confidence scores even when the contact stream was identical.
 Pose batches of 6 or 24 and a channels-last CUDA layout changed selected
 pose values on a 24-frame comparison, so the runner keeps batches of 12.
 
-A separate PyTorch profiler trace before ball input fusion covered ten warmed calls to
+Separate PyTorch profiler traces each covered ten warmed calls to
 `ReplayCuda._infer` on the first full batch of `video-24`. The following
 numbers sum CUDA activity durations grouped by kernel name, divided by
 ten. They exclude CPU preparation and host waits. They describe this batch
 and kernel selection, and are not a theoretical minimum.
 
-| Milliseconds per 12 ticks | Separate | Fused |
-| --- | ---: | ---: |
-| Convolutions and matrix multiplications | 9.57 | 9.64 |
-| Additions including bias | 3.79 | 0.91 |
-| Layout conversions and transposes | 3.39 | 3.41 |
-| QuickGelu activations | 3.33 | 0.29 |
-| Combined bias and activation | — | 3.07 |
-| Concatenation and splitting | 2.40 | 2.41 |
-| Memory copies | 1.67 | 1.67 |
-| Remaining kernels | 2.57 | 2.58 |
-| **All device activity** | **26.72** | **23.98** |
+| Milliseconds per 12 ticks | Separate | Fused pose activation | Both input operators and fused activation |
+| --- | ---: | ---: | ---: |
+| Convolutions and matrix multiplications | 9.57 | 9.64 | 9.74 |
+| Additions including bias | 3.79 | 0.91 | 0.92 |
+| Layout conversions and transposes | 3.39 | 3.41 | 3.30 |
+| QuickGelu activations | 3.33 | 0.29 | 0.29 |
+| Combined bias and activation | — | 3.07 | 3.10 |
+| Concatenation and splitting | 2.40 | 2.41 | 2.32 |
+| Memory copies | 1.67 | 1.67 | 0.97 |
+| Pose and ball input operators | — | — | 0.25 |
+| Remaining kernels | 2.57 | 2.58 | 1.15 |
+| **All device activity** | **26.72** | **23.98** | **22.04** |
 
 For 10×, the whole job has about 10.21 ms per 12 ticks on the shorter
 recording and 11.91 ms on the longer one. The measured convolutions,
-matrix multiplications and combined bias and activation took 12.70 ms. Improving
+matrix multiplications and combined bias and activation took 12.84 ms. Improving
 Python feature generation alone cannot close that gap with these kernels.
 
 The two optimized outputs matched all 66 and 178 published events,
