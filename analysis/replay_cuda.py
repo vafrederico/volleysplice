@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from . import contact_pose as pose
-from .contact_tracking_predict import _samples, _store_sample, _visual_arrays
+from .contact_tracking_predict import _samples, _store_detections, _store_gray, _visual_arrays
 
 
 # The release uses this batch size, FP16 pose and torch.topk. Even changing
@@ -112,16 +112,17 @@ def _batches(samples):
         previous = images[-1]
 
 
-def _resize(image, wide, center, ball):
+def _resize(image, wide, center, ball, gray):
     cv2.resize(image[180:], (1280, 480), dst=wide)
     cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
     cv2.resize(image, (512, 288), dst=ball, interpolation=cv2.INTER_AREA)
+    _store_gray(image, gray)
 
 
-def _prepare(batch, buffers, pool):
+def _prepare(batch, buffers, pool, gray):
     previous, images, following = batch
     wide, center, ball = (v.numpy() for v in buffers)
-    tasks = [pool.submit(_resize, im, wide[i], center[i], ball[i + 1])
+    tasks = [pool.submit(_resize, im, wide[i], center[i], ball[i + 1], gray[i])
              for i, im in enumerate(images)]
     for im, i in ((previous, 0), (following, len(images) + 1)):
         cv2.resize(im, (512, 288), dst=ball[i], interpolation=cv2.INTER_AREA)
@@ -138,7 +139,7 @@ def _post(arrays, marks, start, images, rows, far):
         )
         if far is not None:
             det, points = far(image, det, points)
-        _store_sample(arrays, marks, start + i, image, det, points)
+        _store_detections(arrays, marks, start + i, image, det, points)
 
 
 class ReplayCuda:
@@ -191,25 +192,27 @@ class ReplayCuda:
         peaks = np.empty((ticks, 12, 3), np.float32)
         batches = _batches(_samples(cap, count, step))
         post_workers = workers if far else 1
-        with (ThreadPoolExecutor(1) as decoder, ThreadPoolExecutor(3) as resize,
+        with (ThreadPoolExecutor(1) as decoder, ThreadPoolExecutor(4) as resize,
               ThreadPoolExecutor(1) as reader, ThreadPoolExecutor(post_workers) as post,
               torch.cuda.stream(self.stream)):
             # One lookahead batch lets the codec work while the previous
             # frames are resized. Only the decoder ever advances the iterator.
             batch = decoder.submit(next, batches)
 
-            def read(buffers):
+            def read(buffers, start):
                 nonlocal batch
                 current = batch.result()
                 batch = decoder.submit(next, batches, None)
-                return _prepare(current, buffers, resize)
+                # Motion needs only the source frame. Resize once, directly
+                # into this batch's output slice while other frames run.
+                return _prepare(current, buffers, resize, arrays[2][start:start+BATCH])
 
             pending = []
-            ready = reader.submit(read, self.buffers[0])
+            ready = reader.submit(read, self.buffers[0], 0)
             for j, start in enumerate(range(0, ticks, BATCH)):
                 images = ready.result()
                 if start + BATCH < ticks:
-                    ready = reader.submit(read, self.buffers[(j + 1) % 2])
+                    ready = reader.submit(read, self.buffers[(j + 1) % 2], start + BATCH)
                 before = perf_counter()
                 rows, peaks[start:start+BATCH] = self._infer(self.buffers[j % 2], len(images), times)
                 times["cuda"] = times.get("cuda", 0.) + perf_counter() - before

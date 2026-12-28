@@ -105,8 +105,9 @@ class ReplayInferenceTests(unittest.TestCase):
         runner.stream = None
         runner.buffers = [[], []]
 
-        def prepare(batch, buffers, pool):
+        def prepare(batch, buffers, pool, gray):
             buffers[:] = batch[1]
+            gray[:, 0, 0] = buffers
             return batch[1]
 
         def infer(buffers, n, times):
@@ -117,8 +118,9 @@ class ReplayInferenceTests(unittest.TestCase):
         with (patch.dict(sys.modules, {"torch": torch}), patch.object(cuda, "_post"),
               patch.object(cuda, "_prepare", prepare),
               patch.object(cuda, "_samples", return_value=iter(range(37)))):
-            _, peaks = runner.visual(None, 37 * 3, 3, {})
+            arrays, peaks = runner.visual(None, 37 * 3, 3, {})
             np.testing.assert_array_equal(peaks[:, 0, 0], np.arange(37))
+            np.testing.assert_array_equal(arrays[2][:, 0, 0], np.arange(37))
 
             def broken():
                 yield from range(16)
@@ -132,7 +134,10 @@ class ReplayInferenceTests(unittest.TestCase):
         frame = np.random.default_rng(33).integers(256, size=(540, 960, 3), dtype=np.uint8)
         wide, center, ball = [np.empty((*shape, 3), np.uint8) for shape in
                               [(480, 1280), (420, 960), (288, 512)]]
-        cuda._resize(frame, wide, center, ball)
+        gray = np.empty((144, 256), np.uint8)
+        cuda._resize(frame, wide, center, ball, gray)
+        small = cv2.resize(frame, (256, 144), interpolation=cv2.INTER_AREA)
+        np.testing.assert_array_equal(gray, cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
         np.testing.assert_array_equal(wide, cv2.resize(frame[180:], (1280, 480)))
         np.testing.assert_array_equal(center, cv2.resize(frame[170:422, 192:768], (960, 420)))
         np.testing.assert_array_equal(ball, cv2.resize(frame, (512, 288), interpolation=cv2.INTER_AREA))

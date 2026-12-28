@@ -154,10 +154,13 @@ def _samples(cap, count, step):
         yield image
 
 
-def _store_sample(arrays, landmarks, t, image, det, points):
-    boxes, crops, gray, pose = arrays
+def _store_gray(image, gray):
     small = cv2.resize(image, (256, 144), interpolation=cv2.INTER_AREA)
-    gray[t] = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    cv2.cvtColor(small, cv2.COLOR_BGR2GRAY, dst=gray)
+
+
+def _store_detections(arrays, landmarks, t, image, det, points):
+    boxes, crops, _, pose = arrays
     n = min(20, len(det))
     boxes[t, :n] = det[:n]
     pose[t, :n] = points[:n]
@@ -176,7 +179,8 @@ def _visual(cap, detector, count, step, *, landmarks=None, workers=1):
     arrays = _visual_arrays((count + step - 1) // step)
 
     def process(t, image):
-        _store_sample(arrays, landmarks, t, image, *detector.detect(image))
+        _store_gray(image, arrays[2][t])
+        _store_detections(arrays, landmarks, t, image, *detector.detect(image))
 
     samples = enumerate(_samples(cap, count, step))
     if workers == 1:
