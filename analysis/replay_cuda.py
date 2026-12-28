@@ -1,5 +1,6 @@
 """Batched pose and ball observations for the Rally Replay CUDA release."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from time import perf_counter
@@ -14,6 +15,34 @@ from .contact_tracking_predict import _samples, _store_detections, _store_gray, 
 # The release uses this batch size, FP16 pose and torch.topk. Even changing
 # how equal scores are ordered can change the roster assignment.
 BATCH = 12
+
+
+def _separate_bias(graph):
+    """Use CUDA's broadcast Add in place of cuDNN's generic tensor addition."""
+    import onnx
+
+    constants = {t.name: t for t in graph.initializer}
+    uses = Counter(x for n in graph.node for x in n.input)
+    uses.update(v.name for v in (*graph.input, *graph.output))
+    nodes = []
+    for node in graph.node:
+        nodes.append(node)
+        if node.domain or node.op_type != "Conv" or len(node.input) != 3:
+            continue
+        # Only reshape private, static biases of the release's 2-D FP16
+        # convolutions. The convolution still rounds to half before adding.
+        weight, bias = (constants.get(x) for x in node.input[1:])
+        if (weight is None or len(weight.dims) != 4 or bias is None
+                or bias.data_type != onnx.TensorProto.FLOAT16
+                or list(bias.dims) != [weight.dims[0]] or uses[bias.name] != 1):
+            continue
+        bias.dims[:] = [1, weight.dims[0], 1, 1]
+        del node.input[2]
+        output, = node.output
+        node.output[0] = output + "_before_bias"
+        nodes.append(onnx.helper.make_node("Add", [node.output[0], bias.name], [output]))
+    del graph.node[:]
+    graph.node.extend(nodes)
 
 
 def _batched_pose(path, size):
@@ -44,7 +73,18 @@ def _batched_pose(path, size):
             raise ValueError("Unexpected pose batch dimension")
         shape[0] = BATCH
         tensor.CopyFrom(onnx.numpy_helper.from_array(shape))
+    _separate_bias(graph)
     return model.SerializeToString()
+
+
+def _normalize_pose(images, target):
+    """Write BGR bytes to the RGB interior of the pre-padded FP16 input."""
+    import torch
+
+    offset = (target.shape[2] - images.shape[1]) // 2
+    for channel in range(3):
+        plane = target[:len(images), 2-channel, offset:offset + images.shape[1]]
+        torch.div(images[..., channel], 255, out=plane)
 
 
 class _Model:
@@ -64,7 +104,10 @@ class _Model:
             "enable_cuda_graph": "1" if size is not None else "0",
         })
         source = str(model) if size is None else _batched_pose(model, size)
-        self.session = ort.InferenceSession(source, config, providers=[provider])
+        # Keep the pose Add explicit. Leave the dynamic ball model untouched.
+        disabled = {"ConvAddFusion"} if size is not None else set()
+        self.session = ort.InferenceSession(source, config, providers=[provider],
+                                            disabled_optimizers=disabled)
         if self.session.get_providers()[0] != provider[0]:
             raise RuntimeError("Replay CUDA requires the ONNX Runtime CUDA provider")
         self.io = self.session.io_binding()
@@ -80,6 +123,9 @@ class _Model:
             src = dst = np.float16
             x_dtype = y_dtype = torch.float16
         self.x = torch.empty((BATCH, *inp.shape[1:]), device="cuda", dtype=x_dtype)
+        if size is not None:
+            # The two center-view borders stay constant across all batches.
+            self.x.fill_(114 / 255)
         self.y = torch.empty((BATCH, *out.shape[1:]), device="cuda", dtype=y_dtype)
         self.io.bind_input(inp.name, "cuda", 0, src, tuple(self.x.shape), self.x.data_ptr())
         self.io.bind_output(out.name, "cuda", 0, dst, tuple(self.y.shape), self.y.data_ptr())
@@ -91,11 +137,7 @@ class _Model:
         import torch
 
         n = len(images)
-        rgb = images.cuda(non_blocking=True).permute(0, 3, 1, 2).flip(1)
-        offset = (self.x.shape[2] - rgb.shape[2]) // 2
-        if offset:
-            self.x.fill_(114 / 255)
-        self.x[:n, :, offset:offset + rgb.shape[2]].copy_(rgb.float().div_(255))
+        _normalize_pose(images.cuda(non_blocking=True), self.x)
         self.run()
         top = torch.topk(self.y[:n, 4], 180, dim=1).indices
         return torch.gather(self.y[:n].transpose(1, 2), 1, top[:, :, None].expand(-1, -1, 56))

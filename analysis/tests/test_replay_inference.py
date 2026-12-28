@@ -1,5 +1,6 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
+from importlib.util import find_spec
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,46 @@ from analysis.replay_features import FeatureBlocks
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
+    def test_cuda_bias_rewrite_preserves_shared_bias_and_output_names(self):
+        from onnx import helper, numpy_helper
+
+        weights = numpy_helper.from_array(np.ones((4, 3, 1, 1), np.float16), "kernel")
+        bias = numpy_helper.from_array(np.arange(4, dtype=np.float16), "bias")
+        shared = numpy_helper.from_array(np.zeros(4, np.float16), "shared")
+        graph = helper.make_graph([
+            helper.make_node("Conv", ["x", "kernel", "bias"], ["y"]),
+            helper.make_node("Conv", ["x", "kernel", "shared"], ["z"]),
+            helper.make_node("Identity", ["shared"], ["other"]),
+        ], "pose", [], [], [weights, bias, shared])
+        cuda._separate_bias(graph)
+        conv, add, second, _ = graph.node
+        self.assertEqual(list(conv.input), ["x", "kernel"])
+        self.assertEqual(add.op_type, "Add")
+        self.assertEqual(list(add.input), [conv.output[0], "bias"])
+        self.assertEqual(list(add.output), ["y"])
+        self.assertEqual(list(second.input), ["x", "kernel", "shared"])
+        self.assertEqual(list(graph.initializer[2].dims), [4])
+        reshaped = numpy_helper.to_array(graph.initializer[1])
+        self.assertEqual(reshaped.shape, (1, 4, 1, 1))
+        self.assertEqual(reshaped.tobytes(), bias.raw_data)
+
+    @unittest.skipUnless(find_spec("torch"), "Optional CUDA runner dependency")
+    def test_direct_pose_tensor_matches_float_normalization_and_padding(self):
+        import torch
+
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            raw = torch.arange(256, dtype=torch.uint8, device=device).reshape(1, 16, 16)
+            images = torch.stack([raw, raw.flip(1), raw.flip(2)], -1)
+            for border in (0, 14):
+                target = torch.full((2, 3, 16 + 2 * border, 16), 114 / 255,
+                                    device=device, dtype=torch.float16)
+                reference = target.clone()
+                rgb = images.permute(0, 3, 1, 2).flip(1)
+                reference[:1, :, border:border+16].copy_(rgb.float().div_(255))
+                cuda._normalize_pose(images, target)
+                self.assertTrue(torch.equal(target.view(torch.int16), reference.view(torch.int16)))
+
     @staticmethod
     def blocked_graph(channels=16):
         def node(op, source, target):
