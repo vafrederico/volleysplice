@@ -21,7 +21,32 @@ python -m analysis.replay_inference --device cuda \
 ~~~
 
 The CPU path uses the bundle's NumPy, SciPy, OpenCV, ONNX Runtime and
-FFmpeg dependencies. CUDA also needs ONNX, CUDA-enabled PyTorch, ONNX Runtime
+FFmpeg dependencies. For the measured CPU optimization install the optional
+`onnx` package on x86-64. The runner uses a temporary directory to inspect
+the graph optimized for that host. It removes matching layout conversions
+around pointwise activations only for complete channel blocks without
+other consumers. Other platforms and installations without `onnx` use
+the ordinary CPU session. The release files stay unchanged.
+
+To accelerate the shared CPU roster work on either backend, build the
+optional Cython extension locally. In the measured Linux environment,
+with a C compiler, Python development headers and setuptools installed,
+run the following from the checkout root.
+
+~~~sh
+python -m pip install "Cython>=3,<4"
+python -m Cython.Build.Cythonize -i analysis/_replay_kernels.pyx
+python -m unittest analysis.tests.test_replay_kernels
+~~~
+
+Rebuild after changing the extension or Python version. Without it the
+same entry points run the NumPy implementations. The typed code preserves
+the order of both tracking passes, the float32 state, the float64 spatial
+calculation and SciPy's assignment solver. Build without fast math or
+multiply-add contraction. The tests compare the solver inputs, IDs,
+smoothed features and weighted histograms with the Python implementations.
+
+CUDA needs ONNX, CUDA-enabled PyTorch, ONNX Runtime
 GPU and their matching CUDA and cuDNN libraries. The GPU runs the two pose
 graphs in batches of 12 and the ball graph on adjacent 10 Hz frame triplets.
 Six-player teams retain the release's additional CPU far-court pass.
@@ -29,6 +54,17 @@ Both paths run the team, motion and check graphs as applicable and enable
 the selected borrow, formation, body motion, service, court label and pass
 checks. The two backends can give different predictions. Compare each
 against its own baseline.
+
+For CUDA with twelve players, the default `--sixes-pass batch` decodes
+the far view in sixteen chunks like the current batch job. A seek can
+return the frame following the requested position even when OpenCV reports
+that exact position. Use `--sixes-pass archive` for the older planar CPU
+graph with the same seeks. This limits optimizations to the basic level
+on the extra CPU pose session only. Both modes fail if a seek or frame
+read fails. For a stream-copied clip missing its final seeked frame,
+`--sixes-pass linear` uses the continuously decoded frames. It can change
+the predictions. Compare it only to a sequential reference. Each mode
+has its own cache key.
 
 The outputs are `events.jsonl`, `tracks.npz` and `ball-peaks.npz`. Pass
 `--verify "$REFERENCE"` with a directory in that layout to require identical
@@ -39,7 +75,7 @@ and viewer packaging outside this measurement.
 ## Rerun scoring
 
 Add `--cache "$PRIVATE_CACHE"` on both runs to store observations on the first
-run and reuse them on the second. Budget roughly 73 KiB per tick for smaller
+run and reuse them on the second. Budget roughly 75 KiB per tick for smaller
 rosters, plus landmark descriptors for sixes. The cache contains sensitive
 video-derived data including player crops. Use a private local directory.
 It is safe to discard these files when finished.
@@ -48,8 +84,10 @@ The key covers media and optional audio bytes, visual models, extraction
 code, backend and runtime information. Sixes also depends on the roster
 because the anchors determine the zoom crop. Other rosters can change
 without repeating detections. On a hit the runner checks the payload,
-then recomputes roster assignments, motion and normalized features, temporal
-scores, contact decisions and exports. An invalid checksum stops the run.
+then recomputes roster assignments, player motion, normalized features,
+temporal scores, contact decisions and exports. It can reuse the motion
+grid, detection zones and peaks before assigning players to those detections.
+An invalid checksum stops the run.
 CUDA cache validation needs `nvidia-smi`. To measure a fresh run omit
 `--cache` entirely.
 
@@ -67,16 +105,22 @@ inside that call. The `reused` flag identifies an observation cache hit.
 * `cuda` covers the batched input transfers, normalization, ONNX calls and
   candidate retrieval. Its `wide`, `center` and `ball` times include host
   overhead and synchronization. These are not kernel profiler timings.
+* `slot_features` sums the background worker's trajectory and motion map
+  computations. `feature_wait` measures the time spent collecting the final
+  results after visual inference. Most of the worker time overlaps `visual`.
 * `contacts` includes tracking, feature generation, temporal inference,
   corrections and decoding. The model and feature subtotals are nested.
   Use the total for speedup calculations because these intervals overlap.
 
 Start with one recording at a time. `--workers` controls concurrent CPU pose
 frames and defaults to four. More workers require more memory and can slow
-down inference. For long uncached recordings a separate process can calculate
-trajectories while the main process tracks the roster. This requires an extra
-36 KiB of shared memory per tick plus scratch space. Use `--workers 1` to run
-those stages sequentially.
+down inference. At 1,200 ticks or more, CUDA streams completed detections
+and grayscale frames to a separate process in blocks of 192 ticks. Each
+block carries ten ticks of context on both sides where available and
+continues the camera displacement from the previous block. Long uncached
+CPU runs instead overlap trajectory calculation with roster tracking if
+enough shared memory is available (36 KiB per tick plus scratch space).
+Use `--workers 1` to disable the extra process.
 
 ## Benchmark on the selected release
 
@@ -99,16 +143,16 @@ one additional source frame after stream copying.
 
 | CPU scope | Original contacts | Extra dense ball pass | Original total | Five workers | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 360 ticks, four players | 52.91 | 4.09 | 57.01 | 22.53 | 2.53× |
-| 361 ticks, twelve players | 98.34 | 4.90 | 103.23 | 35.83 | 2.88× |
+| 360 ticks, four players | 52.91 | 4.09 | 57.01 | 19.57 | 2.91× |
+| 361 ticks, twelve players | 98.34 | 4.90 | 103.23 | 31.96 | 3.23× |
 
 | CPU stage, seconds | Four players before | After | Twelve players before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 51.93 | 21.93 | 96.57 | 34.86 |
-| Dense ball pass | 4.09 | 8.19 | 4.90 | 8.15 |
-| Audio and acoustic features | 0.34 | 0.60 | 0.42 | 0.56 |
-| Team inference | 0.006 | 0.005 | 0.021 | 0.020 |
-| Complete contact stage including tracking | 0.40 | 0.37 | 1.09 | 0.75 |
+| Visual pipeline including decode | 51.93 | 18.91 | 96.57 | 31.00 |
+| Dense ball pass | 4.09 | 7.29 | 4.90 | 7.92 |
+| Audio and acoustic features | 0.34 | 0.55 | 0.42 | 0.57 |
+| Team inference | 0.006 | 0.004 | 0.021 | 0.017 |
+| Complete contact stage including tracking | 0.40 | 0.31 | 1.09 | 0.61 |
 
 The original wide and center pose calls took 27.00 and 19.18 seconds
 on the four-player clip. With twelve players they took 64.29 and 22.61
@@ -120,13 +164,22 @@ and 0.22 seconds. Pose calls now overlap across workers. Audio and dense
 ball detection took longer in parallel but finished before the visual
 stage. Scoring reused the requested ball samples.
 
+Repeating the unmodified CPU runs gave 57.03 and 88.36 seconds. Relative
+to those runs the gains were 2.91× and 2.76×. Before the optional compiled
+roster loops, five workers took 19.60 and 32.23 seconds. With seven workers
+the same clips took 19.73 and 29.92 seconds. All of these runs matched
+the release events, track arrays and ball peaks. Removing 40 pairs of
+layout conversions per model also preserved 72 raw pose tensors across
+the wide and center models and the single-threaded far-court configuration.
+
 An additional full CPU run on 3,992 ticks took 796.61 seconds originally
 and 262.18 seconds with five workers. Other research jobs shared the
 machine during those runs, and the latter included saving intermediate
-arrays for verification. This measurement predates the separate trajectory
-process. All boxes, crops, grayscale frames, pose points and audio features
-were byte-identical. Replaying those measurements with the separate process
-also reproduced the original events and arrays.
+arrays for verification. This measurement predates both the separate
+trajectory process and CPU layout changes. All boxes, crops, grayscale
+frames, pose points and audio features were byte-identical. Replaying those
+measurements with the separate process also reproduced the original events
+and arrays.
 
 ### CUDA batch job
 
@@ -136,57 +189,107 @@ short batch. A 360-tick clip warmed the sessions before each run.
 
 | Stage, seconds | 3,992 ticks before | After | 8,851 ticks before | After |
 | --- | ---: | ---: | ---: | ---: |
-| Visual pipeline including decode | 27.57 | 13.72 | 73.18 | 31.83 |
-| Wide pose call | 6.63 | 5.40 | 15.71 | 12.06 |
-| Center pose call | 4.89 | 3.78 | 11.39 | 8.55 |
-| Ball call | 1.87 | 1.42 | 4.29 | 3.21 |
-| Audio and acoustic features | 2.41 | 3.24 | 5.35 | 6.51 |
-| Tracking and feature generation | 3.62 | 2.26 | 8.61 | 5.25 |
-| Team inference | 0.045 | 0.049 | 0.164 | 0.162 |
-| Complete contact stage including tracking | 3.76 | 2.40 | 8.97 | 5.60 |
-| **Total** | **33.95** | **16.37** | **87.81** | **38.06** |
-| **Speedup** | | **2.07×** | | **2.31×** |
+| Visual pipeline including decode | 27.57 | 11.70 | 73.18 | 25.76 |
+| Wide pose call | 6.63 | 6.10 | 15.71 | 12.97 |
+| Center pose call | 4.89 | 3.91 | 11.39 | 8.69 |
+| Ball call | 1.87 | 1.41 | 4.29 | 3.16 |
+| Audio and acoustic features | 2.41 | 3.09 | 5.35 | 7.16 |
+| Background motion maps and trajectories | — | 3.96 | — | 8.94 |
+| Wait for final feature results | — | 0.12 | — | 0.03 |
+| Tracking and remaining feature generation | 3.62 | 0.36 | 8.61 | 1.14 |
+| Team inference | 0.045 | 0.056 | 0.164 | 0.188 |
+| Complete contact stage including tracking | 3.76 | 0.50 | 8.97 | 1.52 |
+| **Total** | **33.95** | **12.42** | **87.81** | **27.60** |
+| **Speedup** | | **2.73×** | | **3.18×** |
 
 Most savings came from overlapping decode, resize, inference, postprocessing
 and audio, dropping redundant host copies and avoiding the handoff through
 intermediate files. Audio itself took longer while running concurrently.
 The original reader and resizer occupied 26.97 and 71.81 seconds respectively
-on the two recordings, overlapping GPU calls. The new pipeline overlaps the
-reader with resizing as well. The contact stage overlaps trajectory extraction
-with roster assignment and motion features. Capturing the two fixed-shape
-pose graphs cut the measured CUDA stage from 12.00 to 10.81 seconds and
-from 27.22 to 24.33 seconds. The respective wall times changed by less
-than half a second with capture enabled.
+on the two recordings, overlapping GPU calls. The new pipeline also overlaps
+reading with resizing. CUDA graph capture reuses fixed-shape pose operations.
+Moving grayscale conversion out of serial postprocessing brought the
+end-to-end times from 16.37 and 38.06 seconds down to 14.00 and 31.03.
+Streaming motion and trajectory calculations during visual inference then
+reduced the wait for features. The original tracking stage includes those
+calculations. The separate worker computes zones for all detections before
+the roster is known, so it does more work while reducing elapsed time.
+
+With streaming and NumPy roster processing the totals were 12.89 and
+29.53 seconds. The table uses the optional compiled roster loops. These
+cut the remaining tracking and feature generation from 0.89 to 0.38
+seconds and from 2.65 to 1.29 seconds respectively. On fixed observations
+the roster calculation alone fell from 0.754 to 0.228 and from 1.982 to
+0.790 seconds (medians of three). Batching the adjacent-frame assignment
+weights then lowered the link calculation from 54 to 23 ms and from 139
+to 65 ms. The link indices and weights were identical on all three full
+recordings, including both sets of links for twelve players.
 
 Both fresh runs missed the 10× target. On the shorter recording, the measured
-CUDA stage alone occupied 10.81 seconds against a 3.39-second budget for the
+CUDA stage alone occupied 11.60 seconds against a 3.39-second budget for the
 whole pipeline. The corresponding figures on the longer recording were
-24.33 and 8.78 seconds. These are measurements of this implementation on this
+25.26 and 8.78 seconds. These are measurements of this implementation on this
 machine. Changes to precision, batch size, score ordering or convolution
 selection require fresh parity checks. In particular, padding the last ball
 batch changed confidence scores even when the contact stream was identical.
+Pose batches of 6 or 24 and a channels-last CUDA layout changed selected
+pose values on a 24-frame comparison, so the runner keeps batches of 12.
 
 The two optimized outputs matched all 66 and 178 published events,
 respectively, as well as every track array and every dense ball peak.
+On both recordings the streaming implementation also reproduced all slot
+assignments and the normalized 88 scene and 199 per-player features from
+the whole-recording implementation byte for byte.
 Separate checks covered 361 ticks of sixes, including a single-tick tail.
 Agreement on this sample does not establish parity for the whole catalog.
 
 An older catalog entry, `video-01`, has a different track schema and 244
 archived events. The unmodified batch job produced 245 events on that input.
-The optimized runner matched the batch job on all 8,685 ticks, including
-all 245 events, tracks and ball peaks. This recording is excluded from the
-published-file comparison above.
+Before the streaming change the runner matched the batch job on all
+8,685 ticks, including all 245 events, tracks and ball peaks. This recording
+is excluded from the published-file comparison above.
+
+### Twelve players
+
+On `video-11` (8,341 ticks), the original job took 73.28 seconds to
+extract the principal views and ball peaks, 375.32 seconds for the
+extra CPU pass and 25.98 seconds for prediction. This single run included
+cold GPU calls and some concurrent diagnostic work. It is a separate
+measurement from the two warmed GPU comparisons above.
+
+Before the final batching of link weights, the optimized batch mode with
+seven workers reproduced all event bytes, tracks and ball peaks of this
+job in 283.85 seconds against 474.59 seconds
+originally (1.67×). The visual stage took 275.03 seconds, including 61.78
+seconds in CUDA calls. Background features took 13.11 seconds with a final
+wait of 0.09 seconds. Contact scoring took 8.23 seconds, including 5.67
+for the two roster views, 1.09 for features and 0.45 for team inference.
+Rescoring the saved batch observations with the final link code also
+matched all three output files.
+
+The current batch job and older archived prediction both contain 232
+events, but have different scores and tracks. Two implementation details
+matter here. The fifteen nonzero seeks landed one source frame later than
+continuous decoding on this proxy. Reusing the main frames for the extra
+view produced only 229 events. Independently, on ten inspected ticks the
+CPU pose model in ONNX Runtime 1.22.1 matched the archived detections and
+1.23.2 matched the new batch job. The basic optimization level on 1.23.2
+restored the older behavior. The archive mode took 341.36 seconds with
+seven workers and matched all archived event bytes, tracks and ball peaks.
+There is no corresponding original wall time for the older runtime.
 
 ### Repeated input
 
 With `--cache`, a fresh standalone CUDA invocation on `video-24` took
-26.06 seconds including model initialization and cache creation. Three
-subsequent invocations all passed `--verify`. The median was 2.84 seconds
-per recording, or 3.53 seconds including bundle loading. That is **11.95×**
-against the original 33.95-second batch job and **5.76×** against the
-optimized 16.37-second fresh pass. A cache hit skips the visual networks,
-audio extraction and trajectory fit. This measurement applies only to
-rescoring an existing recording.
+20.80 seconds including model initialization and cache creation. Three
+subsequent invocations all passed `--verify`. The median was 1.39 seconds
+per recording, or 2.05 seconds including bundle loading. That is **24.36×**
+against the original 33.95-second batch job and **8.92×** against the
+optimized 12.42-second fresh pass. On the twelve-player CPU clip, creating
+the cache took 33.02 seconds and a subsequent run took 1.23 seconds, both
+including bundle loading and passing verification. A cache hit skips the
+visual networks, audio extraction, motion maps and trajectory fit. These
+gains apply only to rescoring an existing recording.
 
 ### Reproduce the warm CUDA measurement
 
@@ -201,13 +304,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
-import torch
 
 from analysis.replay_cuda import ReplayCuda
 from analysis.replay_inference import _load_release, predict, verify_outputs
 
 
 def benchmark(bundle, recordings):
+    # Keep PyTorch out of the spawned feature worker.
+    import torch
+
     cv2.setNumThreads(1)
     torch.set_num_threads(1)
     release = _load_release(Path(bundle).resolve(strict=True))
