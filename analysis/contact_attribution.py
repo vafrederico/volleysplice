@@ -45,10 +45,10 @@ def _normalize(x, mask):
     return v
 
 
-def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None):
+def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None, measurements=None):
     """Scene and player features, optionally sharing completed or pending trajectories."""
     visible = valid[:, None] & (ids >= 0)
-    global_motion, local = extract_motion(gray, boxes, ids)
+    global_motion, local = extract_motion(gray, boxes, ids, measurements=measurements)
     local = _normalize(local, visible)
     local[..., 0] = visible
     scene = np.concatenate([_normalize(global_motion, valid), _normalize(audio, valid)], -1)
@@ -102,7 +102,7 @@ def actor_scores(session, x, prior, ticks):
 
 
 def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, pose, audio,
-                   trajectories=None):
+                   trajectories=None, measurements=None):
     """Build the shared track and feature grid for either temporal model pair."""
     if fps not in (30, 60) or not 2 <= len(players) <= 12:
         raise ValueError("Expected a roster of 2–12 players and a 30/60 fps recording")
@@ -119,7 +119,8 @@ def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, po
     ids, tracks = predict_tracks(
         boxes, crops, anchors, len(players), near=near, max_gap=5, pad=0.05, formation_weight=0.20
     )
-    scene, x = features(gray, boxes, pose, audio, ids, valid, trajectories=trajectories)
+    scene, x = features(gray, boxes, pose, audio, ids, valid,
+                        trajectories=trajectories, measurements=measurements)
     return ids, tracks, scene, x
 
 

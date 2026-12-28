@@ -184,7 +184,7 @@ class ReplayCuda:
         times["ball"] = times.get("ball", 0.) + perf_counter() - end
         return torch.stack((a, b)).cpu().numpy().astype(np.float32), peaks
 
-    def visual(self, cap, count, step, times, *, marks=None, far=None, workers=4):
+    def visual(self, cap, count, step, times, *, marks=None, far=None, workers=4, features=None):
         import torch
 
         ticks = (count + step - 1) // step
@@ -216,9 +216,15 @@ class ReplayCuda:
                 before = perf_counter()
                 rows, peaks[start:start+BATCH] = self._infer(self.buffers[j % 2], len(images), times)
                 times["cuda"] = times.get("cuda", 0.) + perf_counter() - before
-                pending.append(post.submit(_post, arrays, marks, start, images, rows, far))
+                task = post.submit(_post, arrays, marks, start, images, rows, far)
+                pending.append((start + len(images), task))
                 if len(pending) >= 2 * post_workers:
-                    pending.pop(0).result()
-            for task in pending:
+                    end, done = pending.pop(0)
+                    done.result()
+                    if features is not None:
+                        features.submit(arrays, end)
+            for _, task in pending:
                 task.result()
+            if features is not None:
+                features.submit(arrays, ticks)
         return arrays, peaks

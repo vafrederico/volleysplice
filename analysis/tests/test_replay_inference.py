@@ -1,4 +1,4 @@
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 import sys
 from pathlib import Path
@@ -13,9 +13,34 @@ import numpy as np
 from analysis import replay_cache, replay_cuda as cuda, replay_inference as replay
 from analysis.contact_attribution import features
 from analysis.contact_tracking_predict import _visual_arrays
+from analysis.contact_trajectory import trajectory_features
+from analysis.replay_features import FeatureBlocks
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    def test_motion_blocks_match_whole_video_across_camera_shifts_and_short_tail(self):
+        n = 397
+        rng = np.random.default_rng(51)
+        arrays = _visual_arrays(n)
+        boxes, _, gray, pose = arrays
+        texture = rng.integers(0, 128, (144, 256), dtype=np.uint8)
+        for i in range(n):
+            gray[i] = np.roll(texture, (i // 19, i // 31), axis=(0, 1))
+            cv2.circle(gray[i], (95 + i % 65, 45 + i % 27), 3, 240, -1)
+        boxes[:, :2] = [[290, 136, 380, 280, .9], [384, 194, 465, 348, .88]]
+        ids = rng.integers(-1, 2, (n, 2))
+        inputs = gray, boxes, pose, rng.random((n, 36), dtype=np.float32), ids, np.ones(n, bool)
+        with ThreadPoolExecutor(1) as executor:
+            blocks = FeatureBlocks(executor)
+            for stop in range(12, n, 12):
+                blocks.submit(arrays, stop)
+            blocks.submit(arrays, n)
+            paths, maps = blocks.result()
+        self.assertEqual(paths.tobytes(), trajectory_features(gray, boxes).tobytes())
+        actual = features(*inputs, trajectories=paths, measurements=maps)
+        for before, after in zip(features(*inputs), actual):
+            self.assertEqual(before.tobytes(), after.tobytes())
+
     def test_pending_trajectories_equal_completed_array(self):
         boxes, _, gray, points = _visual_arrays(23)
         boxes[:, 0] = [10, 20, 50, 100, .9]

@@ -6,7 +6,7 @@ stay outside this checkout. The repository supplies the contact feature code.
 
 import argparse
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import importlib.util
 import json
@@ -21,6 +21,7 @@ import numpy as np
 
 from . import contact_pose as pose, replay_cache
 from .contact_tracking_predict import _audio, _roster, _visual, _write
+from .replay_features import FeatureBlocks
 
 
 def _load_release(root):
@@ -94,7 +95,7 @@ def _paths(data, workers):
 
 
 @contextmanager
-def _release_hooks(release, peaks, times, paths=None):
+def _release_hooks(release, peaks, times, paths=None, measurements=None):
     # The selected offline release imports detect inside the pass decoder.
     # Scope its overrides to one invocation of this single-recording CLI.
     import passmix.runtime as passes
@@ -105,6 +106,8 @@ def _release_hooks(release, peaks, times, paths=None):
         fn = getattr(release, name)
         if paths is not None and name == "track_features":
             fn = partial(fn, trajectories=paths)
+        if measurements is not None and name in ("features", "track_features"):
+            fn = partial(fn, measurements=measurements)
         hooks.append((release, name, partial(_timed, times, name, fn)))
     if paths is not None:
         # Sixes calls this separately before scoring both roster assignments.
@@ -149,12 +152,25 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
     marks = None
     if players == 12:
         marks = np.empty((ticks, 20, *release.DESCRIPTOR_SHAPE), np.float32)
+    extra = {}
     with ThreadPoolExecutor(2) as pool:
         audio = pool.submit(_timed, times, "audio", _audio, args.audio or args.video, ticks)
         if cuda is not None:
             far = _far_detector(release, anchors, near) if marks is not None else None
-            arrays, peaks = _timed(times, "visual", cuda.visual, cap, count, step, times,
-                                   marks=marks, far=far, workers=args.workers)
+            # Cache creation computes and saves full trajectories separately.
+            worker = nullcontext()
+            if ticks >= 1200 and args.workers > 1 and not args.cache:
+                worker = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
+                                             initializer=cv2.setNumThreads, initargs=(1,))
+            with worker as executor:
+                features = FeatureBlocks(executor) if executor is not None else None
+                arrays, peaks = _timed(times, "visual", cuda.visual, cap, count, step, times,
+                                       marks=marks, far=far, workers=args.workers, features=features)
+                if features is not None:
+                    extra["paths"], extra["measurements"] = _timed(
+                        times, "feature_wait", features.result
+                    )
+                    times["slot_features"] = features.seconds
         else:
             from passcpu.detect import detect
 
@@ -168,7 +184,7 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
             peaks = ball.result()
         boxes, crops, gray, points = arrays
         return dict(boxes=boxes, crops=crops, gray=gray, pose=points, peaks=peaks,
-                    audio=audio.result(), landmarks=marks)
+                    audio=audio.result(), landmarks=marks, **extra)
 
 
 def _observations(release, args, cap, count, step, anchors, near, times, roster, cuda):
@@ -213,7 +229,8 @@ def predict(release, args, cuda=None):
     finally:
         cap.release()
     peaks = data.pop("peaks")
-    with _paths(data, args.workers) as paths, _release_hooks(release, peaks, times, paths):
+    measurements = data.pop("measurements", None)
+    with _paths(data, args.workers) as paths, _release_hooks(release, peaks, times, paths, measurements):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,
