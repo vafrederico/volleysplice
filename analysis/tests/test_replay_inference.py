@@ -21,6 +21,42 @@ from analysis.replay_features import FeatureBlocks
 
 class ReplayInferenceTests(unittest.TestCase):
     @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
+    def test_ball_normalization_preserves_triplet_order_for_short_batches(self):
+        import onnx
+        from onnx import TensorProto, helper, numpy_helper
+        from onnx.reference import ReferenceEvaluator
+
+        def constant(name, value):
+            tensor = numpy_helper.from_array(np.asarray(value))
+            return helper.make_node("Constant", [], [name], value=tensor)
+
+        inp = helper.make_tensor_value_info("images", TensorProto.UINT8, ["batch", 3, 288, 512, 3])
+        nodes = [
+            helper.make_node("Transpose", ["images"], ["channels"], perm=[0, 1, 4, 2, 3]),
+            helper.make_node("Cast", ["channels"], ["pixels"], to=TensorProto.FLOAT),
+            constant("offset", np.float32(114)),
+            helper.make_node("Sub", ["pixels", "offset"], ["centered"]),
+            constant("scale", np.float32(60)),
+            helper.make_node("Div", ["centered", "scale"], ["normalized"]),
+        ]
+        outputs = []
+        for index in (1, 0, 2):
+            name, key = f"frame_{index}", f"index_{index}"
+            nodes.append(constant(key, np.int64(index)))
+            nodes.append(helper.make_node("Gather", ["normalized", key], [name], axis=1))
+            outputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, ["batch", 3, 288, 512]))
+        graph = helper.make_graph(nodes, "ball", [inp], outputs)
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+        optimized = onnx.load_from_string(cuda._ball_frames(model))
+        onnx.checker.check_model(optimized)
+        frames = np.random.default_rng(61).integers(256, size=(5, 288, 512, 3), dtype=np.uint8)
+        for n in (1, 3):
+            actual = ReferenceEvaluator(optimized).run(None, {"images": frames[:n+2]})
+            normalized = (frames.transpose(0, 3, 1, 2).astype(np.float32) - 114) / 60
+            for offset, view in zip((1, 0, 2), actual, strict=True):
+                self.assertEqual(view.tobytes(), normalized[offset:offset+n].tobytes())
+
+    @unittest.skipUnless(find_spec("onnx"), "Optional ONNX graph dependency")
     def test_cuda_bias_rewrite_preserves_shared_bias_and_output_names(self):
         from onnx import helper, numpy_helper
 

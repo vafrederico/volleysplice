@@ -77,6 +77,66 @@ def _batched_pose(path, size):
     return model.SerializeToString()
 
 
+def _ball_frames(model):
+    """Normalize N+2 frames once and slice three overlapping views of N."""
+    import onnx
+
+    graph = model.graph
+    source, = graph.input
+    dims = source.type.tensor_type.shape.dim
+    if [d.dim_value for d in dims[1:]] != [3, 288, 512, 3]:
+        raise ValueError("Expected release ball triplets")
+    # The input stem is Transpose -> Cast -> Sub -> Div. Only the three
+    # frame selectors may consume its output. Preserve the original order
+    # of the two color differences and each three-channel mean.
+    consumers = {}
+    constants = {}
+    for node in graph.node:
+        for x in node.input:
+            consumers.setdefault(x, []).append(node)
+        if node.op_type == "Constant":
+            constants[node.output[0]] = node
+    value = source.name
+    for op in ("Transpose", "Cast", "Sub", "Div"):
+        step, = consumers[value]
+        if step.op_type != op or step.input[0] != value:
+            raise ValueError("Unexpected ball normalization")
+        if op == "Transpose":
+            perm, = step.attribute
+            if list(perm.ints) != [0, 1, 4, 2, 3]:
+                raise ValueError("Unexpected ball frame order")
+            perm.ints[:] = [0, 3, 1, 2]
+        value, = step.output
+    if len(consumers[value]) != 3:
+        raise ValueError("Expected three ball frame selectors")
+    unused = set()
+    for node in consumers[value]:
+        axis, = node.attribute
+        if node.op_type != "Gather" or axis.name != "axis" or axis.i != 1:
+            raise ValueError("Expected a ball triplet Gather")
+        index = node.input[1]
+        offset = int(onnx.numpy_helper.to_array(constants[index].attribute[0].t).item())
+        if offset not in (0, 1, 2):
+            raise ValueError("Unexpected ball frame offset")
+        if len(consumers[index]) == 1:
+            unused.add(index)
+        # Dynamic ends keep the final short batch at its real length.
+        end = offset - 2 if offset < 2 else np.iinfo(np.int64).max
+        del node.attribute[:]
+        node.op_type = "Slice"
+        del node.input[1:]
+        for suffix, bound in (("_start", offset), ("_end", end)):
+            name = node.output[0] + suffix
+            graph.initializer.append(onnx.numpy_helper.from_array(np.array([bound], np.int64), name))
+            node.input.append(name)
+    for index in unused:
+        graph.node.remove(constants[index])
+    del dims[1]
+    dims[0].dim_param = "frames"
+    del graph.value_info[:]
+    return model.SerializeToString()
+
+
 def _normalize_pose(images, target):
     """Write BGR bytes to the RGB interior of the pre-padded FP16 input."""
     import torch
@@ -103,7 +163,11 @@ class _Model:
             # The ball model runs a variable-size last batch with host inputs.
             "enable_cuda_graph": "1" if size is not None else "0",
         })
-        source = str(model) if size is None else _batched_pose(model, size)
+        if size is None:
+            import onnx
+            source = _ball_frames(onnx.load(model))
+        else:
+            source = _batched_pose(model, size)
         # Keep the pose Add explicit. Leave the dynamic ball model untouched.
         disabled = {"ConvAddFusion"} if size is not None else set()
         self.session = ort.InferenceSession(source, config, providers=[provider],
@@ -114,7 +178,7 @@ class _Model:
         inp, = self.session.get_inputs()
         out = next(o for o in self.session.get_outputs() if o.name == output)
         if size is None:
-            if (inp.shape[1:] != [3, 288, 512, 3] or inp.type != "tensor(uint8)"
+            if (inp.shape[1:] != [288, 512, 3] or inp.type != "tensor(uint8)"
                     or out.shape[1:] != [12, 3] or out.type != "tensor(float)"):
                 raise ValueError("Expected release ball triplets and peaks")
             src, dst = np.uint8, np.float32
@@ -122,7 +186,8 @@ class _Model:
         else:
             src = dst = np.float16
             x_dtype = y_dtype = torch.float16
-        self.x = torch.empty((BATCH, *inp.shape[1:]), device="cuda", dtype=x_dtype)
+        frames = BATCH + 2 if size is None else BATCH
+        self.x = torch.empty((frames, *inp.shape[1:]), device="cuda", dtype=x_dtype)
         if size is not None:
             # The two center-view borders stay constant across all batches.
             self.x.fill_(114 / 255)
@@ -238,16 +303,13 @@ class ReplayCuda:
         b = self.center.candidates(center[:n])
         end = perf_counter()
         if n == BATCH:
-            # Transfer each ball frame once. Expand overlapping triplets on device.
-            frames = ball.cuda(non_blocking=True)
-            self.ball.x.copy_(frames.unfold(0, 3, 1).movedim(-1, 1))
+            self.ball.x.copy_(ball, non_blocking=True)
             self.ball.run()
             peaks = self.ball.y.cpu().numpy()
         else:
             # The release runs the dynamic ball graph with a short final batch.
             # Padding it can select a different convolution and change scores.
-            triplets = ball[:n+2].unfold(0, 3, 1).movedim(-1, 1)
-            peaks, = self.ball.session.run(["peaks"], {"images": triplets.contiguous().numpy()})
+            peaks, = self.ball.session.run(["peaks"], {"images": ball[:n+2].numpy()})
         times["wide"] = times.get("wide", 0.) + mid - begin
         times["center"] = times.get("center", 0.) + end - mid
         times["ball"] = times.get("ball", 0.) + perf_counter() - end
