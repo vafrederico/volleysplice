@@ -112,6 +112,20 @@ class ContactPoseTests(unittest.TestCase):
         np.testing.assert_allclose(center[:, :, :14], 114 / 255)
         np.testing.assert_allclose(center[:, :, -14:], 114 / 255)
         np.testing.assert_allclose(packed[:, :, 333:372], 114 / 255)
+        half = (*preprocess_dual(image, np.float16), preprocess_packed(image, np.float16))
+        for fp16, fp32 in zip(half, (wide, center, packed)):
+            self.assertTrue(fp16.flags.c_contiguous)
+            np.testing.assert_array_equal(fp16.view(np.uint16), fp32.astype(np.float16).view(np.uint16))
+
+    def test_all_input_bytes_match_float_division_before_rounding(self):
+        image = np.zeros((540, 960, 3), np.uint8)
+        image[:, :768] = np.repeat(np.arange(256, dtype=np.uint8), 3)[None, :, None]
+        resized = cv2.resize(image[180:], (1280, 480), interpolation=cv2.INTER_LINEAR)
+        expected = resized.transpose(2, 0, 1)[::-1].astype(np.float32) / 255
+        self.assertEqual(len(np.unique(resized)), 256)
+        for dtype in (np.float32, np.float16):
+            wide, _ = preprocess_dual(image, dtype)
+            np.testing.assert_array_equal(wide[0], expected.astype(dtype))
 
     def test_dual_merge_prefers_wide_on_overlap_and_sorts_new_people(self):
         wide = np.zeros((1, 56, 12600), np.float32)
