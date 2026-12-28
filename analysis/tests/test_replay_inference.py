@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,10 +10,36 @@ import cv2
 import numpy as np
 
 from analysis import replay_cache, replay_cuda as cuda, replay_inference as replay
+from analysis.contact_attribution import features
 from analysis.contact_tracking_predict import _visual_arrays
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    def test_pending_trajectories_equal_completed_array(self):
+        boxes, _, gray, points = _visual_arrays(23)
+        boxes[:, 0] = [10, 20, 50, 100, .9]
+        gray.fill(0)
+        inputs = (gray, boxes, points, np.zeros((23, 36), np.float32),
+                  np.zeros((23, 2), np.int32), np.ones(23, bool))
+        paths = np.random.default_rng(22).random((23, 20, 48), dtype=np.float32)
+        future = Future()
+        future.set_result(paths)
+        expected = features(*inputs, trajectories=paths)
+        result = features(*inputs, trajectories=future)
+        for a, b in zip(expected, result):
+            self.assertEqual(a.tobytes(), b.tobytes())
+
+    def test_unavailable_shared_memory_falls_back_and_cache_skips_allocation(self):
+        data = {"gray": np.zeros((1200, 1, 1), np.uint8)}
+        with patch.object(replay.shared_memory, "SharedMemory", side_effect=OSError) as create:
+            with replay._paths(data, workers=2) as paths:
+                self.assertIsNone(paths)
+            create.reset_mock()
+            saved = data["paths"] = np.zeros(1)
+            with replay._paths(data, workers=2) as paths:
+                self.assertIs(paths, saved)
+            create.assert_not_called()
+
     def test_observation_identity_excludes_only_roster_independent_inputs(self):
         args = SimpleNamespace(video=Path("input"), audio=None, device="cpu")
 

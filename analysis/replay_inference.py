@@ -5,12 +5,14 @@ stay outside this checkout. The repository supplies the contact feature code.
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 import importlib.util
 import json
+from multiprocessing import get_context, shared_memory
 from pathlib import Path
+import shutil
 import sys
 from time import perf_counter
 
@@ -24,7 +26,9 @@ from .contact_tracking_predict import _audio, _roster, _visual, _write
 def _load_release(root):
     # Only the CLI imports the bundle. Keep the checkout's analysis package
     # loaded, including any improvements since the release was packaged.
-    sys.path.insert(0, str(root))
+    # A spawned trajectory worker must also resolve this checkout's analysis
+    # package before the older copy inside the bundle.
+    sys.path.append(str(root))
     spec = importlib.util.spec_from_file_location("replay_release", root / "run.py")
     release = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(release)
@@ -48,6 +52,47 @@ def _requested(peaks, media, model, wanted, n, **kwargs):
     return selected
 
 
+def _compute_paths(name, boxes):
+    from .contact_trajectory import trajectory_features
+
+    cv2.setNumThreads(1)
+    segment = shared_memory.SharedMemory(name)
+    try:
+        gray = np.ndarray((len(boxes), 144, 256), np.uint8, buffer=segment.buf)
+        return trajectory_features(gray, boxes)
+    finally:
+        segment.close()
+
+
+@contextmanager
+def _paths(data, workers):
+    """Overlap trajectories with roster features without copying the video through a pipe."""
+    gray = data["gray"]
+    if "paths" in data or workers == 1 or len(gray) < 1200:
+        yield data.pop("paths", None)
+        return
+    # A small container tmpfs can accept the allocation and SIGBUS on write.
+    # Leave the serial path in place on hosts without sufficient shared memory.
+    try:
+        if sys.platform == "linux" and shutil.disk_usage("/dev/shm").free < 2 * gray.nbytes:
+            segment = None
+        else:
+            segment = shared_memory.SharedMemory(create=True, size=gray.nbytes)
+    except OSError:
+        segment = None
+    if segment is None:
+        yield None
+        return
+    try:
+        np.ndarray(gray.shape, gray.dtype, buffer=segment.buf)[:] = gray
+        # Never fork a process that owns CUDA, codec or ONNX Runtime threads.
+        with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
+            yield pool.submit(_compute_paths, segment.name, data["boxes"])
+    finally:
+        segment.close()
+        segment.unlink()
+
+
 @contextmanager
 def _release_hooks(release, peaks, times, paths=None):
     # The selected offline release imports detect inside the pass decoder.
@@ -63,7 +108,10 @@ def _release_hooks(release, peaks, times, paths=None):
         hooks.append((release, name, partial(_timed, times, name, fn)))
     if paths is not None:
         # Sixes calls this separately before scoring both roster assignments.
-        hooks.append((release, "trajectory_features", lambda gray, boxes: paths))
+        def trajectories(gray, boxes):
+            return paths.result() if isinstance(paths, Future) else paths
+
+        hooks.append((release, "trajectory_features", trajectories))
     originals = [(module, name, getattr(module, name)) for module, name, _ in hooks]
     try:
         for module, name, override in hooks:
@@ -165,7 +213,7 @@ def predict(release, args, cuda=None):
     finally:
         cap.release()
     peaks = data.pop("peaks")
-    with _release_hooks(release, peaks, times, data.pop("paths", None)):
+    with _paths(data, args.workers) as paths, _release_hooks(release, peaks, times, paths):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,

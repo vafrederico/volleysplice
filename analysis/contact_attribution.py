@@ -6,6 +6,8 @@ roster. A missing observation is never a measurement of a zero-sized person.
 
 from __future__ import annotations
 
+from concurrent.futures import Future
+
 import numpy as np
 
 from .contact_decode import decode, proposals
@@ -44,7 +46,7 @@ def _normalize(x, mask):
 
 
 def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None):
-    """Scene and player features, optionally reusing the same detection trajectories."""
+    """Scene and player features, optionally sharing completed or pending trajectories."""
     visible = valid[:, None] & (ids >= 0)
     global_motion, local = extract_motion(gray, boxes, ids)
     local = _normalize(local, visible)
@@ -54,6 +56,10 @@ def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None):
     skeleton = joint_features(boxes[t, slot], pose[t, slot])
     if trajectories is None:
         trajectories = trajectory_features(gray, boxes)
+    elif isinstance(trajectories, Future):
+        # The independent detector-slot calculation can run throughout
+        # roster tracking, motion extraction and skeleton normalization.
+        trajectories = trajectories.result()
     trajectory = trajectories[t, slot]
     x = np.concatenate([local, _normalize(skeleton, visible), _normalize(trajectory, visible)], -1)
     return scene, x
