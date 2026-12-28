@@ -21,7 +21,13 @@ header,.line,.toolbar,.brand,#filters{display:flex;align-items:center;gap:8px}
 header{height:60px;padding:0 var(--edge);border-bottom:1px solid var(--line);gap:16px}
 .brand{font-size:19px;letter-spacing:-.8px;font-weight:600;margin:0}
 .scope{border-left:1px solid #393939;padding-left:16px;margin-left:8px;color:#ccc;font-size:14px;font-weight:400;letter-spacing:0}
-#source{margin-left:auto;background:#1e1e1e;padding:0 12px;font-size:14px;height:36px}
+#library{display:flex;min-width:0;gap:8px;margin-left:auto}
+#library select{background:#1e1e1e;padding:0 12px;font-size:14px;height:36px;text-overflow:ellipsis}
+#library select:hover{background:#292929}
+#videoGroup{max-width:25vw}
+#source{max-width:38vw}
+#library select:focus-visible{outline:2px solid var(--core)}
+#loading{position:absolute;inset:0;background:#111;align-content:center;text-align:center}
 #help svg{width:22px;height:22px}
 main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1fr) clamp(310px,25vw,400px);grid-template-rows:minmax(280px,1fr) auto auto;height:calc(100dvh - 60px);min-height:705px}
 #stage,#density,#focus{min-width:0;margin:0 var(--edge)}
@@ -78,7 +84,7 @@ main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1f
 #focus,#density{border-top:1px solid var(--line);padding:8px 0}
 #focus{margin-top:6px}
 #focus .line{gap:3px}
-#rally{font-size:15px;font-weight:600}
+#rally{font-size:15px;font-weight:600;text-overflow:ellipsis}
 #range{margin-left:8px}
 #modes,#follow,#replay,#close,.scale{margin-left:auto}
 #modes{display:flex;padding:2px;background:#191919;border-radius:7px;margin-right:8px}
@@ -195,7 +201,7 @@ dd{margin:0}
 @media(max-width:860px){
   main{height:auto;min-height:0;display:flex;flex-direction:column}
   .scope{display:none}header{gap:8px;height:54px}.brand{font-size:18px;gap:5px}.brand svg{width:23px}
-  #source{font-size:12px;padding:0 4px}#help{padding:0 4px}
+  #library select{font-size:12px;padding:0 4px}#help{padding:0 4px}
   #screen{aspect-ratio:16/9;width:100%}
   #stage:not(:fullscreen){grid-template-rows:auto 18px auto;padding-top:8px}
   aside,#log{display:contents}
@@ -215,6 +221,9 @@ dd{margin:0}
   #sets,#ball{font-size:0;gap:0}
 }
 @media(max-width:580px){
+  header:has(#videoGroup:not([hidden])){height:auto;flex-wrap:wrap;justify-content:space-between;padding-block:6px}
+  #library:has(#videoGroup:not([hidden])){order:1;width:100%;display:grid;grid-template-columns:1.15fr 1fr}
+  #library:has(#videoGroup:not([hidden])) select{max-width:100%;width:100%}
   #range{display:none}
   #focus .line{gap:0}#focus .line button{padding-inline:6px}
   #modes{margin-right:4px}#rally{font-size:13px}

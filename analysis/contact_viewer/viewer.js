@@ -41,6 +41,12 @@ function button(text,cls,title,fn){
   return b;
 }
 function choice(el,label,value){el.add(new Option(label,value));}
+function span(cls,text){
+  const el=document.createElement('span');
+  el.className=cls;
+  el.textContent=text;
+  return el;
+}
 function describe(e){return kinds[e.a]+' · Player '+e.p+' · '+stamp(e.f,true);}
 function groupEvents(){
   const rallies=game.rallies.map(([start,end],i)=>({start,end,core:[start,end],label:'Rally '+pad(i+1),number:i+1,events:[]}));
@@ -67,7 +73,8 @@ function groupEvents(){
     const prev=groups[i-1],next=groups[i+1];
     g.lo=Math.max(0,g.start-game.fps,prev?Math.floor((prev.end+g.start)/2)+1:0);
     g.hi=Math.min(game.frames-1,g.end+game.fps,next?Math.floor((g.end+next.start)/2):game.frames-1);
-    choice($('rally'),g.label,i);
+    const chapter=g.number && game.chapterTitles?.[g.number-1];
+    choice($('rally'),chapter?g.label+' · '+chapter:g.label,i);
     const bar=drawCut(g,0,game.frames);
     g.bars=[bar];
     $('segments').append(bar);
@@ -122,7 +129,7 @@ function drawList(){
     for(const e of items){
       const b=button('','row',describe(e),()=>jump(e));
       b.dataset.action=e.a;
-      b.innerHTML='<span class="initial">'+e.p+'</span>'+kinds[e.a]+'<span class="time">'+stamp(e.f,true)+'</span>';
+      b.append(span('initial',e.p),kinds[e.a],span('time',stamp(e.f,true)));
       b.classList.toggle('active',e.index===current);
       e.row=b;list.append(b);count++;
     }
@@ -285,8 +292,12 @@ function detail(){
   for(const e of game.events.filter(ev=>ev.f===active.f)){
     const b=button('','summary',describe(e),()=>jump(e));
     b.dataset.action=e.a;
-    b.innerHTML='<span class="initial">'+e.p+'</span><span><strong>'+kinds[e.a]+' · Player '+e.p+'</strong><span class="meta">'+e.group.label+' · '+stamp(e.f,true)+' · Frame '+e.f+'</span></span>';
-    if(!e.box)b.querySelector('.meta').append(' · No box');
+    const info=document.createElement('span'), title=document.createElement('strong');
+    title.textContent=kinds[e.a]+' · Player '+e.p;
+    const meta=span('meta',e.group.label+' · '+stamp(e.f,true)+' · Frame '+e.f);
+    if(!e.box)meta.append(' · No box');
+    info.append(title,meta);
+    b.append(span('initial',e.p),info);
     if(active!==e)b.style.opacity='.7';
     $('detail').append(b);
   }
@@ -623,13 +634,51 @@ function move(dir){
   if(dir>0 && game.events[current]?.f!==frame())i=game.events.findIndex(e=>e.f>frame());
   jump(game.events[i]);
 }
-function changeGame(){
+let pending, loadedIndex, loadedGroup;
+async function changeGame(){
   film.pause();
-  game=videos[Number($('source').value)];
+  pending?.abort();
+  const index=Number($('source').value);
+  const entry=videos[index];
+  const controller=new AbortController();
+  pending=controller;
+  $('error').hidden=true;
+  $('loading').hidden=!entry.dataUrl;
+  document.querySelector('main').inert=!!entry.dataUrl;
+  try{
+    if(entry.dataUrl){
+      const reply=await fetch(entry.dataUrl,{signal:controller.signal});
+      if(!reply.ok)throw new Error('Unavailable');
+      const data=await reply.json();
+      if(controller.signal.aborted)return;
+      game={...data,...entry};
+    }else game=entry;
+  }catch{
+    if(controller.signal.aborted)return;
+    if(loadedIndex!==undefined){
+      $('videoGroup').value=loadedGroup;
+      listVideos(loadedIndex);
+    }
+    $('error').textContent='Replay unavailable. Check the video share or choose another game.';
+    $('error').hidden=false;
+    return;
+  }finally{
+    if(!controller.signal.aborted){
+      $('loading').hidden=true;
+      document.querySelector('main').inert=false;
+      pending=null;
+    }
+  }
+  loadedGroup=$('videoGroup').value;
+  loadedIndex=index;
+  $('source').title=game.name;
   current=undefined;focus=null;selected=null;lastBox=null;
   outline.options[0].disabled=!game.tracks;
   $('ball').disabled=!game.ball;
   $('model').textContent=game.model?'Model release · '+game.model:'';
+  $('statsNote').textContent=game.automaticRoster?
+    'Automatic roster. Player letters apply only to this game.':
+    'Full video. Totals include unpaired actions.';
   if(outline.value!=='off')outline.value=game.tracks?preferredBoxes:'contact';
   set('repeat',false);set('follow',true);
   $('error').hidden=true;
@@ -754,6 +803,7 @@ $('list').onwheel=$('list').ontouchmove=()=>set('follow',false);
 $('help').onclick=()=>$('guide').showModal();
 $('close').onclick=()=>$('guide').close();
 document.addEventListener('keydown',e=>{
+  if(pending)return;
   if(e.altKey||e.ctrlKey||e.metaKey||$('guide').open)return;
   if(e.target.matches('select,input')&&['ArrowLeft','ArrowRight',' '].includes(e.key))return;
   const key=e.key.toLowerCase();
@@ -787,6 +837,32 @@ new ResizeObserver(()=>{
   $('boxes').style.width=w+'px';$('boxes').style.height=w*9/16+'px';
   if(focus){drawFocus(focus);cursors(frame());}
 }).observe(film);
-videos.forEach((v,i)=>choice($('source'),v.name,i));
+const videoGroup=$('videoGroup');
+const collections=new Map();
+for(const v of videos){
+  const key=v.groupId||v.group;
+  if(!key)continue;
+  if(!collections.has(key))collections.set(key,{name:v.group,count:0});
+  collections.get(key).count++;
+}
+videoGroup.hidden=collections.size<2;
+choice(videoGroup,'All groups ('+videos.length+')','');
+for(const [key,{name,count}] of collections){
+  choice(videoGroup,name+' ('+count+')',key);
+}
+function listVideos(preferred){
+  const source=$('source');
+  source.replaceChildren();
+  videos.forEach((v,i)=>{
+    if(!videoGroup.value||(v.groupId||v.group)===videoGroup.value)choice(source,v.name,i);
+  });
+  if(preferred!==undefined && [...source.options].some(o=>o.value===String(preferred)))source.value=String(preferred);
+}
+videoGroup.onchange=()=>{
+  listVideos(loadedIndex);
+  if(!pending&&Number($('source').value)===loadedIndex)loadedGroup=videoGroup.value;
+  else changeGame();
+};
+listVideos();
 $('source').onchange=changeGame;
 changeGame();

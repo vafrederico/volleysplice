@@ -3,8 +3,10 @@
 See [offline inference and benchmarks](rally-replay-performance.md) for
 generating the underlying contacts, tracks and ball peaks on CPU or CUDA.
 
-Open **Rally replay** in Editor Lab or use `/editor-lab/replay`. Pick a video,
-then select a rally, an action in the sidebar, or a heatmap cell to seek.
+Open **Rally replay** in Editor Lab or use `/editor-lab/replay`. Choose a
+video group to narrow the video list. **All groups** keeps the current game
+selected. The group picker appears when there are at least two groups.
+Pick a video, then select a rally, an action in the sidebar, or a heatmap cell to seek.
 The detail panel follows the most recent contact. Actions on the same frame
 retain separate entries.
 
@@ -44,6 +46,49 @@ The default listener is loopback on port 8766. Append the host's LAN address
 and a port to share playback. Use only on a trusted network or behind access
 controls. Anyone who can reach the listener can view the selected videos and
 predictions. The standalone server exposes no write operations.
+
+## Already-cut games
+
+Set `VOLLEYCUT_REPLAY_SOURCES` in the host's ignored environment to a separate
+JSON file alongside the cut games. Restart Lab after changing the environment.
+The standalone server also accepts this variable in its process environment.
+Use the normal release for the main library and font. Keep cut games out of
+the research ledger, training splits and full-video evaluation.
+
+The file has this shape. Replace the example digest with the lowercase
+SHA-256 of the exact replay JSON bytes.
+
+```json
+{
+  "schemaVersion": 1,
+  "groups": [{
+    "id": "cuts-example",
+    "name": "Example tournament",
+    "videos": [{
+      "id": "video-01",
+      "name": "Game 1",
+      "media": "game-01/original.mp4",
+      "inference": "game-01/replay.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }]
+  }]
+}
+```
+
+- Use unique `cuts-` group IDs with lowercase letters, digits and hyphens.
+  Video keys are unique within each group. Keep the catalog trusted and both
+  paths relative to its directory. Only register titles safe for Lab viewers.
+- Each replay file contains one `prepare_video` result with the matching
+  `id` and no `src`. Supply inclusive rally frame pairs at the replay frame
+  rate. Playback media must have the same timeline and framing as the input
+  proxy. Add optional `chapterTitles` in rally order and set
+  `automaticRoster` to true for estimated per-game player letters.
+- Lab fetches the selected game's predictions on demand. It checks the
+  digest and key before returning them. Source metadata and raw model outputs
+  remain on the share. An unavailable catalog leaves the main library usable.
+- Main-library games use the replay item's `group` or `sourceGroup`. For
+  older releases, the text before a numbered title such as `Indoor 01`
+  supplies the group. Other titles default to **Library**.
 
 ## Release layout
 
