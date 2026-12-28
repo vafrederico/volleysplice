@@ -13,6 +13,11 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+try:
+    from . import _replay_kernels as _kernels
+except ImportError:
+    _kernels = None
+
 
 Anchor = tuple[int, int, Sequence[float]]
 
@@ -107,6 +112,8 @@ def _track_links(boxes, valid, appearance):
 
 def _smooth(features, links):
     """Aggregate information along tracks in both directions, with decaying influence."""
+    if _kernels is not None and features.dtype == np.float32:
+        return _kernels.smooth(features, links)
     previous, following, past, future = links
     total = features.copy()
     for t in range(1, len(features)):
