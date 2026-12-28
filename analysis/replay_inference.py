@@ -21,6 +21,7 @@ import numpy as np
 
 from . import contact_pose as pose, replay_cache
 from .contact_tracking_predict import _audio, _roster, _visual, _write
+from .replay_cpu import pose_model
 from .replay_features import FeatureBlocks
 
 
@@ -129,7 +130,7 @@ def _far_detector(release, anchors, near):
     # The published sixes pass was scored on CPU with one inference thread.
     crop, region = release.geometry(anchors, near)
     part, = region["parts"]
-    model = pose._Runtime(release.ROOT / "wide.onnx", 1, pose._WIDE_SIZE)
+    model = pose._Runtime(pose_model(release.ROOT / "wide.onnx", 1), 1, pose._WIDE_SIZE)
 
     def detect(image, boxes, points):
         pixels = release.preprocess([image], crop)[0]
@@ -176,7 +177,7 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
 
             ball = pool.submit(_timed, times, "ball", detect, args.video, root / "ball.onnx",
                                range(ticks), ticks, fps=step * 10, threads=2)
-            models = root / "wide.onnx", root / "center.onnx", 2
+            models = pose_model(root / "wide.onnx", 2), pose_model(root / "center.onnx", 2), 2
             detector = (release.SixesDetector(*models, anchors, near) if marks is not None
                         else pose.DualPoseDetector(*models))
             arrays = _timed(times, "visual", _visual, cap, detector, count, step,

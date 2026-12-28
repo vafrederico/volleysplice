@@ -14,10 +14,45 @@ from analysis import replay_cache, replay_cuda as cuda, replay_inference as repl
 from analysis.contact_attribution import features
 from analysis.contact_tracking_predict import _visual_arrays
 from analysis.contact_trajectory import trajectory_features
+from analysis.replay_cpu import _compact
 from analysis.replay_features import FeatureBlocks
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    @staticmethod
+    def blocked_graph(channels=16):
+        def node(op, source, target):
+            domain = "com.microsoft" if op == "QuickGelu" else "com.microsoft.nchwc"
+            return SimpleNamespace(domain=domain, op_type=op, input=[source],
+                                   output=[target], attribute=[])
+
+        unpack = node("ReorderOutput", "blocked", "planar")
+        unpack.attribute.append(SimpleNamespace(name="channels", i=channels))
+        act = node("QuickGelu", "planar", "activated")
+        pack = node("ReorderInput", "activated", "result")
+        return SimpleNamespace(node=[unpack, act, pack], output=[SimpleNamespace(name="result")])
+
+    def test_cpu_activation_preserves_blocked_order_and_output(self):
+        graph = self.blocked_graph()
+        self.assertEqual(_compact(graph), 1)
+        act, = graph.node
+        self.assertEqual((act.op_type, act.input, act.output), ("QuickGelu", ["blocked"], ["result"]))
+        self.assertEqual(_compact(graph), 0)
+
+    def test_cpu_layout_keeps_partial_blocks_branches_and_other_operations(self):
+        for channels in (0, 8, 17):
+            self.assertEqual(_compact(self.blocked_graph(channels)), 0)
+        for name in ("planar", "activated"):
+            graph = self.blocked_graph()
+            graph.output.append(SimpleNamespace(name=name))
+            self.assertEqual(_compact(graph), 0)
+        graph = self.blocked_graph()
+        graph.node[1].op_type = "Softmax"
+        self.assertEqual(_compact(graph), 0)
+        graph = self.blocked_graph()
+        graph.node[-1].attribute.append(SimpleNamespace(name="channels_last", i=1))
+        self.assertEqual(_compact(graph), 0)
+
     def test_motion_blocks_match_whole_video_across_camera_shifts_and_short_tail(self):
         n = 397
         rng = np.random.default_rng(51)

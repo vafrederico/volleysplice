@@ -252,19 +252,30 @@ def decode_packed(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
                   _decode_view(rows, _PACK_CENTER, _PACK_SIZE, True))
 
 
+def _cpu_options(threads):
+    import onnxruntime as ort
+
+    if threads < 1:
+        raise ValueError("Expected a positive thread count")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return options
+
+
 class _Runtime:
-    def __init__(self, model_path: str | Path, threads: int, size):
+    def __init__(self, model_path, threads: int, size):
         import onnxruntime as ort
 
-        if threads < 1:
-            raise ValueError("Expected a positive thread count")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        options.inter_op_num_threads = 1
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(
-            str(model_path), options, providers=["CPUExecutionProvider"]
-        )
+        # Replay can supply a session compiled for the local CPU. Keep the
+        # same input and output validation for either way of loading a model.
+        if hasattr(model_path, "get_inputs"):
+            self.session = model_path
+        else:
+            self.session = ort.InferenceSession(
+                str(model_path), _cpu_options(threads), providers=["CPUExecutionProvider"]
+            )
         inp, = self.session.get_inputs()
         out, = self.session.get_outputs()
         if (tuple(inp.shape) != (1, 3, *size) or tuple(out.shape) != _output_shape(size)

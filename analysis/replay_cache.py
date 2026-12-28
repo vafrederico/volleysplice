@@ -1,7 +1,7 @@
 """Private, content-addressed replay observations. Never cache a contact decision."""
 
 from hashlib import sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -31,13 +31,18 @@ def _runtime(device):
         info.extend([version("torch"), version("onnx"), os.environ.get("CUDA_VISIBLE_DEVICES"),
                      subprocess.check_output(["nvidia-smi", "--query-gpu=name,driver_version",
                                               "--format=csv,noheader"]).decode()])
+    else:
+        try:
+            info.append(version("onnx"))
+        except PackageNotFoundError:
+            info.append(None)
     return info
 
 
 def observation_key(args, root, roster):
     """Hash contents, including the roster only when it sets the far view."""
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
-               "contact_landmarks", "replay_cuda", "replay_inference", "replay_cache"]
+               "contact_landmarks", "replay_cuda", "replay_cpu", "replay_inference", "replay_cache"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
     files += [root / name for name in ("wide.onnx", "center.onnx", "ball.onnx", "run.py",
                                        "passcpu/detect.py", "pocket/gamma.py")]
