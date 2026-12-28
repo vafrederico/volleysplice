@@ -443,6 +443,9 @@ class ReplayInferenceTests(unittest.TestCase):
         np.testing.assert_array_equal(wide, cv2.resize(frame[180:], (1280, 480)))
         np.testing.assert_array_equal(center, cv2.resize(frame[170:422, 192:768], (960, 420)))
         np.testing.assert_array_equal(ball, cv2.resize(frame, (512, 288), interpolation=cv2.INTER_AREA))
+        flipped = frame[:, ::-1]
+        cuda._area_resize(flipped, ball)
+        np.testing.assert_array_equal(ball, cv2.resize(flipped, (512, 288), interpolation=cv2.INTER_AREA))
 
         arrays = _visual_arrays(3)
         rows = np.zeros((2, 1, 180, 56), np.float32)

@@ -1,7 +1,8 @@
 # cython: language_level=3
 # distutils: extra_compile_args = -ffp-contract=off
 
-"""Optional typed loops for the replay roster. Keep the SciPy assignment solver."""
+"""Optional typed loops for replay resizing and the roster."""
+import cython
 from libc.math cimport sqrt
 from libc.stdint cimport int64_t
 import numpy as np
@@ -133,3 +134,65 @@ def histograms(const unsigned char[:, :, :] hsv, const unsigned char[:, :] gray)
     desc[:, 18:26] *= .55
     desc[:, 26:] *= .30
     return desc
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+@cython.cdivision(True)
+def resize_area(const unsigned char[:, :, ::1] frame, unsigned char[:, :, ::1] output):
+    """Exact 15:8 ball and 15:4 motion area averages from a 960x540 BGR proxy.
+
+    A group of 15 source pixels contributes to 8 or 4 output pixels.
+    Along either axis, output k in the group has integer overlap weights
+    (k, 8, 7-k) or (k, 4, 4, 4, 3-k). The weights sum to 15 per pass.
+    The final divisor is odd, so rounding to nearest has no ties.
+    """
+    cdef int y, row, x, c, k, p, j, v
+    cdef unsigned short temp[2880]
+    cdef const unsigned char *a
+    cdef const unsigned char *b
+    cdef const unsigned char *d
+    cdef unsigned char *out
+    if (frame.shape[0] != 540 or frame.shape[1] != 960 or frame.shape[2] != 3
+            or output.shape[2] != 3):
+        raise ValueError("Expected a 540x960 BGR frame and three-channel output")
+    # Sum vertically first so the inner loop runs over contiguous bytes.
+    # Clamp the zero-weight outer taps at the two frame boundaries.
+    if output.shape[0] == 288 and output.shape[1] == 512:
+        with nogil:
+            for y in range(288):
+                k = y % 8
+                row = y // 8 * 15 + 2*k
+                a = &frame[max(row-1, 0), 0, 0]
+                b = &frame[row, 0, 0]
+                d = &frame[min(row+1, 539), 0, 0]
+                for j in range(2880):
+                    temp[j] = k*a[j] + 8*b[j] + (7-k)*d[j]
+                out = &output[y, 0, 0]
+                for x in range(64):
+                    for k in range(8):
+                        p = 45*x + 6*k
+                        for c in range(3):
+                            v = (k*temp[max(p-3, 0)+c] + 8*temp[p+c]
+                                 + (7-k)*temp[min(p+3, 2877)+c])
+                            out[24*x + 3*k + c] = (v + 112) // 225
+    elif output.shape[0] == 144 and output.shape[1] == 256:
+        with nogil:
+            for y in range(144):
+                k = y % 4
+                row = y // 4 * 15 + 4*k
+                a = &frame[max(row-1, 0), 0, 0]
+                b = &frame[row, 0, 0]
+                d = &frame[min(row+3, 539), 0, 0]
+                for j in range(2880):
+                    temp[j] = k*a[j] + 4*(b[j] + b[j+2880] + b[j+5760]) + (3-k)*d[j]
+                out = &output[y, 0, 0]
+                for x in range(64):
+                    for k in range(4):
+                        p = 45*x + 12*k
+                        for c in range(3):
+                            v = (k*temp[max(p-3, 0)+c] + 4*(temp[p+c] + temp[p+3+c] + temp[p+6+c])
+                                 + (3-k)*temp[min(p+9, 2877)+c])
+                            out[12*x + 3*k + c] = (v + 112) // 225
+    else:
+        raise ValueError("Expected a 512x288 or 256x144 output")

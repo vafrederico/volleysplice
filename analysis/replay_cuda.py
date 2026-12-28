@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from . import contact_pose as pose
-from .contact_tracking_predict import _samples, _store_detections, _store_gray, _visual_arrays
+from .contact_tracking_predict import _area_resize, _samples, _store_detections, _store_gray, _visual_arrays
 
 
 # The release uses this batch size, FP16 pose and torch.topk. Even changing
@@ -254,7 +254,7 @@ def sixes_frames(video, ticks, step):
 def _resize(image, wide, center, ball, gray):
     cv2.resize(image[180:], (1280, 480), dst=wide)
     cv2.resize(image[170:422, 192:768], (960, 420), dst=center)
-    cv2.resize(image, (512, 288), dst=ball, interpolation=cv2.INTER_AREA)
+    _area_resize(image, ball)
     _store_gray(image, gray)
 
 
@@ -264,7 +264,7 @@ def _prepare(batch, buffers, pool, gray):
     tasks = [pool.submit(_resize, im, wide[i], center[i], ball[i + 1], gray[i])
              for i, im in enumerate(images)]
     for im, i in ((previous, 0), (following, len(images) + 1)):
-        cv2.resize(im, (512, 288), dst=ball[i], interpolation=cv2.INTER_AREA)
+        _area_resize(im, ball[i])
     for task in tasks:
         task.result()
     return images

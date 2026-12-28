@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
@@ -11,6 +12,27 @@ from analysis import contact_identity as identity, contact_roster as roster
 
 @unittest.skipIf(identity._kernels is None, "Optional replay kernels are not built")
 class ReplayKernelTests(unittest.TestCase):
+    def test_area_weights_match_opencv_including_edges_and_extremes(self):
+        rng = np.random.default_rng(50)
+        shape = (540, 960, 3)
+        ramp = np.arange(np.prod(shape), dtype=np.uint8).reshape(shape)
+        edges = np.zeros(shape, np.uint8)
+        edges[[0, -1], :] = 255
+        edges[:, [0, -1]] = 255
+        frames = [ramp, edges, np.full(shape, 255, np.uint8)]
+        frames.extend(rng.integers(256, size=shape, dtype=np.uint8) for _ in range(5))
+        for width, height in ((512, 288), (256, 144)):
+            actual = np.empty((height, width, 3), np.uint8)
+            for frame in frames:
+                expected = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+                identity._kernels.resize_area(frame, actual)
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+            for invalid in (edges[:-1], edges[:, ::-1], edges[:, :, :2].copy()):
+                with self.assertRaises(ValueError):
+                    identity._kernels.resize_area(invalid, actual)
+            with self.assertRaises(ValueError):
+                identity._kernels.resize_area(edges, actual[1:])
+
     def test_histograms_across_batches(self):
         rng = np.random.default_rng(41)
         crops = rng.integers(256, size=(511, 4, 32, 16, 3), dtype=np.uint8)

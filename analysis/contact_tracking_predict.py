@@ -40,6 +40,11 @@ import numpy as np
 from .contact_audio import contact_features
 from .contact_pose import DualPoseDetector, PackedPoseDetector
 
+try:
+    from ._replay_kernels import resize_area as _area_kernel
+except ImportError:
+    _area_kernel = None
+
 
 def _roster(roster, count, step):
     """Map source frame references, camera sides and exclusions to the tick grid."""
@@ -154,8 +159,18 @@ def _samples(cap, count, step):
         yield image
 
 
+def _area_resize(image, output):
+    """Resize a proxy to the ball or motion grid, including strided inputs."""
+    if (_area_kernel is not None and image.shape == (540, 960, 3)
+            and image.dtype == np.uint8 and image.flags.c_contiguous and output.flags.c_contiguous):
+        _area_kernel(image, output)
+    else:
+        cv2.resize(image, (output.shape[1], output.shape[0]), dst=output, interpolation=cv2.INTER_AREA)
+
+
 def _store_gray(image, gray):
-    small = cv2.resize(image, (256, 144), interpolation=cv2.INTER_AREA)
+    small = np.empty((144, 256, 3), np.uint8)
+    _area_resize(image, small)
     cv2.cvtColor(small, cv2.COLOR_BGR2GRAY, dst=gray)
 
 
