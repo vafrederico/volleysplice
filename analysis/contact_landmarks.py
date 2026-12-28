@@ -99,17 +99,26 @@ def _batches(valid, size):
 
 def _stripes(crops):
     """Six narrow horizontal stripes retain even small differences in shirt hue."""
-    x = crops[:, 2:32, 5:11].reshape(len(crops), 6, 5, 6, 3).astype(np.float32)
-    b, g, r = np.moveaxis(x, -1, 0)
+    # Vectorize over stripes and crops while summing each stripe's 30
+    # pixels in the same float32 order as the original interleaved RGB.
+    n = len(crops)
+    pixels = crops[:, 2:32, 5:11].reshape(n, 6, 30, 3)
+    b, g, r = np.ascontiguousarray(pixels.transpose(3, 2, 0, 1), dtype=np.float32)
     v = (b + g + r) / 3
     a = np.stack([v / 38, (r - g) / 7, (b - g) / 7], axis=-1)
-    low, high = np.percentile(v, [20, 80], axis=(2, 3)) / 40
+    v = np.ascontiguousarray(v.transpose(1, 2, 0))
+    # Linear percentiles on 30 values. Match NumPy's float32 difference
+    # and float64 interpolation from the nearer endpoint at each rank.
+    ordered = np.sort(v, axis=-1)
+    low = ordered[..., 6] - (ordered[..., 6] - ordered[..., 5]).astype(np.float64) * (6 - .2 * 29)
+    high = ordered[..., 23] + (ordered[..., 24] - ordered[..., 23]).astype(np.float64) * (.8 * 29 - 23)
+    v = v.reshape(n, 6, 5, 6)
     return np.concatenate([
-        a.mean((2, 3)), a.std((2, 3)) * .7,
-        low[..., None], high[..., None],
+        a.mean(0), a.std(0) * .7,
+        low[..., None] / 40, high[..., None] / 40,
         np.abs(np.diff(v, axis=2)).mean((2, 3))[..., None] / 20,
         np.abs(np.diff(v, axis=3)).mean((2, 3))[..., None] / 20,
-    ], -1).reshape(len(x), 60)
+    ], -1).reshape(n, 60)
 
 
 def _distance(query, ref):
