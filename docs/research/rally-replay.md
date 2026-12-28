@@ -1,5 +1,8 @@
 # Rally Replay in Lab
 
+See [offline inference and benchmarks](rally-replay-performance.md) for
+generating the underlying contacts, tracks and ball peaks on CPU or CUDA.
+
 Open **Rally replay** in Editor Lab or use `/editor-lab/replay`. Pick a video,
 then select a rally, an action in the sidebar, or a heatmap cell to seek.
 The detail panel follows the most recent contact. Actions on the same frame
