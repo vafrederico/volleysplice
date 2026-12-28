@@ -197,7 +197,8 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
 
             ball = pool.submit(_timed, times, "ball", detect, args.video, root / "ball.onnx",
                                range(ticks), ticks, fps=step * 10, threads=2)
-            models = pose_model(root / "wide.onnx", 2), pose_model(root / "center.onnx", 2), 2
+            models = (pose_model(root / "wide.onnx", 2, workers=args.workers),
+                      pose_model(root / "center.onnx", 2, workers=args.workers), 2)
             detector = (release.SixesDetector(*models, anchors, near) if marks is not None
                         else pose.DualPoseDetector(*models))
             arrays = _timed(times, "visual", _visual, cap, detector, count, step,

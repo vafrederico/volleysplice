@@ -1,9 +1,11 @@
 """Avoid round trips through planar storage between two blocked CPU convolutions."""
 
 from collections import Counter
+from itertools import cycle
 from pathlib import Path
 import platform
 from tempfile import TemporaryDirectory
+from threading import local
 
 from .contact_pose import _cpu_options
 
@@ -48,7 +50,19 @@ def _compact(graph):
     return len(remove) // 2
 
 
-def pose_model(path, threads):
+class _WorkerSessions(local):
+    """Bind each frame worker to one session for its lifetime."""
+
+    def __init__(self, sessions):
+        # threading.local runs this initializer once in each calling thread.
+        # The reader only inspects the metadata before starting the pool.
+        session = next(sessions)
+        self.get_inputs = session.get_inputs
+        self.get_outputs = session.get_outputs
+        self.run = session.run
+
+
+def pose_model(path, threads, *, workers=1):
     """Build on the consuming host. Never distribute an ORT hardware-specific graph."""
     if platform.machine().lower() not in ("x86_64", "amd64"):
         return path
@@ -67,6 +81,12 @@ def pose_model(path, threads):
         model = onnx.load(optimized)
     if not _compact(model.graph):
         return original
-    options = _cpu_options(threads)
+    # A single multi-threaded session shares one helper pool between all
+    # frame workers. Give busy workers independent pools, with a fixed cap
+    # on duplicated weights and a single session for the single-threaded far view.
+    copies = min(5, workers) if threads > 1 else 1
+    options = _cpu_options(threads, spin=copies > 1)
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    return ort.InferenceSession(model.SerializeToString(), options, providers=providers)
+    blob = model.SerializeToString()
+    sessions = [ort.InferenceSession(blob, options, providers=providers) for _ in range(copies)]
+    return sessions[0] if copies == 1 else _WorkerSessions(cycle(sessions))

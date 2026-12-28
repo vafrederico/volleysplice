@@ -252,7 +252,7 @@ def decode_packed(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
                   _decode_view(rows, _PACK_CENTER, _PACK_SIZE, True))
 
 
-def _cpu_options(threads):
+def _cpu_options(threads, *, spin=False):
     import onnxruntime as ort
 
     if threads < 1:
@@ -260,7 +260,7 @@ def _cpu_options(threads):
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
-    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.intra_op.allow_spinning", "1" if spin else "0")
     return options
 
 
