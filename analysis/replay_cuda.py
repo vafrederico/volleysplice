@@ -59,6 +59,9 @@ class _Model:
         provider = ("CUDAExecutionProvider", {
             "cudnn_conv_algo_search": "HEURISTIC",
             "user_compute_stream": str(torch.cuda.current_stream().cuda_stream),
+            # Only pose keeps identical shapes and bound addresses throughout.
+            # The ball model runs a variable-size last batch with host inputs.
+            "enable_cuda_graph": "1" if size is not None else "0",
         })
         source = str(model) if size is None else _batched_pose(model, size)
         self.session = ort.InferenceSession(source, config, providers=[provider])
