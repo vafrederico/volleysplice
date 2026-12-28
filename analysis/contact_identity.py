@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .contact_roster import Anchor, _anchor_matches, _hist, _kernels, _smooth, _track_links
+from .contact_roster import Anchor, _anchor_matches, _hist, _kernels, _smooth, _track_links, _typed_links
 
 
 def _unit(x):
@@ -117,7 +117,8 @@ def _gallery_cost(appearance, embeddings, refs, near, valid):
 
 def _assign(cost, boxes, links, near):
     """Bidirectional one-to-one matching, carrying short gaps across occlusion."""
-    if _kernels is not None and cost.dtype == boxes.dtype == np.float32:
+    if (_kernels is not None and cost.dtype == boxes.dtype == np.float32
+            and near.dtype == np.bool_ and _typed_links(links)):
         return _kernels.assign(cost, boxes, links, near)
     n, slots, players = cost.shape
     previous, following, past, future = links

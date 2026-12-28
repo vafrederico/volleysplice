@@ -102,17 +102,30 @@ def _track_links(boxes, valid, appearance):
         difference = 1 - appearance[old] @ appearance[new].transpose(0, 2, 1)
         cost = movement + .25 * np.abs(np.log(h/k)) + .55 * difference
         cost = np.where(valid[old, :, None] & valid[new, None], np.minimum(.55, cost), .55)
-        for t, matrix in enumerate(cost, start):
-            i, j = linear_sum_assignment(matrix)
-            weight = .91 * np.clip((.55 - matrix[i, j]) / .4, 0, 1)
-            previous[t, j], following[t-1, i] = i, j
-            backward_weight[t, j], forward_weight[t-1, i] = weight, weight
+        # Each matrix is square, so SciPy returns rows in slot order.
+        # Gather matched costs for the entire block before scattering by
+        # destination slot, retaining float32 weights in both directions.
+        dest = np.stack([linear_sum_assignment(matrix)[1] for matrix in cost])
+        rows = np.arange(stop - start)[:, None]
+        src = np.arange(slots)
+        weight = .91 * np.clip((.55 - cost[rows, src, dest]) / .4, 0, 1)
+        previous[rows + start, dest] = src
+        following[start-1:stop-1] = dest
+        backward_weight[rows + start, dest] = weight
+        forward_weight[start-1:stop-1] = weight
     return previous, following, backward_weight, forward_weight
+
+
+def _typed_links(links):
+    """The compiled loops accept the exact dtypes produced by _track_links."""
+    previous, following, past, future = links
+    return (previous.dtype == following.dtype == np.int32
+            and past.dtype == future.dtype == np.float32)
 
 
 def _smooth(features, links):
     """Aggregate information along tracks in both directions, with decaying influence."""
-    if _kernels is not None and features.dtype == np.float32:
+    if _kernels is not None and features.dtype == np.float32 and _typed_links(links):
         return _kernels.smooth(features, links)
     previous, following, past, future = links
     total = features.copy()
