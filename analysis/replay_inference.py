@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from . import contact_pose as pose, replay_cache
+from .contact_motion import measure_slots
 from .contact_tracking_predict import _audio, _roster, _visual, _write
 from .replay_cpu import pose_model
 from .replay_features import FeatureBlocks
@@ -158,9 +159,8 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
         audio = pool.submit(_timed, times, "audio", _audio, args.audio or args.video, ticks)
         if cuda is not None:
             far = _far_detector(release, anchors, near) if marks is not None else None
-            # Cache creation computes and saves full trajectories separately.
             worker = nullcontext()
-            if ticks >= 1200 and args.workers > 1 and not args.cache:
+            if ticks >= 1200 and args.workers > 1:
                 worker = ProcessPoolExecutor(1, mp_context=get_context("spawn"),
                                              initializer=cv2.setNumThreads, initargs=(1,))
             with worker as executor:
@@ -200,8 +200,11 @@ def _observations(release, args, cap, count, step, anchors, near, times, roster,
         cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT)
     data = _observe(release, args, cap, count, step, anchors, near, times, cuda)
     if args.cache:
-        data["paths"] = _timed(times, "trajectory", release.trajectory_features,
-                               data["gray"], data["boxes"])
+        if "paths" not in data:
+            data["paths"] = _timed(times, "trajectory", release.trajectory_features,
+                                   data["gray"], data["boxes"])
+            data["measurements"] = _timed(times, "motion_maps", measure_slots,
+                                          data["gray"], data["boxes"])
         if key != replay_cache.observation_key(args, release.ROOT, roster):
             raise ValueError("Replay inputs changed during feature generation")
         _timed(times, "cache_write", replay_cache.save, args.cache, key, data)

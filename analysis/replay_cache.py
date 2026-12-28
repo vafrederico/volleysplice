@@ -42,7 +42,8 @@ def _runtime(device):
 def observation_key(args, root, roster):
     """Hash contents, including the roster only when it sets the far view."""
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
-               "contact_landmarks", "replay_cuda", "replay_cpu", "replay_inference", "replay_cache"]
+               "contact_motion", "contact_landmarks", "replay_features", "replay_cuda",
+               "replay_cpu", "replay_inference", "replay_cache"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
     files += [root / name for name in ("wide.onnx", "center.onnx", "ball.onnx", "run.py",
                                        "passcpu/detect.py", "pocket/gamma.py")]
@@ -65,6 +66,9 @@ def _checksum(key, arrays):
 def save(directory, key, data):
     directory.mkdir(parents=True, exist_ok=True)
     arrays = {k: v for k, v in data.items() if v is not None}
+    if "measurements" in arrays:
+        # Keep each shape separate so the file never needs pickle support.
+        arrays["grid"], arrays["zones"], arrays["motion_peaks"] = arrays.pop("measurements")
     checksum = _checksum(key, arrays)
     temp = NamedTemporaryFile(dir=directory, delete=False)
     try:
@@ -84,4 +88,6 @@ def load(directory, key):
         if _checksum(key, data) != archive["checksum"].item():
             raise ValueError("Replay observation checksum failed")
     data.setdefault("landmarks", None)
+    if "grid" in data:
+        data["measurements"] = data.pop("grid"), data.pop("zones"), data.pop("motion_peaks")
     return data

@@ -137,6 +137,17 @@ class ReplayInferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 replay_cache.load(root, "good")
 
+    def test_cache_round_trip_keeps_slot_measurements_separate_from_ball_peaks(self):
+        with TemporaryDirectory() as tmp:
+            maps = tuple(np.arange(n, dtype=np.float32) for n in (24, 48, 30))
+            data = dict(peaks=np.ones((1, 12, 3), np.float32), measurements=maps)
+            replay_cache.save(Path(tmp), "test", data)
+            copy = replay_cache.load(Path(tmp), "test")
+            self.assertEqual(len(copy["measurements"]), 3)
+            for x, y in zip(data["measurements"], copy["measurements"]):
+                np.testing.assert_array_equal(x, y)
+            np.testing.assert_array_equal(data["peaks"], copy["peaks"])
+
     def test_verification_catches_one_changed_ball_score_and_signed_zero(self):
         with TemporaryDirectory() as tmp:
             before, after = Path(tmp) / "before", Path(tmp) / "after"
