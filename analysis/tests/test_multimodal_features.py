@@ -25,8 +25,10 @@ from analysis.features import (
     VideoMetadata,
     _audio_feature_names,
     _audio_features_from_samples,
+    _audio_spectra,
     _frame_feature_names,
     _frame_features,
+    _noise_floor,
     contextualize,
     feature_names,
 )
@@ -102,6 +104,38 @@ class FeatureFamilyCoverageTests(unittest.TestCase):
 
 
 class AudioFeatureTests(unittest.TestCase):
+    def test_batched_spectra_preserve_flux_and_band_sums_at_block_edges(self):
+        frames = np.random.default_rng(44).normal(size=(513, 800)).astype(np.float32)
+        frames[255:257] = 0
+        window = np.hanning(800).astype(np.float32)
+        bins = np.arange(513)
+        masks = (bins < 17, bins >= 17, bins > 512)
+        flux, bands = _audio_spectra(frames, window, 1024, masks)
+        expected_flux = np.zeros(len(frames), np.float32)
+        expected_bands = np.empty_like(bands)
+        previous = None
+        for i, frame in enumerate(frames):
+            spectrum = np.abs(np.fft.rfft(frame * window, n=1024)).astype(np.float32)
+            power = np.square(spectrum)
+            expected_bands[i] = [power[mask].sum() for mask in masks]
+            spectrum /= max(float(spectrum.sum()), 1e-8)
+            if previous is not None:
+                expected_flux[i] = np.sqrt(np.square(np.maximum(spectrum - previous, 0.)).sum())
+            previous = spectrum
+        np.testing.assert_array_equal(bands, expected_bands)
+        np.testing.assert_array_equal(flux, expected_flux)
+        legacy_flux, no_bands = _audio_spectra(frames, window, 1024, ())
+        self.assertIsNone(no_bands)
+        np.testing.assert_array_equal(legacy_flux, expected_flux)
+
+    def test_trailing_noise_floor_matches_short_and_complete_windows(self):
+        rng = np.random.default_rng(7)
+        for shape in [(5,), (517,), (517, 6)]:
+            values = rng.random(shape, dtype=np.float32)
+            expected = np.array([np.percentile(values[max(0, i-199):i+1], 20, axis=0)
+                                 for i in range(len(values))], np.float32)
+            np.testing.assert_array_equal(_noise_floor(values, 200), expected)
+
     @staticmethod
     def config() -> FeatureConfig:
         return FeatureConfig(

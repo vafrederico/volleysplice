@@ -826,6 +826,46 @@ def _rank_vector(values: np.ndarray) -> np.ndarray:
     return percentile_rank_values(values.reshape(-1, 1))[:, 0]
 
 
+def _audio_spectra(frames, window, fft_size, band_masks):
+    """Process bounded blocks of 50 ms frames, carrying flux across block edges."""
+    flux = np.zeros(len(frames), dtype=np.float32)
+    bands = np.zeros((len(frames), len(band_masks)), np.float32) if band_masks else None
+    previous = None
+    for start in range(0, len(frames), 256):
+        block = frames[start:start + 256]
+        stop = start + len(block)
+        spectrum = np.abs(np.fft.rfft(block * window, n=fft_size, axis=1)).astype(np.float32)
+        if bands is not None:
+            power = np.square(spectrum, dtype=np.float32)
+            for i, mask in enumerate(band_masks):
+                # Preserve the contiguous per-frame float32 reduction order.
+                selected = np.ascontiguousarray(power[:, mask])
+                bands[start:stop, i] = selected.sum(axis=1)
+        spectrum /= np.maximum(spectrum.sum(axis=1, keepdims=True), np.float32(1e-8))
+        if previous is not None:
+            flux[start] = np.sqrt(np.sum(np.square(np.maximum(spectrum[0] - previous, 0.))))
+        delta = np.maximum(spectrum[1:] - spectrum[:-1], 0.)
+        flux[start+1:stop] = np.sqrt(np.square(delta).sum(axis=1))
+        previous = spectrum[-1]
+    return flux, bands
+
+
+def _noise_floor(values, width):
+    """Trailing 20th percentile, including the shorter windows at the start."""
+    result = np.empty_like(values)
+    for i in range(min(len(values), width - 1)):
+        result[i] = np.percentile(values[:i+1], 20, axis=0)
+    if len(values) >= width:
+        windows = np.lib.stride_tricks.sliding_window_view(values, width, axis=0)
+        # Percentile copies its input to partition it. Limit that copy even
+        # for multi-hour clips with six frequency bands.
+        for start in range(0, len(windows), 256):
+            block = windows[start:start + 256]
+            pos = start + width - 1
+            result[pos:pos + len(block)] = np.percentile(block, 20, axis=-1)
+    return result
+
+
 def _audio_features_from_samples(
     samples: np.ndarray,
     times: np.ndarray,
@@ -864,26 +904,7 @@ def _audio_features_from_samples(
         (frequencies >= lower) & (frequencies < upper)
         for lower, upper in band_bounds
     )
-    band_power = (
-        np.zeros((frame_count, len(band_masks)), dtype=np.float32)
-        if use_noise_bands
-        else None
-    )
-    previous_spectrum: np.ndarray | None = None
-    spectral_flux = np.zeros(frame_count, dtype=np.float32)
-    for index, frame in enumerate(frames):
-        spectrum = np.abs(np.fft.rfft(frame * window, n=fft_size)).astype(np.float32)
-        if band_power is not None:
-            power = np.square(spectrum, dtype=np.float32)
-            for band_index, mask in enumerate(band_masks):
-                if np.any(mask):
-                    band_power[index, band_index] = float(np.sum(power[mask]))
-        spectrum /= max(float(np.sum(spectrum)), 1e-8)
-        if previous_spectrum is not None:
-            spectral_flux[index] = float(
-                np.sqrt(np.sum(np.square(np.maximum(spectrum - previous_spectrum, 0.0))))
-            )
-        previous_spectrum = spectrum
+    spectral_flux, band_power = _audio_spectra(frames, window, fft_size, band_masks if use_noise_bands else ())
     rms_novelty = np.maximum(rms - np.concatenate(([rms[0]], rms[:-1])), 0.0)
     peak_rank = _rank_vector(peak)
     novelty_rank = _rank_vector(rms_novelty)
@@ -910,18 +931,9 @@ def _audio_features_from_samples(
         elif last_time is not None:
             elapsed[index] = min(10.0, float(timestamp) - last_time)
 
-    noise_floor = np.empty(frame_count, dtype=np.float32)
     noise_window = max(1, round(10.0 / frame_seconds))
-    band_noise_floor = (
-        np.empty_like(band_power) if band_power is not None else None
-    )
-    for index in range(frame_count):
-        start = max(0, index - noise_window + 1)
-        noise_floor[index] = float(np.percentile(rms[start : index + 1], 20))
-        if band_noise_floor is not None and band_power is not None:
-            band_noise_floor[index] = np.percentile(
-                band_power[start : index + 1], 20, axis=0
-            )
+    noise_floor = _noise_floor(rms, noise_window)
+    band_noise_floor = _noise_floor(band_power, noise_window) if band_power is not None else None
     snr = np.log1p(np.maximum(rms - noise_floor, 0.0) / (noise_floor + 1e-4)).astype(
         np.float32
     )
