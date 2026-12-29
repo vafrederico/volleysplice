@@ -37,7 +37,7 @@ import numpy as np
 
 from .contact_audio import contact_features
 from .contact_pose import DualPoseDetector, PackedPoseDetector
-from .frame_pipeline import ordered_map
+from .frame_pipeline import DEFAULT_WORKERS, ordered_map
 
 try:
     from ._replay_kernels import resize_area as _area_kernel
@@ -258,7 +258,7 @@ def main(argv=None):
     parser.add_argument("--far-zoom", action="store_true",
                         help="extra wide-model pass on the far court, requires far-side anchors")
     parser.add_argument("--threads", type=int, default=2, help="CPU threads per pose session")
-    parser.add_argument("--workers", type=int, default=1, help="concurrent CPU pose frames")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="concurrent CPU pose frames")
     parser.add_argument("--output", type=Path, required=True, help="output directory")
     args = parser.parse_args(argv)
     if bool(args.motion) != bool(args.actor) or bool(args.team) != bool(

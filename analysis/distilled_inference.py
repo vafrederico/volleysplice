@@ -18,7 +18,7 @@ import numpy as np
 from . import features as av, mobile_visual_features as mobile
 from .config import FeatureConfig, NOISE_NORMALIZED_AUDIO_FEATURE_SET
 from .features import ABSOLUTE_FEATURE_NAMES, percentile_rank_values
-from .frame_pipeline import ordered_map
+from .frame_pipeline import DEFAULT_WORKERS
 
 
 MODELS = Path(__file__).resolve().parents[1] / "prod/public/runtime/rally-models"
@@ -81,24 +81,22 @@ def load_graphs(variant):
     return cpu_session(paths["encoder"]), cpu_session(paths["temporal"]), json.loads(paths["pipeline"].read_bytes())
 
 
-def visual_inputs(video, pts, indices, times, cfg, encoder, workers):
-    """Decode once. Compute sequential AV features at 4 Hz and encode the even ticks at 2 Hz."""
+def visual_inputs(video, pts, indices, times, cfg, encoder, workers=DEFAULT_WORKERS):
+    """Decode once. Compute AV features at 4 Hz and encode the even ticks at 2 Hz."""
     import cv2
 
-    visual = []
+    visual, rows = [], []
     cap = cv2.VideoCapture(str(video))
 
     def samples():
-        previous = None
         frames = mobile.selected_frames(cap, indices, pts, cv2.CAP_PROP_POS_MSEC)
         for i, (_, image, actual) in enumerate(frames):
-            values, previous = av._frame_features(image, previous, cfg)
-            visual.append(values)
-            if i % 2 == 0:
-                yield image, actual - times[i]
+            yield (i, actual - times[i]), image
 
-    def embed(sample):
-        image, offset = sample
+    def embed(key, image):
+        i, offset = key
+        if i % 2:
+            return None
         normalized, bounds, quality = mobile.preprocess_frame(image)
         quality[5] = offset
         pool = mobile.regional_pool_weights(bounds[None], 7, 7)
@@ -106,7 +104,10 @@ def visual_inputs(video, pts, indices, times, cfg, encoder, workers):
         return raw[0], quality
 
     try:
-        rows = list(ordered_map(embed, samples(), workers=workers))
+        for _, values, embedding in av.visual_rows(samples(), cfg, encode=embed, workers=workers):
+            visual.append(values)
+            if embedding is not None:
+                rows.append(embedding)
     finally:
         cap.release()
     tokens, quality = (np.stack(column) for column in zip(*rows))

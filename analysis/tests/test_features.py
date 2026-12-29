@@ -23,10 +23,12 @@ from analysis.features import (
     FeatureSequence,
     VideoMetadata,
     _cache_key,
+    _frame_features,
     _sampled_frame_indexes,
     cached_features,
     contextualize,
     extract_features,
+    visual_rows,
     feature_names,
     percentile_rank_values,
     probe_video,
@@ -234,6 +236,18 @@ class CacheIntegrityTests(unittest.TestCase):
 
 @unittest.skipUnless(cv2 is not None, "OpenCV is not available to the test interpreter")
 class RealFeatureExtractionTests(unittest.TestCase):
+    def test_default_visual_rows_match_sequential_motion_and_keep_source_keys(self):
+        config = FeatureConfig(resize_width=64, resize_height=36)
+        frames = np.random.default_rng(25).integers(256, size=(7, 96, 160, 3), dtype=np.uint8)
+        keys = [0, 4, 7, 15, 16, 20, 26]
+        rows = visual_rows(zip(keys, frames), config, encode=lambda k, frame: (k, int(frame[0, 0, 0])))
+        previous = None
+        for (key, values, extra), expected_key, frame in zip(rows, keys, frames, strict=True):
+            expected, previous = _frame_features(frame, previous, config)
+            self.assertEqual(key, expected_key)
+            self.assertEqual(extra, (key, frame[0, 0, 0]))
+            self.assertEqual(values.tobytes(), expected.tobytes())
+
     def make_video(self, path: Path) -> None:
         assert cv2 is not None
         writer = cv2.VideoWriter(

@@ -27,7 +27,7 @@ class OrderedMapTests(unittest.TestCase):
                 second.set()
             return i
 
-        results = ordered_map(job, items(), workers=2)
+        results = ordered_map(job, items())
         self.assertEqual(next(results), 0)
         self.assertLessEqual(len(seen), 4)
         self.assertEqual(list(results), list(range(1, 11)))

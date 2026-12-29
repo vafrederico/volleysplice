@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from analysis.frame_pipeline import ordered_map
+from analysis.frame_pipeline import DEFAULT_WORKERS, ordered_map
 from analysis.private_ledger import private_value
 from analysis.serving_side_ball_peaks import ticks
 
@@ -115,7 +115,7 @@ def _batches(frames, starts, use_player, centers_needed):
         yield pack()
 
 
-def extract(frames, starts, player, ball, *, centers_needed=None, workers=1):
+def extract(frames, starts, player, ball, *, centers_needed=None, workers=DEFAULT_WORKERS):
     def predict(job):
         kind, indices, images = job
         if kind == "player":
@@ -132,7 +132,7 @@ def extract(frames, starts, player, ball, *, centers_needed=None, workers=1):
     return maps, peaks
 
 
-def run(prepared, graphs, output, automatic=None, ball_windows=False, workers=1):
+def run(prepared, graphs, output, automatic=None, ball_windows=False, workers=DEFAULT_WORKERS):
     catalog = {r["id"]: r for r in json.loads(Path(private_value("private-reference-0228")).read_bytes())["records"]}
     tasks = json.loads((prepared / "tasks.json").read_bytes())
     output.mkdir(parents=True, exist_ok=True)
@@ -191,8 +191,8 @@ if __name__ == "__main__":
     for arg in ("prepared", "graphs", "output"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--automatic", type=Path, help="Compute only player grids at automatic rally starts")
-    parser.add_argument("--workers", type=int, default=2,
-                        help="CPU inference workers per recording (default 2, use 1 for serial execution)")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                        help="CPU inference workers per recording (default %(default)s, use 1 for serial execution)")
     parser.add_argument("--ball-windows", action="store_true",
                         help="Generate expanded ball peaks for reviewed starts plus any --automatic starts")
     run(**vars(parser.parse_args()))

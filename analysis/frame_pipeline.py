@@ -8,9 +8,10 @@ from typing import TypeVar
 
 T = TypeVar("T")
 R = TypeVar("R")
+DEFAULT_WORKERS = 2
 
 
-def ordered_map(fn: Callable[[T], R], items: Iterable[T], *, workers: int) -> Iterator[R]:
+def ordered_map(fn: Callable[[T], R], items: Iterable[T], *, workers: int = DEFAULT_WORKERS) -> Iterator[R]:
     """Read on the caller thread and retire results in input order.
 
     Keep temporal state and mutable codec buffers on the reader. Each input

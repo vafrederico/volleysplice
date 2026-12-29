@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from .frame_pipeline import DEFAULT_WORKERS, ordered_map
 from .config import (
     NOISE_NORMALIZED_AUDIO_FEATURE_SET,
     FeatureConfig,
@@ -385,13 +386,22 @@ def _frame_features(
     previous_gray: np.ndarray | None,
     config: FeatureConfig,
 ) -> tuple[np.ndarray, np.ndarray]:
+    resized, gray = _motion_input(frame, config)
+    return _motion_values(resized, gray, previous_gray, config), gray
+
+
+def _motion_input(frame, config):
     cv2 = _cv2()
     resized = cv2.resize(
         frame,
         (config.resize_width, config.resize_height),
         interpolation=cv2.INTER_AREA,
     )
-    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    return resized, cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+
+
+def _motion_values(resized, gray, previous_gray, config):
+    cv2 = _cv2()
     hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
     edges = cv2.Canny(gray, 60, 140)
     laplacian = cv2.Laplacian(gray, cv2.CV_32F)
@@ -560,7 +570,7 @@ def _frame_features(
             )
             values.extend(float(value) for value in residual_grid)
 
-    return np.asarray(values, dtype=np.float32), gray
+    return np.asarray(values, dtype=np.float32)
 
 
 def _rolling_mean(values: np.ndarray, window_samples: int, *, future: bool) -> np.ndarray:
@@ -1008,12 +1018,36 @@ def _audio_features_from_samples(
     return output
 
 
+def visual_rows(frames, config, *, encode=None, workers=DEFAULT_WORKERS):
+    """Stream (key, visual features, optional model output) in decode order.
+
+    Supply (key, BGR image) pairs. The reader establishes the motion history
+    before dispatch. An optional encode(key, image) runs on the same worker
+    as the visual features and may skip frames outside its own sample grid.
+    Use independently owned images when passing them to an encoder.
+    """
+    def samples():
+        previous = None
+        for key, frame in frames:
+            resized, gray = _motion_input(frame, config)
+            yield key, resized, gray, previous, frame if encode is not None else None
+            previous = gray
+
+    def process(sample):
+        key, resized, gray, previous, frame = sample
+        values = _motion_values(resized, gray, previous, config)
+        return key, values, encode(key, frame) if encode is not None else None
+
+    yield from ordered_map(process, samples(), workers=workers)
+
+
 def extract_features(
     path: str | Path,
     config: FeatureConfig,
     roi: tuple[float, float, float, float] | None = None,
     *,
     video_decoder: str = OPENCV_VIDEO_DECODER,
+    workers: int = DEFAULT_WORKERS,
 ) -> FeatureSequence:
     config.validate()
     if video_decoder not in VIDEO_DECODERS:
@@ -1026,22 +1060,10 @@ def extract_features(
             f"analysis_fps {config.analysis_fps:g} exceeds source FPS {metadata.fps:g}; "
             "normalize at a higher frame rate or lower analysis_fps"
         )
-    times: list[float] = []
-    rows: list[np.ndarray] = []
-    previous_gray: np.ndarray | None = None
-
-    def append(frame_index: int, frame: np.ndarray) -> None:
-        nonlocal previous_gray
-        timestamp = frame_index / metadata.fps
-        cropped = _crop_roi(frame, roi)
-        values, previous_gray = _frame_features(cropped, previous_gray, config)
-        times.append(timestamp)
-        rows.append(values)
-
-    if video_decoder == NVDEC_VIDEO_DECODER:
-        for frame_index, frame in _nvdec_frames(video_path, metadata, config.analysis_fps):
-            append(frame_index, frame)
-    else:
+    def frames():
+        if video_decoder == NVDEC_VIDEO_DECODER:
+            yield from _nvdec_frames(video_path, metadata, config.analysis_fps)
+            return
         capture = cv2.VideoCapture(str(video_path))
         if not capture.isOpened():
             raise VideoError(f"cannot open video: {video_path}")
@@ -1057,10 +1079,16 @@ def extract_features(
                 ok, frame = capture.retrieve()
                 if not ok or frame is None:
                     continue
-                append(frame_index - 1, frame)
+                yield frame_index - 1, frame
                 next_sample += 1.0 / config.analysis_fps
         finally:
             capture.release()
+
+    times, rows = [], []
+    cropped = ((index, _crop_roi(frame, roi)) for index, frame in frames())
+    for index, values, _ in visual_rows(cropped, config, workers=workers):
+        times.append(index / metadata.fps)
+        rows.append(values)
     if not rows:
         raise VideoError(f"video yielded no decodable frames: {video_path}")
     frame_names = _frame_feature_names(config)
@@ -1224,7 +1252,10 @@ def cached_features(
     *,
     content_sha256: str | None = None,
     video_decoder: str = OPENCV_VIDEO_DECODER,
+    workers: int = DEFAULT_WORKERS,
 ) -> FeatureSequence:
+    if workers < 1:
+        raise ValueError("workers must be positive")
     if video_decoder not in VIDEO_DECODERS:
         raise VideoError(f"unsupported video decoder: {video_decoder}")
     video_path = Path(video).expanduser().resolve()
@@ -1260,7 +1291,7 @@ def cached_features(
                 return cached_sequence
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             pass
-    sequence = extract_features(video_path, config, roi, video_decoder=video_decoder)
+    sequence = extract_features(video_path, config, roi, video_decoder=video_decoder, workers=workers)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{safe_id}-",
         suffix=".npz",
