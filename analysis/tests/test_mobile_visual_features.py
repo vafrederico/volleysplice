@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from analysis.mobile_visual_features import (MobileVisualError, align_mobile_features, normalize_roi,
-                                             preprocess_frame, regional_pool_weights, sample_selection, selected_frames,
+from analysis.mobile_visual_features import (MobileVisualError, RGB_MEAN, RGB_STD, align_mobile_features, normalize_roi,
+                                             preprocess_frame, preprocess_pixels, regional_pool_weights, sample_selection, selected_frames,
                                              load_mobile_visual_cache)
 
 
@@ -32,6 +32,35 @@ class Capture:
 
 
 class MobileVisualTests(unittest.TestCase):
+    def test_all_byte_values_use_the_original_float32_expression(self):
+        ramp = np.arange(256, dtype=np.uint8).reshape(16, 16)
+        rgb = np.stack((ramp, ramp.T, 255 - ramp), axis=-1)
+        values, _, _ = preprocess_frame(rgb[:, :, ::-1], input_size=16)
+        expected = (rgb.astype(np.float32) / 255. - RGB_MEAN) / RGB_STD
+        self.assertEqual(values.tobytes(), expected.transpose(2, 0, 1).tobytes())
+
+    def test_byte_staging_and_inference_match_rgb_first_reference(self):
+        import cv2
+        rng = np.random.default_rng(731)
+        for h, w in [(241, 427), (361, 221), (64, 64), (1, 71)]:
+            frame = rng.integers(0, 256, (h, 2*w, 3), dtype=np.uint8)[:, ::-1]
+            roi = (.25, 0, .5, 1)
+            crop = frame[:, round(w/2):round(1.5*w), ::-1]
+            scale = 224 / max(crop.shape[:2])
+            rh, rw = [max(1, round(dim*scale)) for dim in crop.shape[:2]]
+            rgb = cv2.resize(crop, (rw, rh), interpolation=cv2.INTER_LINEAR)
+            canvas = np.zeros((224, 224, 3), np.uint8)
+            top, left = (224-rh)//2, (224-rw)//2
+            canvas[top:top+rh, left:left+rw] = rgb
+            pixels, bounds, quality = preprocess_pixels(frame, roi)
+            tensor, box, q = preprocess_frame(frame, roi)
+            self.assertTrue(pixels.flags.c_contiguous and tensor.flags.c_contiguous)
+            np.testing.assert_array_equal(pixels, canvas.transpose(2, 0, 1))
+            expected = (canvas.astype(np.float32) / 255. - RGB_MEAN) / RGB_STD
+            self.assertEqual(tensor.tobytes(), expected.transpose(2, 0, 1).tobytes())
+            np.testing.assert_array_equal(bounds, box)
+            np.testing.assert_array_equal(quality, q)
+
     def test_native_roi_letterbox_and_bgr_normalization(self):
         frame = np.zeros((40, 80, 3), np.uint8)
         frame[:, 40:] = [10, 20, 30]

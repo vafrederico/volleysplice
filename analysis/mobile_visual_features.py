@@ -32,6 +32,8 @@ QUALITY_NAMES = ("content_fraction", "luminance_mean", "luminance_std", "laplaci
                  "clipped_pixel_fraction", "selected_pts_offset_seconds")
 RGB_MEAN = np.asarray((.485, .456, .406), np.float32)
 RGB_STD = np.asarray((.229, .224, .225), np.float32)
+# Evaluate the original float32 expression once for every RGB channel and byte.
+_NORMALIZED_RGB = (np.arange(256, dtype=np.float32)[:, None, None] / 255. - RGB_MEAN) / RGB_STD
 DECODER = "sequential-opencv-nearest-media-pts-v1"
 
 
@@ -98,12 +100,8 @@ def normalize_roi(roi: Any) -> tuple[float, float, float, float]:
     return values
 
 
-def preprocess_frame(frame: np.ndarray, roi: Any = None, input_size: int = 224) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """BGR uint8 -> normalized CHW, content box (left,top,right,bottom), quality.
-
-    Coordinates are normalized to the letterboxed input. Quality excludes padding.
-    The last quality field (PTS offset) is populated by the decoder later.
-    """
+def _prepare_rgb(frame: np.ndarray, roi: Any, input_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the RGB byte canvas, normalized content bounds and unpadded quality."""
     import cv2
     require(frame.ndim == 3 and frame.shape[2] == 3 and frame.dtype == np.uint8 and frame.size > 0,
             "expected nonempty BGR uint8 frame")
@@ -116,16 +114,36 @@ def preprocess_frame(frame: np.ndarray, roi: Any = None, input_size: int = 224) 
     crop = frame[y0:y1, x0:x1]
     scale = min(input_size / crop.shape[1], input_size / crop.shape[0])
     rw, rh = max(1, int(round(crop.shape[1] * scale))), max(1, int(round(crop.shape[0] * scale)))
-    rgb = cv2.resize(crop[:, :, ::-1], (rw, rh), interpolation=cv2.INTER_LINEAR)
+    # Linear interpolation acts on each channel independently. Swap channels
+    # after resizing to avoid copying the full source crop on every tick.
+    small = cv2.resize(crop, (rw, rh), interpolation=cv2.INTER_LINEAR)
     left, top = (input_size - rw) // 2, (input_size - rh) // 2
     canvas = np.zeros((input_size, input_size, 3), np.uint8)
-    canvas[top:top + rh, left:left + rw] = rgb
-    normalized = (canvas.astype(np.float32) / 255. - RGB_MEAN) / RGB_STD
+    rgb = canvas[top:top + rh, left:left + rw]
+    cv2.cvtColor(small, cv2.COLOR_BGR2RGB, dst=rgb)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.
     quality = np.asarray([rw * rh / input_size ** 2, gray.mean(), gray.std(),
                           cv2.Laplacian(gray, cv2.CV_32F).var(),
                           np.mean((gray <= 2 / 255.) | (gray >= 253 / 255.)), 0.], np.float32)
     box = np.asarray([left, top, left + rw, top + rh], np.float64) / input_size
+    return canvas, box, quality
+
+
+def preprocess_pixels(frame: np.ndarray, roi: Any = None, input_size: int = 224) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Unnormalized CHW RGB bytes for training caches, with the same box and quality as inference."""
+    canvas, box, quality = _prepare_rgb(frame, roi, input_size)
+    return np.ascontiguousarray(canvas.transpose(2, 0, 1)), box, quality
+
+
+def preprocess_frame(frame: np.ndarray, roi: Any = None, input_size: int = 224) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """BGR uint8 -> normalized CHW, content box (left,top,right,bottom), quality.
+
+    Coordinates are normalized to the letterboxed input. Quality excludes padding.
+    The last quality field (PTS offset) is populated by the decoder later.
+    """
+    import cv2
+    canvas, box, quality = _prepare_rgb(frame, roi, input_size)
+    normalized = cv2.LUT(canvas, _NORMALIZED_RGB)
     return np.ascontiguousarray(normalized.transpose(2, 0, 1)), box, quality
 
 

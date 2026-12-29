@@ -23,7 +23,7 @@ from . import features as av
 from . import mobile_visual_features as mobile
 from . import dinov2_embeddings as dino
 from .config import FeatureConfig, NOISE_NORMALIZED_AUDIO_FEATURE_SET
-from .distillation_image_inputs import uint8_from_normalized, teaching_indexes
+from .distillation_image_inputs import teaching_indexes
 from .neural_context_development import identity, read, write_immutable
 from .neural_generalization_inputs import require, verified
 from .schema import mask_for_times, Interval
@@ -194,7 +194,8 @@ def stage_record(plan_path, recording_id, *, root=ROOT):
             if av_needed:
                 values, previous = av._frame_features(av._crop_roi(frame, roi), previous, config)
                 visual.append(values)
-            rgb = dino.letterbox_frame(dino._crop_frame(frame, roi), 336)
+            if dino_needed or (mobile_needed and cursor % 2 == 0 and cursor//2 in teach_dest):
+                rgb = dino.letterbox_frame(dino._crop_frame(frame, roi), 336)
             if dino_needed:
                 rgb_buffer.append(rgb)
                 if len(rgb_buffer) == 128 or cursor+1 == len(times):
@@ -206,8 +207,7 @@ def stage_record(plan_path, recording_id, *, root=ROOT):
                     rgb_buffer = []
             if mobile_needed and cursor % 2 == 0:
                 mobile_index = cursor//2
-                values, box, current_quality = mobile.preprocess_frame(frame, source.get('roi'))
-                images[mobile_index] = uint8_from_normalized(values, mobile.RGB_MEAN, mobile.RGB_STD)
+                images[mobile_index], box, current_quality = mobile.preprocess_pixels(frame, source.get('roi'))
                 boxes[mobile_index], quality[mobile_index] = box, current_quality
                 quality[mobile_index, -1] = actual-mobile_times[mobile_index]
                 if mobile_index in teach_dest:

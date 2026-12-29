@@ -116,15 +116,15 @@ def prepare_record(record, entry, example, directory):
     try:
         for i, (_, frame, actual) in enumerate(mobile.selected_frames(capture, selected, pts, cv2.CAP_PROP_POS_MSEC)):
             require(hashlib.sha256(frame.tobytes()).hexdigest() == str(hashes[i]), 'Decoded pixels differ from original mobile input')
-            values, box, quality = mobile.preprocess_frame(frame, record.get('roi'))
+            pixels, box, quality = mobile.preprocess_pixels(frame, record.get('roi'))
             require(np.array_equal(quality[:5], cache.quality[i, :5]) and actual == cache.selected_presentation_times[i],
                     'Mobile quality or actual PTS changed')
-            images[i] = uint8_from_normalized(values, mobile.RGB_MEAN, mobile.RGB_STD)
+            images[i] = pixels
             boxes[i] = box
             if i in chosen:
                 roi = mobile.normalize_roi(record.get('roi'))
-                teacher = dino.preprocess_frames([frame], [roi], input_size=336)[0]
-                teachers[chosen[i]] = uint8_from_normalized(teacher, dino.IMAGENET_RGB_MEAN, dino.IMAGENET_RGB_STD)
+                teacher = dino.letterbox_frame(dino._crop_frame(frame, roi), 336)
+                teachers[chosen[i]] = teacher.transpose(2, 0, 1)
         images.flush()
         teachers.flush()
     finally:

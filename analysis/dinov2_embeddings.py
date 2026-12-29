@@ -174,16 +174,19 @@ def letterbox_frame(
     scale = min(input_size / width, input_size / height)
     resized_width = max(1, min(input_size, int(round(width * scale))))
     resized_height = max(1, min(input_size, int(round(height * scale))))
-    rgb = np.ascontiguousarray(cropped[:, :, ::-1])
     resized = cv2.resize(
-        rgb,
+        cropped,
         (resized_width, resized_height),
         interpolation=cv2.INTER_LINEAR,
     )
     canvas = np.zeros((input_size, input_size, 3), dtype=np.uint8)
     left = (input_size - resized_width) // 2
     top = (input_size - resized_height) // 2
-    canvas[top : top + resized_height, left : left + resized_width] = resized
+    content = canvas[top : top + resized_height, left : left + resized_width]
+    if resized.dtype == np.uint8:
+        cv2.cvtColor(resized, cv2.COLOR_BGR2RGB, dst=content)
+    else:
+        content[:] = resized[:, :, ::-1]
     return canvas
 
 
