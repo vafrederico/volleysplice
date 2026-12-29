@@ -91,8 +91,8 @@ Model documentation:
 - [`docs/model-ranking-metric.md`](docs/model-ranking-metric.md) — the `F1_padP_coreR` ranking and reporting metric
 
 Start new research with `python -m analysis research --video "$VIDEO"`.
-The [shared pipeline](docs/research/shared-analysis-pipeline.md) runs the default
-rally model and caches verified observations for reuse. See the
+The [shared pipeline](docs/research/shared-analysis-pipeline.md) chooses CPU or
+CUDA for the image encoder and caches verified observations for reuse. See the
 [Python guide](analysis/README.md) for training and evaluation and the
 [research index](docs/research/README.md) for experiment logs.
 

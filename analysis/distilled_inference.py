@@ -1,4 +1,4 @@
-"""Offline CPU benchmark for the shipped web rally graphs on a full-frame recording.
+"""Offline benchmark for the shipped web rally graphs on a full-frame recording.
 
 Run python -m analysis.distilled_inference --help. This measures Python and
 ONNX Runtime, including media decode, without modifying any saved predictions.
@@ -11,11 +11,12 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 
 import numpy as np
 
-from . import features as av, mobile_visual_features as mobile
+from . import devices, features as av, mobile_visual_features as mobile
 from .config import DEFAULT_RALLY_VARIANT, FeatureConfig, NOISE_NORMALIZED_AUDIO_FEATURE_SET
 from .decoder import decode_neural
 from .features import ABSOLUTE_FEATURE_NAMES, percentile_rank_values
@@ -52,11 +53,38 @@ def fused_inputs(times, ranked, embedding_times, tokens, quality, config):
 
 
 def cpu_session(path: Path):
-    import onnxruntime as ort
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+    return devices.onnx_session(path, "cpu")
+
+
+class _CudaEncoder:
+    """Reuse one fixed-shape graph. Never let two workers update its buffers at once."""
+
+    def __init__(self, path, *, capture):
+        import onnxruntime as ort
+
+        self.session = devices.onnx_session(path, "cuda", capture=capture)
+        self.lock = Lock()
+        self.binding = None
+        if capture:
+            with devices.cuda_operation("encoder buffer allocation"):
+                self.binding = self.session.io_binding()
+                self.inputs = {}
+                for item in self.session.get_inputs():
+                    value = ort.OrtValue.ortvalue_from_shape_and_type(item.shape, np.float32, "cuda", 0)
+                    self.inputs[item.name] = value
+                    self.binding.bind_ortvalue_input(item.name, value)
+                for output in self.session.get_outputs():
+                    self.binding.bind_output(output.name, "cuda")
+
+    def run(self, outputs, feeds):
+        with self.lock, devices.cuda_operation("encoder inference"):
+            if self.binding is None:
+                # Serial verification runs the ordinary CUDA graph without capture.
+                return self.session.run(outputs, feeds)
+            for name, value in self.inputs.items():
+                value.update_inplace(np.ascontiguousarray(feeds[name]))
+            self.session.run_with_iobinding(self.binding)
+            return self.binding.copy_outputs_to_cpu()
 
 
 def replay_temporal(session, fused):
@@ -139,13 +167,38 @@ class RallyResult:
         return {k: getattr(self, k) for k in ("times", "av", "tokens", "quality", "scores")}
 
 
-def predict(video: Path, variant: str, workers: int) -> RallyResult:
+def run_on_device(video, device, run):
+    def prefer_cuda():
+        # Startup outweighed the gain on short clips, and decoding dominated
+        # both 1080p60 runs. Stay within the measured 540p30 workload.
+        info = av._ffprobe_info(video)
+        pixels = (info.get("width") or 0) * (info.get("height") or 0)
+        return ((info.get("duration") or 0) >= 600 and 0 < pixels <= 960 * 540
+                and 0 < (info.get("fps") or 0) <= 30)
 
+    result, decision = devices.run_with_device(device, run, prefer_cuda=prefer_cuda)
+    result.report.update(decision, stages=dict(encoder=decision["device"], temporal="cpu",
+                                               audiovisual="cpu"))
+    return result
+
+
+def predict(video: Path, variant: str, workers: int, *, device="auto") -> RallyResult:
+    started = perf_counter()
+    result = run_on_device(video, device, lambda selected: predict_resolved(video, variant, workers, selected))
+    result.report["wallSeconds"] = perf_counter() - started
+    return result
+
+
+def predict_resolved(video: Path, variant: str, workers: int, device: str) -> RallyResult:
+    """Run after device selection so the caller can check its cache first."""
+    if device not in ("cpu", "cuda"):
+        raise ValueError("Expected a resolved device")
     if workers < 1:
         raise ValueError("workers must be positive")
     start = perf_counter()
     _, paths = verified_assets(variant)
-    encoder = cpu_session(paths["encoder"])
+    encoder = (_CudaEncoder(paths["encoder"], capture=workers > 1)
+               if device == "cuda" else cpu_session(paths["encoder"]))
     temporal = cpu_session(paths["temporal"])
     config = json.loads(paths["pipeline"].read_bytes())
     cfg = FeatureConfig(audio_feature_set=NOISE_NORMALIZED_AUDIO_FEATURE_SET)
@@ -191,8 +244,9 @@ def predict(video: Path, variant: str, workers: int) -> RallyResult:
     return result
 
 
-def benchmark(video: Path, variant: str = DEFAULT_RALLY_VARIANT, workers: int = DEFAULT_WORKERS) -> dict:
-    return predict(video, variant, workers).report
+def benchmark(video: Path, variant: str = DEFAULT_RALLY_VARIANT, workers: int = DEFAULT_WORKERS,
+              *, device="auto") -> dict:
+    return predict(video, variant, workers, device=device).report
 
 
 def main():
@@ -203,9 +257,9 @@ def main():
     add_research_arguments(parser)
     args = parser.parse_args()
     cv2.setNumThreads(1)
-    result = benchmark(args.video, args.variant, args.workers)
+    result = benchmark(args.video, args.variant, args.workers, device=args.device)
     if args.verify:
-        serial = benchmark(args.video, args.variant, 1)
+        serial = benchmark(args.video, args.variant, 1, device=result["device"])
         if result["sha256"] != serial["sha256"]:
             raise ValueError("Parallel results differ from serial execution")
         result["verifiedSerialSeconds"] = serial["seconds"]["total"]

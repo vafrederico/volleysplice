@@ -7,6 +7,7 @@ stay outside this checkout. The repository supplies the contact feature code.
 import argparse
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from copy import copy
 from functools import partial
 import importlib.util
 import json
@@ -19,7 +20,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
-from . import contact_pose as pose, replay_cache
+from . import contact_pose as pose, devices, features, replay_cache
 from .contact_motion import measure_slots
 from .contact_tracking_predict import _audio, _roster, _visual, _write
 from .replay_cpu import pose_model
@@ -184,9 +185,10 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
                                              initializer=cv2.setNumThreads, initargs=(1,))
             with worker as executor, frames as far_frames:
                 features = FeatureBlocks(executor) if executor is not None else None
-                arrays, peaks = _timed(times, "visual", cuda.visual, cap, count, step, times,
-                                       marks=marks, far=far, far_frames=far_frames,
-                                       workers=args.workers, features=features)
+                with devices.cuda_operation("Replay visual inference"):
+                    arrays, peaks = _timed(times, "visual", cuda.visual, cap, count, step, times,
+                                           marks=marks, far=far, far_frames=far_frames,
+                                           workers=args.workers, features=features)
                 if features is not None:
                     extra["paths"], extra["measurements"] = _timed(
                         times, "feature_wait", features.result
@@ -224,7 +226,8 @@ def _observations(release, args, cap, count, step, anchors, near, times, roster,
     if args.device == "cuda" and cuda is None:
         from .replay_cuda import ReplayCuda
 
-        cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT, cuda_ops=cuda_ops)
+        with devices.cuda_operation("Replay model setup"):
+            cuda = _timed(times, "model_setup", ReplayCuda, release.ROOT, cuda_ops=cuda_ops)
     data = _observe(release, args, cap, count, step, anchors, near, times, cuda)
     if args.cache:
         if "paths" not in data:
@@ -239,6 +242,29 @@ def _observations(release, args, cap, count, step, anchors, near, times, roster,
 
 
 def predict(release, args, cuda=None):
+    requested = getattr(args, "device", "auto")
+    if (cuda is not None or getattr(args, "cuda_ops", None) is not None
+            or getattr(args, "sixes_pass", "batch") != "batch"):
+        if requested == "cpu":
+            raise ValueError("CUDA-specific options cannot be used with CPU")
+        requested = "cuda"
+
+    def execute(device):
+        # Start from a fresh decoder and the appropriate cache on a retry.
+        resolved = copy(args)
+        resolved.device = device
+        return _predict(release, resolved, cuda)
+
+    def long_enough():
+        duration = features._ffprobe_info(args.video).get("duration")
+        return duration is None or duration >= 15
+
+    report, decision = devices.run_with_device(requested, execute, prefer_cuda=long_enough)
+    report.update(decision)
+    return report
+
+
+def _predict(release, args, cuda):
     times = {}
     start = perf_counter()
     roster = json.loads(args.roster.read_text(encoding="utf-8-sig"))
@@ -305,7 +331,7 @@ def main(argv=None):
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    devices.add_device_argument(parser)
     parser.add_argument("--cuda-ops", type=Path, help="trusted compiled replay CUDA operator library")
     parser.add_argument("--sixes-pass", choices=("batch", "archive", "linear"), default="batch",
                         help="CUDA sixes far view: release seeks, older planar CPU + seeks, or sequential")
@@ -314,8 +340,8 @@ def main(argv=None):
     if args.workers < 1:
         parser.error("--workers must be positive")
     if args.cuda_ops is not None:
-        if args.device != "cuda" or not args.cuda_ops.is_file():
-            parser.error("--cuda-ops requires --device cuda and a library file")
+        if args.device == "cpu" or not args.cuda_ops.is_file():
+            parser.error("--cuda-ops requires auto or cuda and a library file")
         args.cuda_ops = args.cuda_ops.resolve()
     if args.output.exists():
         parser.error("Choose a new output directory")
@@ -323,7 +349,7 @@ def main(argv=None):
     cv2.setNumThreads(1)
     release = _load_release(args.bundle.resolve(strict=True))
     report = predict(release, args)
-    report.update(device=args.device, elapsed=perf_counter() - start)
+    report.update(elapsed=perf_counter() - start)
     if args.verify:
         verify_outputs(args.verify, args.output)
         report["verified"] = True

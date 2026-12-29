@@ -20,9 +20,58 @@ python -m analysis research --video "$VIDEO"
 python -m analysis research --video "$VIDEO" --variant high-f1 --verify
 ~~~
 
-Maximum coverage and two CPU workers are the defaults. Use `--workers 1`
+Maximum coverage, automatic device selection and two CPU workers are the defaults. Use `--workers 1`
 for serial scheduling. Use `--no-cache` for a fresh pass without cache I/O.
 `python -m analysis.distilled_inference` remains an uncached benchmark.
+
+## Device selection
+
+`--device auto` is the default in research, the uncached benchmark and
+[Rally Replay](rally-replay-performance.md). Check `device` and
+`deviceReason` in the JSON for the actual choice. The policy uses the
+measurements below and checks the local runtime. It does not run a timing
+race on every video. Set `--device cpu` or `--device cuda` to pin the
+accelerated stages, or pass `device=` in Python. Pin the same backend for
+both sides of a reproducibility or accuracy comparison.
+
+* For rally detection, auto tries CUDA for the image encoder on videos
+  of at least ten minutes with at most 960 × 540 pixels per frame and
+  at most 30 fps. Missing dimensions, frame rate or duration select CPU.
+  The encoder uses FP32 without TF32 and reuses bound buffers through
+  CUDA graph capture. One worker runs ordinary calls. Frame decoding,
+  audiovisual features, the temporal model and the decoder stay on CPU.
+* For Replay, auto tries CUDA for pose and ball inference at 15 seconds
+  or longer. CUDA startup cost about five seconds on this host. The
+  separate far-court view for sixes still runs on CPU.
+
+On a fresh x86-64 Linux or Windows environment, `python -m analysis.setup_runtime`
+selects the CUDA wheel and CUDA 12 dependencies when a visible NVIDIA device
+is reported by `nvidia-smi`. Otherwise it installs the CPU requirements.
+The npm setup command uses this installer in its POSIX virtual environment.
+Existing environments retain their wheel family. To switch from CPU,
+use a fresh environment and install `analysis/requirements-cuda.txt`.
+The CPU and GPU wheels own overlapping files. Install just one.
+`python -m analysis doctor` reports whether the CUDA provider is advertised.
+The first inference checks whether the provider can actually start.
+Replay additionally needs the release dependencies, ONNX and CUDA PyTorch.
+
+Auto retries from the beginning on CPU if the accelerator fails. Explicit
+CUDA fails instead. Model integrity, invalid inputs, cache corruption and
+verification errors still stop the run. Device selection precedes cache
+lookup. CUDA entries require a GPU and driver fingerprint from `nvidia-smi`.
+CPU and CUDA can produce different floating-point scores or predictions.
+`--verify` compares the selected implementation to serial inference on
+the same backend, using ordinary CUDA calls as the reference for graph
+capture. A match does not establish cross-device equivalence.
+
+For new experiments use [run_with_device](../../analysis/devices.py)
+around a whole run. Let the callback receive the resolved device before
+opening decoders or caches. Pass a measured workload rule as `prefer_cuda`,
+keep retries inside the observation stage, and save only completed results.
+Use `onnx_session` for single-threaded sessions on the selected provider.
+Report the decision alongside the timings.
+
+## Reusing observations
 
 For a new downstream experiment, load the same result in Python.
 
@@ -90,6 +139,61 @@ overlaps the visual pass. Hashing the outputs and the optional verification
 run fall outside the total. Real-time speed is video duration divided by
 that total. The scope ends before serving direction, team switches, Replay
 contacts, playback and media export.
+
+## Device benchmarks
+
+Measurements used WSL, a Ryzen 9 5900X, an RTX 3080 and ONNX Runtime
+GPU 1.23.2 with two CPU workers for rally detection. The automatic rules
+are conservative defaults based on this host. A faster encoder alone
+does not guarantee a faster full pipeline.
+
+| Rally model stage | CPU | CUDA | CUDA with graph capture |
+| --- | ---: | ---: | ---: |
+| Maximum coverage image encoder, 90 frames | 446 ms | 203 ms | 101 ms |
+| Balanced image encoder, 90 frames | 454 ms | 205 ms | 101 ms |
+| Maximum coverage temporal model, 13 chunks | 18 ms | 29 ms | — |
+| Balanced temporal model, 13 chunks | 18 ms | 29 ms | — |
+
+The encoder benchmark used prepared images and the median of five
+passes after warmup. Captured and ordinary CUDA outputs matched exactly.
+Temporal measurements used five passes on synthetic inputs with the
+production chunk sizes. The GPU was slower on those smaller calls.
+
+| Rally detection input | CPU | CUDA encoder | Auto |
+| --- | ---: | ---: | --- |
+| 6m 49s, 540p30, Maximum coverage | 11.45 s | 11.78 s | CPU |
+| 10m, 540p30, Maximum coverage | 16.87 s | 16.27 s | CUDA |
+| 15m 04s, 1080p60 H.264, Maximum coverage | 67.31 s (13.44×) | 70.05 s (12.91×) | CPU |
+| 16m 19s, 1080p60 HEVC, Balanced | 133.73 s (7.32×) | 135.96 s (7.20×) | CPU |
+
+The first two rows use uncached model-to-decoder times, including media
+decode and model setup. The ten-minute row averages two runs per backend
+in CPU, CUDA, CUDA, CPU order. Other rows use one run per backend.
+The full-resolution rows use `wallSeconds` on a cache miss, including
+input hashing and cache writes. Original files were staged locally,
+verified against the catalog, and processed in full at about 60 fps.
+Network transfer is excluded. One other input failed the presentation
+timestamp coverage check and was excluded before timing.
+
+The original recordings spent 62.5 and 129.7 seconds respectively in the
+CPU visual pass, including sequential decoding. CUDA encoding saved no
+end-to-end time in these paired runs. A repeat with the final automatic
+policy took 66.87 and 140.18 seconds on CPU, including initial cache
+writes. The differences between backends are small relative to run-to-run
+variation. Reopening the verified results took 2.17 and 3.18 seconds.
+The two devices agreed on all 32 and 35 unpadded
+intervals. Maximum score differences were 0.00000766 and 0.00002087.
+These checks measure implementation parity, with no ground-truth ranking.
+
+Replay timings below start with an existing proxy and roster. They include
+loading the bundle, model setup, contacts and exports, with no observation
+cache or optional CUDA operators. The 36-second four-player run took
+20.56 seconds on CPU and 9.30 seconds with explicit CUDA. Auto selected
+CUDA and took 7.91 seconds. Auto on the full 6m 39s four-player and 10m
+eight-player proxies took 20.60 and 27.78 seconds, respectively. Both
+matched their archived CUDA events, tracks and ball peaks byte for byte.
+Comparing the four-player full recording to its CPU archive, all 66 action
+and actor pairs agreed. One event moved one frame and scores differed.
 
 ## Measured CPU results
 
@@ -191,4 +295,4 @@ and [uses normalization tables](../../prod/src/lib/on-device/neural-contract.ts)
 Android and iOS have their own decoder and worker lifetimes. Share test
 fixtures and model contracts across clients. Measure client performance
 on each target device before changing its runtime. The Python timings
-above do not measure browser, native app, GPU or training throughput.
+above do not measure browser, native app or training throughput.

@@ -7,11 +7,14 @@ for new work. From the repo root with FFmpeg and ffprobe on PATH, run
 
 ```bash
 npm run analysis:setup
+.venv/bin/python -m analysis doctor
 .venv/bin/python -m analysis research --video "$VIDEO"
 ```
 
-This runs the shipped Maximum coverage graphs on CPU and caches verified
-features and scores. Use `--variant high-f1` for Balanced, `--verify` for
+This runs the shipped Maximum coverage graphs with automatic device selection
+and caches verified features and scores. Use `--device cpu` or `--device cuda`
+to pin the image encoder. See the [selection rules and benchmarks](../docs/research/shared-analysis-pipeline.md#device-selection).
+Use `--variant high-f1` for Balanced, `--verify` for
 an additional serial check, or `--no-cache` to disable reads and writes.
 In Python, `analysis.research.analyze` returns arrays for further experiments.
 Use `analysis.features.visual_rows` for a different encoder and

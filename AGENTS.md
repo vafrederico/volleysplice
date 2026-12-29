@@ -37,7 +37,11 @@ For production rally observations use `python -m analysis research` or
 `analysis.research.analyze`. Reuse its verified features and scores for
 downstream experiments. For other models use `analysis.features.visual_rows`
 or `analysis.frame_pipeline.ordered_map` and the shared array cache where
-applicable. Keep sampling, precision, model identities and split rules explicit.
+applicable. Default new accelerator-capable paths to `--device auto` with
+`analysis.devices.run_with_device`. Benchmark the complete workload as well
+as its individual stages. Record the resolved backend and key caches by it.
+Pin the backend for reproducibility across machines and compare each backend
+with its own reference. Keep sampling, precision, model identities and split rules explicit.
 If a study needs a different path, document why in the study and reuse the
 compatible stages. Check new fast paths against serial execution and the
 previous implementation on the same backend before using their results.

@@ -183,6 +183,7 @@ class _Model:
                                             disabled_optimizers=disabled)
         if self.session.get_providers()[0] != provider[0]:
             raise RuntimeError("Replay CUDA requires the ONNX Runtime CUDA provider")
+        self.session.disable_fallback()
         self.io = self.session.io_binding()
         inp, = self.session.get_inputs()
         out = next(o for o in self.session.get_outputs() if o.name == output)

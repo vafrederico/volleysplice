@@ -12,6 +12,15 @@ Use the same constant-rate 960×540 proxy, aligned audio and roster as the
 release. The optional `--audio` replaces the embedded stream. Supply the paths
 through private local configuration. Each command needs a new output directory.
 
+By default `--device auto` selects the batched CUDA path for proxies of at
+least 15 seconds if the CUDA provider is available. It also tries CUDA
+when the duration probe is unavailable. Short clips use CPU to avoid
+model startup. A CUDA failure during setup or observation generation
+restarts from the original proxy with a CPU cache key. The JSON records
+`requestedDevice`, `device` and `deviceReason`. Explicit device choices
+stay pinned. Passing a CUDA library, an initialized runner, or a nondefault
+sixes mode requires CUDA. See the [device benchmarks](shared-analysis-pipeline.md#device-selection).
+
 ~~~sh
 python -m analysis.replay_inference --device cpu --workers 5 \
   --bundle "$BUNDLE" --video "$PROXY" --roster "$ROSTER" --output "$CPU_OUT"

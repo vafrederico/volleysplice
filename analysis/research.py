@@ -18,15 +18,16 @@ from .frame_pipeline import DEFAULT_WORKERS
 from .mobile_visual_features import canonical_sha256, sha256_file
 
 
-def _key(video: Path, variant: str) -> str:
+def _key(video: Path, variant: str, device: str) -> str:
     entry, _ = rally.verified_assets(variant)
-    sources = ("research", "array_cache", "distilled_inference", "frame_pipeline",
+    sources = ("research", "array_cache", "devices", "distilled_inference", "frame_pipeline",
                "features", "mobile_visual_features", "config", "decoder")
     return canonical_sha256({
         "source": sha256_file(video),
         "variant": variant,
         "assets": entry,
-        "runtime": array_cache.runtime_identity("cpu"),
+        "device": device,
+        "runtime": array_cache.runtime_identity(device),
         "code": {name: sha256_file(Path(__file__).with_name(name + ".py")) for name in sources},
     })
 
@@ -41,7 +42,7 @@ def _restore(arrays, variant):
 
 def analyze(video: str | Path, *, variant: str = DEFAULT_RALLY_VARIANT,
             workers: int = DEFAULT_WORKERS, cache_dir: str | Path | None = DEFAULT_RESEARCH_CACHE,
-            verify: bool = False) -> rally.RallyResult:
+            verify: bool = False, device: str = "auto") -> rally.RallyResult:
     """Return reusable 4 Hz AV and scores plus raw 2 Hz embeddings and quality.
 
     Cache only label-independent observations. No model sessions or media
@@ -53,18 +54,25 @@ def analyze(video: str | Path, *, variant: str = DEFAULT_RALLY_VARIANT,
     started = perf_counter()
     video = Path(video).expanduser().resolve(strict=True)
     before = video.stat()
+    result = rally.run_on_device(video, device, lambda selected: _analyze(
+        video, before, variant, workers, cache_dir, verify, selected))
+    result.report["wallSeconds"] = perf_counter() - started
+    return result
+
+
+def _analyze(video, before, variant, workers, cache_dir, verify, device):
     saved = None
     if cache_dir is not None:
         directory = Path(cache_dir).expanduser()
-        key = _key(video, variant)
+        key = _key(video, variant, device)
         saved = array_cache.load(directory, key)
 
     if saved is not None and not verify:
         result = _restore(saved, variant)
     else:
-        result = rally.predict(video, variant, workers)
+        result = rally.predict_resolved(video, variant, workers, device)
     if verify:
-        serial = rally.benchmark(video, variant, 1)
+        serial = rally.predict_resolved(video, variant, 1, device).report
         if result.report["sha256"] != serial["sha256"]:
             raise ValueError("Parallel results differ from serial execution")
         if saved is not None and _restore(saved, variant).report["sha256"] != serial["sha256"]:
@@ -80,5 +88,4 @@ def analyze(video: str | Path, *, variant: str = DEFAULT_RALLY_VARIANT,
         array_cache.save(directory, key, dict(result.arrays(), metadata=np.asarray(json.dumps(metadata))))
     result.report["cache"] = ("disabled" if cache_dir is None else "miss" if saved is None
                               else "verified" if verify else "hit")
-    result.report["wallSeconds"] = perf_counter() - started
     return result
