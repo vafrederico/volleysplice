@@ -3,13 +3,11 @@
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 import json
-import os
 from pathlib import Path
-import subprocess
 
 import numpy as np
 
-from . import array_cache
+from . import array_cache, devices
 
 
 def _digest(path):
@@ -23,9 +21,8 @@ def _digest(path):
 def _runtime(device):
     info = array_cache.runtime_identity(device)
     if device == "cuda":
-        info.extend([version("torch"), version("onnx"), os.environ.get("CUDA_VISIBLE_DEVICES"),
-                     subprocess.check_output(["nvidia-smi", "--query-gpu=name,driver_version",
-                                              "--format=csv,noheader"]).decode()])
+        with devices.cuda_operation("Replay CUDA dependencies"):
+            info.extend([version("torch"), version("onnx")])
     else:
         try:
             info.append(version("onnx"))
@@ -40,7 +37,7 @@ def observation_key(args, root, roster, *, cuda_ops=None):
 
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
                "contact_motion", "contact_landmarks", "replay_features", "replay_cuda",
-               "replay_cpu", "replay_inference", "replay_cache", "frame_pipeline", "array_cache"]
+               "replay_cpu", "replay_inference", "replay_cache", "frame_pipeline", "array_cache", "devices"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
     if _area_kernel is not None:
         from . import _replay_kernels

@@ -16,7 +16,10 @@ def runtime_identity(device):
     import cv2
     import onnxruntime as ort
 
-    return [device, platform.machine(), platform.processor(), platform.python_version(),
+    from .devices import cuda_identity
+
+    return [device, cuda_identity() if device == "cuda" else None,
+            platform.machine(), platform.processor(), platform.python_version(),
             np.__version__, cv2.getBuildInformation(), ort.__version__, ort.get_build_info(),
             *(subprocess.check_output([tool, "-version"]).decode(errors="replace")
               for tool in ("ffmpeg", "ffprobe"))]

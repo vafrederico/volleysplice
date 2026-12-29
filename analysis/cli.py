@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .artifacts import atomic_write_text
+from .devices import add_device_argument, cuda_provider_available
 from .config import (
     AUDIO_FEATURE_SETS,
     DEFAULT_RALLY_VARIANT,
@@ -65,6 +66,7 @@ def _default_cache() -> Path:
 def add_research_arguments(parser: argparse.ArgumentParser) -> None:
     from .frame_pipeline import DEFAULT_WORKERS
 
+    add_device_argument(parser)
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--variant", choices=("high-recall", "high-f1"), default=DEFAULT_RALLY_VARIANT)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="Frame workers. One also serializes audio.")
@@ -527,6 +529,7 @@ def _doctor() -> tuple[dict[str, Any], int]:
     required = all(item["available"] for item in dependencies.values())
     result = {
         "ready": bool(required),
+        "cudaProviderAvailable": dependencies["onnxruntime"]["available"] and cuda_provider_available(),
         "dependencies": dependencies,
         "note": "The research pipeline needs ONNX Runtime for inference and ffmpeg/ffprobe for media.",
     }
@@ -583,6 +586,7 @@ def run(argv: Sequence[str] | None = None) -> int:
 
             cv2.setNumThreads(1)
             result = analyze(arguments.video, variant=arguments.variant, workers=arguments.workers,
+                             device=arguments.device,
                              cache_dir=arguments.cache_dir, verify=arguments.verify)
             _json(result.report)
             return 0
