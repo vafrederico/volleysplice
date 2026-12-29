@@ -258,6 +258,9 @@ Each row then pulls the nearest row at `t - 2`, `t - 1`, `t`, `t + 1`, and `t + 
 
 ## Feature profiles and cache rules
 
+For new Python experiments, see [shared analysis and performance checks](docs/research/shared-analysis-pipeline.md)
+for the ordered CPU runner, byte and normalized image inputs, and a serial parity check on both production rally models.
+
 | Profile | Base / context | Contents | Status |
 | --- | ---: | --- | --- |
 | `court-motion-no-flow-v1` | 28 / 140 | Appearance + frame diff only (stored historically as `court-motion-flow-v1` with `use_optical_flow=false`) | Historical ablation |
