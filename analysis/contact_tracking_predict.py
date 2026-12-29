@@ -28,6 +28,8 @@ Requires ffmpeg on PATH, NumPy, SciPy, OpenCV and ONNX Runtime.
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -37,6 +39,11 @@ import numpy as np
 
 from .contact_audio import contact_features
 from .contact_pose import DualPoseDetector, PackedPoseDetector
+
+try:
+    from ._replay_kernels import resize_area as _area_kernel
+except ImportError:
+    _area_kernel = None
 
 
 def _roster(roster, count, step):
@@ -130,15 +137,15 @@ def _audio(path, ticks):
     return contact_features(pcm, ticks)
 
 
-def _visual(cap, detector, count, step, *, landmarks=None):
-    if landmarks is not None:
-        from .contact_landmarks import describe_frame
-
-    ticks = (count + step - 1) // step
+def _visual_arrays(ticks):
     boxes = np.zeros((ticks, 20, 5), np.float32)
     pose = np.zeros((ticks, 20, 17, 3), np.float32)
     crops = np.zeros((ticks, 20, 32, 16, 3), np.uint8)
     gray = np.empty((ticks, 144, 256), np.uint8)
+    return boxes, crops, gray, pose
+
+
+def _samples(cap, count, step):
     for frame in range(count):
         if not cap.grab():
             raise ValueError(f"Early end of video at frame {frame} of {count}")
@@ -149,21 +156,63 @@ def _visual(cap, detector, count, step, *, landmarks=None):
             raise ValueError(f"Failed to decode frame {frame}")
         if image.shape[:2] != (540, 960):
             image = cv2.resize(image, (960, 540), interpolation=cv2.INTER_AREA)
-        t = frame // step
-        small = cv2.resize(image, (256, 144), interpolation=cv2.INTER_AREA)
-        gray[t] = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        det, points = detector.detect(image)
-        n = min(20, len(det))
-        boxes[t, :n] = det[:n]
-        pose[t, :n] = points[:n]
-        if landmarks is not None:
-            landmarks[t] = describe_frame(image, boxes[t], pose[t])
-        for j, (x1, y1, x2, y2, _) in enumerate(det[:n].astype(int)):
-            if x1 < x2 and y1 < y2:
-                # Match the two resizes used in the appearance gallery.
-                patch = cv2.resize(image[y1:y2, x1:x2], (40, 80), interpolation=cv2.INTER_LINEAR)
-                crops[t, j] = cv2.resize(patch, (16, 32), interpolation=cv2.INTER_AREA)
-    return boxes, crops, gray, pose
+        yield image
+
+
+def _area_resize(image, output):
+    """Resize a proxy to the ball or motion grid, including strided inputs."""
+    if (_area_kernel is not None and image.shape == (540, 960, 3)
+            and image.dtype == np.uint8 and image.flags.c_contiguous and output.flags.c_contiguous):
+        _area_kernel(image, output)
+    else:
+        cv2.resize(image, (output.shape[1], output.shape[0]), dst=output, interpolation=cv2.INTER_AREA)
+
+
+def _store_gray(image, gray):
+    small = np.empty((144, 256, 3), np.uint8)
+    _area_resize(image, small)
+    cv2.cvtColor(small, cv2.COLOR_BGR2GRAY, dst=gray)
+
+
+def _store_detections(arrays, landmarks, t, image, det, points):
+    boxes, crops, _, pose = arrays
+    n = min(20, len(det))
+    boxes[t, :n] = det[:n]
+    pose[t, :n] = points[:n]
+    if landmarks is not None:
+        from .contact_landmarks import describe_frame
+
+        landmarks[t] = describe_frame(image, boxes[t], pose[t])
+    for j, (x1, y1, x2, y2, _) in enumerate(det[:n].astype(int)):
+        if x1 < x2 and y1 < y2:
+            # Match the two resizes used in the appearance gallery.
+            patch = cv2.resize(image[y1:y2, x1:x2], (40, 80), interpolation=cv2.INTER_LINEAR)
+            crops[t, j] = cv2.resize(patch, (16, 32), interpolation=cv2.INTER_AREA)
+
+
+def _visual(cap, detector, count, step, *, landmarks=None, workers=1):
+    arrays = _visual_arrays((count + step - 1) // step)
+
+    def process(t, image):
+        _store_gray(image, arrays[2][t])
+        _store_detections(arrays, landmarks, t, image, *detector.detect(image))
+
+    samples = enumerate(_samples(cap, count, step))
+    if workers == 1:
+        for t, image in samples:
+            process(t, image)
+    else:
+        # The reader owns the codec. Workers share the CPU sessions and write
+        # disjoint ticks. Bound queued images even on multi-hour recordings.
+        pending = deque()
+        with ThreadPoolExecutor(workers) as pool:
+            for t, image in samples:
+                pending.append(pool.submit(process, t, image))
+                if len(pending) >= 2 * workers:
+                    pending.popleft().result()
+            for future in pending:
+                future.result()
+    return arrays
 
 
 def _write(output, events, ids, tracks, players, step):
@@ -220,6 +269,7 @@ def main(argv=None):
     parser.add_argument("--far-zoom", action="store_true",
                         help="extra wide-model pass on the far court, requires far-side anchors")
     parser.add_argument("--threads", type=int, default=2, help="CPU threads per pose session")
+    parser.add_argument("--workers", type=int, default=1, help="concurrent CPU pose frames")
     parser.add_argument("--output", type=Path, required=True, help="output directory")
     args = parser.parse_args(argv)
     if bool(args.motion) != bool(args.actor) or bool(args.team) != bool(
@@ -240,8 +290,8 @@ def main(argv=None):
         parser.error("Supply --pose-wide and --pose-center together, or --pose-packed alone")
     if args.far_zoom and not args.pose_wide:
         parser.error("--far-zoom requires --pose-wide and --pose-center")
-    if args.threads < 1:
-        parser.error("--threads must be positive")
+    if args.threads < 1 or args.workers < 1:
+        parser.error("--threads and --workers must be positive")
     if args.output.exists() and not args.output.is_dir():
         parser.error("--output must be a directory")
     for name in ("events.jsonl", "tracks.npz"):
@@ -305,7 +355,7 @@ def main(argv=None):
                 args.pose_wide, args.pose_center, threads=args.threads, **options
             )
         audio = _audio(args.audio or args.video, len(valid))
-        visual_options = {}
+        visual_options = {} if args.workers == 1 else {"workers": args.workers}
         if args.landmarks:
             from .contact_landmarks import DESCRIPTOR_SHAPE
 

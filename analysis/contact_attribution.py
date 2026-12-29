@@ -6,6 +6,8 @@ roster. A missing observation is never a measurement of a zero-sized person.
 
 from __future__ import annotations
 
+from concurrent.futures import Future
+
 import numpy as np
 
 from .contact_decode import decode, proposals
@@ -43,10 +45,12 @@ def _normalize(x, mask):
     return v
 
 
-def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None):
-    """Scene and player features, optionally reusing the same detection trajectories."""
+def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None, measurements=None):
+    """Scene and player features, optionally sharing completed or pending trajectories."""
+    if gray is None and (trajectories is None or measurements is None):
+        raise ValueError("Missing gray frames require both trajectories and motion measurements")
     visible = valid[:, None] & (ids >= 0)
-    global_motion, local = extract_motion(gray, boxes, ids)
+    global_motion, local = extract_motion(gray, boxes, ids, measurements=measurements)
     local = _normalize(local, visible)
     local[..., 0] = visible
     scene = np.concatenate([_normalize(global_motion, valid), _normalize(audio, valid)], -1)
@@ -54,6 +58,10 @@ def features(gray, boxes, pose, audio, ids, valid, *, trajectories=None):
     skeleton = joint_features(boxes[t, slot], pose[t, slot])
     if trajectories is None:
         trajectories = trajectory_features(gray, boxes)
+    elif isinstance(trajectories, Future):
+        # The independent detector-slot calculation can run throughout
+        # roster tracking, motion extraction and skeleton normalization.
+        trajectories = trajectories.result()
     trajectory = trajectories[t, slot]
     x = np.concatenate([local, _normalize(skeleton, visible), _normalize(trajectory, visible)], -1)
     return scene, x
@@ -95,7 +103,8 @@ def actor_scores(session, x, prior, ticks):
     return result
 
 
-def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, pose, audio):
+def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, pose, audio,
+                   trajectories=None, measurements=None):
     """Build the shared track and feature grid for either temporal model pair."""
     if fps not in (30, 60) or not 2 <= len(players) <= 12:
         raise ValueError("Expected a roster of 2–12 players and a 30/60 fps recording")
@@ -104,7 +113,7 @@ def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, po
         n < 2
         or valid.shape != (n,)
         or valid.dtype != bool
-        or gray.shape != (n, 144, 256)
+        or (gray is not None and gray.shape != (n, 144, 256))
         or audio.shape != (n, 36)
         or pose.shape != (*boxes.shape[:2], 17, 3)
     ):
@@ -112,7 +121,8 @@ def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, po
     ids, tracks = predict_tracks(
         boxes, crops, anchors, len(players), near=near, max_gap=5, pad=0.05, formation_weight=0.20
     )
-    scene, x = features(gray, boxes, pose, audio, ids, valid)
+    scene, x = features(gray, boxes, pose, audio, ids, valid,
+                        trajectories=trajectories, measurements=measurements)
     return ids, tracks, scene, x
 
 

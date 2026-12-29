@@ -20,6 +20,10 @@ import numpy as np
 _INPUT = (1, 3, 384, 640)
 _OUTPUT = (1, 56, 5040)
 _DTYPES = {"tensor(float)": np.float32, "tensor(float16)": np.float16}
+# Match the original float32 divide followed by the model's input cast.
+# OpenCV can move the half-precision bit patterns through its uint16 kernels.
+_UNIT = np.arange(256, dtype=np.float32) / 255
+_HALF_BITS = _UNIT.astype(np.float16).view(np.uint16)
 
 
 def _validate_frame(frame: np.ndarray, dtype) -> None:
@@ -32,11 +36,7 @@ def _validate_frame(frame: np.ndarray, dtype) -> None:
 def preprocess(frame: np.ndarray, dtype=np.float32) -> np.ndarray:
     """Resize, center-pad with gray, and return contiguous NCHW RGB in [0, 1]."""
     _validate_frame(frame, dtype)
-    resized = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_LINEAR)
-    tensor = np.full(_INPUT, 114, dtype=np.float32)
-    tensor[0, :, 12:-12] = resized.transpose(2, 0, 1)[::-1]
-    tensor /= 255
-    return tensor.astype(dtype, copy=False)
+    return _tensor(frame, _INPUT[2:], (_View(0, 0, 960, 540, 12, 360),), dtype)
 
 
 def _nms(boxes: np.ndarray, threshold: float = .5, limit: int = 20) -> list[int]:
@@ -119,13 +119,17 @@ def _far_view(anchors):
 
 def _tensor(frame, size, views, dtype):
     height, width = size
-    tensor = np.full((1, 3, height, width), 114, np.float32)
+    table = _HALF_BITS if dtype == np.float16 else _UNIT
+    tensor = np.empty((1, 3, height, width), table.dtype)
+    if len(views) != 1 or views[0].rows != height:
+        tensor.fill(table[114])
     for view in views:
         region = frame[view.y:view.y + view.height, view.x:view.x + view.width]
         image = cv2.resize(region, (width, view.rows), interpolation=cv2.INTER_LINEAR)
-        tensor[0, :, view.top:view.top + view.rows] = image.transpose(2, 0, 1)[::-1]
-    tensor /= 255
-    return tensor.astype(dtype, copy=False)
+        planes = tensor[0, ::-1, view.top:view.top + view.rows]
+        for channel, plane in zip(cv2.split(image), planes):
+            cv2.LUT(channel, table, dst=plane)
+    return tensor.view(dtype)
 
 
 def preprocess_dual(frame: np.ndarray, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
@@ -248,19 +252,30 @@ def decode_packed(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
                   _decode_view(rows, _PACK_CENTER, _PACK_SIZE, True))
 
 
+def _cpu_options(threads, *, spin=False):
+    import onnxruntime as ort
+
+    if threads < 1:
+        raise ValueError("Expected a positive thread count")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "1" if spin else "0")
+    return options
+
+
 class _Runtime:
-    def __init__(self, model_path: str | Path, threads: int, size):
+    def __init__(self, model_path, threads: int, size):
         import onnxruntime as ort
 
-        if threads < 1:
-            raise ValueError("Expected a positive thread count")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        options.inter_op_num_threads = 1
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(
-            str(model_path), options, providers=["CPUExecutionProvider"]
-        )
+        # Replay can supply a session compiled for the local CPU. Keep the
+        # same input and output validation for either way of loading a model.
+        if hasattr(model_path, "get_inputs"):
+            self.session = model_path
+        else:
+            self.session = ort.InferenceSession(
+                str(model_path), _cpu_options(threads), providers=["CPUExecutionProvider"]
+            )
         inp, = self.session.get_inputs()
         out, = self.session.get_outputs()
         if (tuple(inp.shape) != (1, 3, *size) or tuple(out.shape) != _output_shape(size)

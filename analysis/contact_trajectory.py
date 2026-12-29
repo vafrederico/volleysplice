@@ -45,11 +45,14 @@ FIELDS = tuple(f"{s}_{v}" for s in SOURCE for v in POINT) + (
 TRAJECTORY_FEATURES = FIELDS
 
 
-def _stabilize(frames):
+def _stabilize(frames, origin=None):
     # Registration is unnecessary while the upper background stays still.
     # For shaken frames, use its translation only if doing so reduces error.
     n, h, w = frames.shape
     offsets = np.zeros((n, 2), "f")
+    if origin is not None:
+        # Continue the same float32 cumulative sum across a block boundary.
+        offsets[0] = origin
     for i in range(1, n):
         a, b = frames[i - 1, : h // 3], frames[i, : h // 3]
         err = cv.mean(cv.absdiff(a, b))[0]
@@ -66,10 +69,10 @@ def _stabilize(frames):
     return offsets.cumsum(axis=0)
 
 
-def _candidates(gray, boxes):
+def _candidates(gray, boxes, camera=None):
     n, h, w = gray.shape
     scale = 960 / w
-    cam = _stabilize(gray)
+    cam = _stabilize(gray) if camera is None else camera
     allpeaks = np.zeros((n, K * 5, 3), "f")
     small = 3
     large = 5
@@ -314,12 +317,13 @@ def _attributes(peaks, cam, boxes):
     return output
 
 
-def trajectory_features(gray: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+def trajectory_features(gray: np.ndarray, boxes: np.ndarray, *, camera=None) -> np.ndarray:
     """Return float32 [T,S,48] in TRAJECTORY_FEATURES order.
 
     Supply 10 Hz uint8 [T,144,256] grayscale frames and [T,S,5] detections
     in 960x540 xyxy pixels plus confidence. S indexes detections within a
-    frame, so no stable tracking order is required. Missing and invalid
+    frame, so no stable tracking order is required. Pass the corresponding
+    _stabilize offsets when processing a block of a longer clip. Missing and invalid
     boxes get zero features. The caller owns the inputs.
     """
     if (
@@ -341,5 +345,5 @@ def trajectory_features(gray: np.ndarray, boxes: np.ndarray) -> np.ndarray:
         & (boxes[..., 3] > boxes[..., 1])
     )
     boxes = np.where(valid[..., None], boxes, 0)
-    peaks, offsets = _candidates(gray, boxes)
+    peaks, offsets = _candidates(gray, boxes, camera)
     return _attributes(peaks, offsets, boxes)

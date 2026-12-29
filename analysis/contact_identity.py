@@ -11,36 +11,45 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .contact_roster import Anchor, _anchor_matches, _hist, _smooth, _track_links
+from .contact_roster import Anchor, _anchor_matches, _hist, _kernels, _smooth, _track_links, _typed_links
 
 
 def _unit(x):
     return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-6)
 
 
+def _histograms(pixels):
+    hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    if _kernels is not None:
+        return _kernels.histograms(hsv, gray)
+    weights = np.tile([1, 2, 3, 4, 5, 5, 4, 3, 2, 1], 7)
+    h, s, v = np.moveaxis(hsv, -1, 0)
+    color = np.where((s < 57) | (v < 54), v // 43, 6 + (h + 7) % 180 // 15)
+    gray = gray.reshape(-1, 7, 10).astype(np.int16)
+    # Local contrast is useful on striped or patterned uniforms.
+    grad = np.abs(np.diff(gray, axis=2, prepend=gray[:, :, :1]))
+    grad += np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    return np.concatenate([
+        .78 * _hist(color, weights, 18),
+        .55 * _hist(v // 32, weights, 8),
+        .30 * _hist(np.minimum(grad.reshape(-1, 70) // 18, 5), weights, 6),
+    ], axis=1)
+
+
 def _appearance(crops, valid):
     """Hellinger descriptors for shirt, shorts, legs and shoes including texture."""
     # Distinguish shorts from legs even when teammates wear identical tops.
-    weights = np.tile([1, 2, 3, 4, 5, 5, 4, 3, 2, 1], 7)
     regions = np.array([5, 11, 16, 23])[:, None] + np.arange(7)
     region_weights = np.sqrt(np.array([.34, .26, .26, .14], np.float32))
     result = np.zeros((valid.size, 4 * 32), np.float32)
     ids = np.flatnonzero(valid)
     for start in range(0, len(ids), 1024):
         batch = ids[start:start + 1024]
-        pixels = crops[np.unravel_index(batch, valid.shape)][:, regions, 3:13].reshape(-1, 70, 3)
-        hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
-        h, s, v = np.moveaxis(hsv, -1, 0)
-        color = np.where((s < 57) | (v < 54), v // 43, 6 + (h + 7) % 180 // 15)
-        gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY).reshape(-1, 7, 10).astype(np.int16)
-        # Local contrast is useful on striped or patterned uniforms.
-        grad = np.abs(np.diff(gray, axis=2, prepend=gray[:, :, :1]))
-        grad += np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
-        desc = np.concatenate([
-            .78 * _hist(color, weights, 18),
-            .55 * _hist(v // 32, weights, 8),
-            .30 * _hist(np.minimum(grad.reshape(-1, 70) // 18, 5), weights, 6),
-        ], axis=1)
+        # Gather just the four patches, including their overlapping rows.
+        tick, slot = np.unravel_index(batch[:, None, None], valid.shape)
+        pixels = crops[tick, slot, regions, 3:13].reshape(-1, 70, 3)
+        desc = _histograms(pixels)
         result[batch] = (desc.reshape(-1, 4, 32) * region_weights[None, :, None]).reshape(-1, 128)
     return result.reshape(*valid.shape, -1)
 
@@ -110,6 +119,9 @@ def _gallery_cost(appearance, embeddings, refs, near, valid):
 
 def _assign(cost, boxes, links, near):
     """Bidirectional one-to-one matching, carrying short gaps across occlusion."""
+    if (_kernels is not None and cost.dtype == boxes.dtype == np.float32
+            and near.dtype == np.bool_ and _typed_links(links)):
+        return _kernels.assign(cost, boxes, links, near)
     n, slots, players = cost.shape
     previous, following, past, future = links
     out = np.full((n, players), -1, np.int32)

@@ -64,6 +64,33 @@ class ContactTrackingPredictTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cli._audio("aligned.wav", 16)
 
+    def test_parallel_visual_preserves_tick_order_landmarks_and_partial_tail(self):
+        class Detector:
+            def detect(self, image):
+                x = int(image[0, 0, 0])
+                return (np.float32([[x, 3, x + 40, 78, .8]]),
+                        np.full((1, 17, 3), x, np.float32))
+
+        def extract(workers):
+            cap = Mock()
+            cap.retrieve.side_effect = [(True, np.full((54, 96, 3), i, np.uint8)) for i in range(9)]
+            marks = np.empty((9, 20, 7, 13), np.float32)
+            arrays = cli._visual(cap, Detector(), 50, 6, landmarks=marks, workers=workers)
+            self.assertEqual(cap.grab.call_count, 50)
+            self.assertEqual(cap.retrieve.call_count, 9)
+            return (*arrays, marks)
+
+        for serial, parallel in zip(extract(1), extract(3)):
+            np.testing.assert_array_equal(serial, parallel)
+
+    def test_parallel_visual_propagates_failed_last_tick(self):
+        cap = Mock()
+        cap.retrieve.return_value = True, np.zeros((540, 960, 3), np.uint8)
+        detector = Mock()
+        detector.detect.side_effect = RuntimeError("inference failed")
+        with self.assertRaisesRegex(RuntimeError, "inference failed"):
+            cli._visual(cap, detector, 2, 3, workers=2)
+
     def test_existing_outputs_survive_and_new_file_is_rolled_back(self):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)

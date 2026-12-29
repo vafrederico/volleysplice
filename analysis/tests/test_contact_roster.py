@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from analysis.contact_roster import match_roster
+from analysis.contact_roster import _track_links, match_roster
 
 
 class ContactRosterTests(unittest.TestCase):
@@ -24,6 +24,22 @@ class ContactRosterTests(unittest.TestCase):
         np.testing.assert_array_equal(result[:, 0], np.arange(12) % 3)
         np.testing.assert_array_equal(result[:, 1], (np.arange(12) + 1) % 3)
         np.testing.assert_array_equal(result[:, 2], -1)
+
+    def test_both_link_directions_across_partial_final_block(self):
+        n = 516
+        boxes = np.tile(np.float32([50, 100, 80, 200, .9]), (n, 3, 1))
+        order = (np.arange(3)[None] - np.arange(n)[:, None]) % 3
+        appearance = np.eye(3, dtype=np.float32)[order]
+        valid = np.ones((n, 3), bool)
+        valid[512] = False
+        prev, following, past, future = _track_links(boxes, valid, appearance)
+        good = np.flatnonzero(valid[1:, 0] & valid[:-1, 0])
+        np.testing.assert_array_equal(following[good], np.tile([1, 2, 0], (len(good), 1)))
+        np.testing.assert_array_equal(prev[good + 1], np.tile([2, 0, 1], (len(good), 1)))
+        np.testing.assert_array_equal(future[good], np.float32(.91))
+        np.testing.assert_array_equal(past[good + 1], np.float32(.91))
+        np.testing.assert_array_equal(future[[511, 512, -1]], 0)
+        np.testing.assert_array_equal(past[[0, 512, 513]], 0)
 
     def test_missing_detection_and_tiny_distant_spectator(self):
         self.boxes[3, 0] = 0

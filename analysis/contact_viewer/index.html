@@ -10,7 +10,10 @@
 <body>
 <header>
   <h1 class="brand"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M1 5h7l7 15-3.5 7zM13 5h7l-3.5 8zM25 5h7L21 27h-7z"/></svg>VolleyCut<span class="scope">Rally replay</span></h1>
-  <select id="source" aria-label="Video"></select>
+  <div id="library">
+    <select id="videoGroup" aria-label="Video group" title="Filter videos by group" hidden></select>
+    <select id="source" aria-label="Video"></select>
+  </div>
   <button id="help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" data-icon="keys"></button>
 </header>
 <main>
@@ -23,6 +26,7 @@
         <g id="trace"></g>
         <g id="ring"><circle r="16" stroke="#111" stroke-width="5"/><circle r="16" stroke="#f6ff55" stroke-width="3"/></g>
       </svg>
+      <div id="loading" role="status" hidden>Loading replay…</div>
       <div id="error" role="alert" hidden></div>
     </div>
     <div id="scrub"><div id="segments"></div><input id="time" aria-label="Video position" type="range" min="0" step="1"></div>

@@ -33,6 +33,26 @@ class LandmarkTests(unittest.TestCase):
             self.crops[t, j] = self.frame[275, 600]
         self.anchors = [(0, p, self.boxes[0, p, :4]) for p in range(2)]
 
+    def test_stripes_match_interleaved_pixels_and_numpy_percentiles(self):
+        crops = np.random.default_rng(37).integers(256, size=(512, 32, 16, 3), dtype=np.uint8)
+        crops[1], crops[2] = 0, 255
+        for batch in (crops[:1], crops[::3], crops):
+            pixels = batch[:, 2:32, 5:11].reshape(len(batch), 6, 5, 6, 3).astype(np.float32)
+            b, g, r = np.moveaxis(pixels, -1, 0)
+            v = (b + g + r) / 3
+            a = np.stack([v / 38, (r - g) / 7, (b - g) / 7], axis=-1)
+            low, high = np.percentile(v, [20, 80], axis=(2, 3)) / 40
+            reference = np.concatenate([
+                a.mean((2, 3)), a.std((2, 3)) * .7,
+                low[..., None], high[..., None],
+                np.abs(np.diff(v, axis=2)).mean((2, 3))[..., None] / 20,
+                np.abs(np.diff(v, axis=3)).mean((2, 3))[..., None] / 20,
+            ], -1).reshape(len(batch), 60)
+            actual = lm._stripes(batch)
+            self.assertEqual(actual.shape, reference.shape)
+            self.assertEqual(actual.dtype, reference.dtype)
+            self.assertEqual(actual.tobytes(), reference.tobytes())
+
     def test_stream_shape_order_and_padding(self):
         out = np.empty((6, 3, 7, 13), np.float32)
         data = lm.extract((self.frame for _ in range(6)), self.boxes, self.pose, out=out)

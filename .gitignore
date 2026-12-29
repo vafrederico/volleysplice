@@ -9,6 +9,8 @@
 /.venv
 __pycache__/
 *.py[cod]
+/analysis/_replay_kernels.c
+/analysis/_replay_kernels*.so
 
 # Local configuration
 .env*
