@@ -676,6 +676,34 @@ def _decode_audio_samples(
     return samples, True
 
 
+def audio_on_grid(video, metadata, times, config):
+    """Place audio on the same media timeline as the sampled video frames."""
+    pcm, available = _decode_audio_samples(video, metadata, config.audio_sample_rate)
+    origin, shift = 0., 0
+    if available:
+        probe = ["ffprobe", "-v", "error", "-select_streams", "a:0"]
+        command = [*probe, "-show_entries", "stream=start_time,sample_rate", "-of", "json", str(video)]
+        rows = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)["streams"]
+        if not rows:
+            raise VideoError("Audio decoder and stream inventory disagree")
+        origin = float(rows[0].get("start_time", 0.))
+        if not np.isfinite(origin) or abs(origin) > .25:
+            raise VideoError("Audio origin needs separate qualification")
+        command = [*probe, "-read_intervals", "%+0.2", "-show_frames", "-show_entries",
+                   "frame=best_effort_timestamp_time", "-of", "json", str(video)]
+        frames = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)["frames"]
+        if not frames or not abs(float(frames[0]["best_effort_timestamp_time"])-origin) <= 1/float(rows[0]["sample_rate"]):
+            raise VideoError("Decoded audio origin differs from stream")
+        shift = int(round(origin * config.audio_sample_rate))
+        if shift > 0:
+            pcm = np.concatenate((np.zeros(shift, np.float32), pcm))
+        elif shift < 0:
+            pcm = pcm[-shift:]
+    values = _audio_features_from_samples(np.ascontiguousarray(pcm, np.float32), times, config, available=available)
+    return values, {"available": available, "originSeconds": origin, "alignmentSamples": shift,
+                    "sampleRate": config.audio_sample_rate, "formulaUnchanged": True}
+
+
 def _sampled_frame_indexes(metadata: VideoMetadata, analysis_fps: float) -> list[int]:
     """Reproduce the historical OpenCV nearest-frame sampling contract."""
 

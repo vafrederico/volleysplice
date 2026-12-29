@@ -90,7 +90,11 @@ Model documentation:
 - [`MODELS.md`](MODELS.md) — trained artifacts, lineage, comparisons, and status
 - [`docs/model-ranking-metric.md`](docs/model-ranking-metric.md) — the `F1_padP_coreR` ranking and reporting metric
 
-Python commands for feature extraction, training, inference, and evaluation are in [`analysis/README.md`](analysis/README.md). Experiment logs live under [`docs/research/`](docs/research/).
+Start new research with `python -m analysis research --video "$VIDEO"`.
+The [shared pipeline](docs/research/shared-analysis-pipeline.md) runs the default
+rally model and caches verified observations for reuse. See the
+[Python guide](analysis/README.md) for training and evaluation and the
+[research index](docs/research/README.md) for experiment logs.
 
 ## Verification
 

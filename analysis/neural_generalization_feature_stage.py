@@ -14,12 +14,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
 import time
 
 import numpy as np
 
 from . import features as av
+from .features import audio_on_grid
 from . import mobile_visual_features as mobile
 from . import dinov2_embeddings as dino
 from .config import FeatureConfig, NOISE_NORMALIZED_AUDIO_FEATURE_SET
@@ -70,31 +70,6 @@ def verify_plan(path):
 
 def pts_selection(pts, duration, frequency):
     return mobile.sample_selection(pts, duration, frequency)
-
-
-def audio_on_grid(video, metadata, times, config):
-    pcm, available = av._decode_audio_samples(video, metadata, config.audio_sample_rate)
-    origin, shift = 0., 0
-    if available:
-        command = ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
-                   'stream=start_time,sample_rate', '-of', 'json', str(video)]
-        rows = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)['streams']
-        require(rows, 'Audio decoder and stream inventory disagree')
-        origin = float(rows[0].get('start_time', 0.))
-        require(np.isfinite(origin) and abs(origin) <= .25, 'Audio origin needs separate qualification')
-        command = ['ffprobe', '-v', 'error', '-read_intervals', '%+0.2', '-select_streams', 'a:0',
-                   '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', str(video)]
-        frames = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)['frames']
-        require(frames and abs(float(frames[0]['best_effort_timestamp_time'])-origin)
-                <= 1/float(rows[0]['sample_rate']), 'Decoded audio origin differs from stream')
-        shift = int(round(origin*config.audio_sample_rate))
-        if shift > 0:
-            pcm = np.concatenate((np.zeros(shift, np.float32), pcm))
-        elif shift < 0:
-            pcm = pcm[-shift:]
-    values = av._audio_features_from_samples(np.ascontiguousarray(pcm, np.float32), times, config, available=available)
-    return values, {'available': available, 'originSeconds': origin, 'alignmentSamples': shift,
-                    'sampleRate': config.audio_sample_rate, 'formulaUnchanged': True}
 
 
 def stage_record(plan_path, recording_id, *, root=ROOT):

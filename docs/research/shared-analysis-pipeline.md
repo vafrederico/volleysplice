@@ -1,27 +1,76 @@
 # Shared analysis for new experiments
 
-Reuse the decoder, frame preparation and scheduling where inputs agree.
+This is the default for new research. Reuse decoding, frame preparation,
+bounded scheduling and verified storage wherever inputs agree.
 Each model still owns its timestamp policy, tensor contract, numerical
 precision and decoder. A useful test for sharing a stage is whether replacing
 it preserves the exact tensors entering the next stage on the same backend.
 
-## Running the production rally graphs offline
+## Start here
 
 Use a full-frame recording with a zero-origin video timeline, one presentation
-timestamp per display frame, and sufficient coverage at 4 Hz. Use the research
-environment with NumPy, OpenCV, FFmpeg, ffprobe, ONNX Runtime and the
-[private research ledger](private-research-ledger.md) configured. Run from
-the repository root.
+timestamp per display frame, and sufficient coverage at 4 Hz. Install
+FFmpeg and ffprobe, then run `npm run analysis:setup` and activate the
+environment. Resolve private inputs from the [ledger](private-research-ledger.md)
+or ignored local configuration. The public model on an explicitly supplied
+video requires no training dataset. Run from the repository root.
 
 ~~~sh
-python -m analysis.distilled_inference --video "$VIDEO" --variant high-recall --workers 2 --verify
-python -m analysis.distilled_inference --video "$VIDEO" --variant high-f1 --workers 2 --verify
+python -m analysis research --video "$VIDEO"
+python -m analysis research --video "$VIDEO" --variant high-f1 --verify
 ~~~
+
+Maximum coverage and two CPU workers are the defaults. Use `--workers 1`
+for serial scheduling. Use `--no-cache` for a fresh pass without cache I/O.
+`python -m analysis.distilled_inference` remains an uncached benchmark.
+
+For a new downstream experiment, load the same result in Python.
+
+~~~python
+import os
+from analysis.research import analyze
+
+run = analyze(os.environ["VIDEO"])
+times, audiovisual, scores = run.times, run.av, run.scores
+image_times, tokens, quality = times[::2], run.tokens, run.quality
+original = run.decode()
+candidate = run.decode(enter=0.35)
+~~~
+
+The [research API](../../analysis/research.py) exposes 104 audiovisual
+features and four probabilities per 4 Hz tick. It also returns the raw
+encoder tokens and quality at 2 Hz. `decode` applies overrides to a copy
+of the selected decoder settings. Supply `valid=` with a boolean mask on
+the 4 Hz grid to split decoding at ignored intervals. Model selection
+still follows the [ranking protocol](../model-ranking-metric.md).
+
+The default cache is under the ignored `data/features/research` directory.
+Set `--cache-dir` or `cache_dir=` to reuse a private location across
+worktrees. In Python, `cache_dir=None` disables I/O. Entries include no
+video frames or labels. Keep them private. A hit verifies the source bytes,
+selected model assets, code, runtime and array checksum. A corrupt entry
+raises an error. A changed input or implementation creates a different key.
+Decoder overrides reuse the saved scores. The report distinguishes a
+cache hit from fresh inference and reports `wallSeconds` including checks,
+cache I/O and any requested verification.
+
+For another encoder, supply an iterable of `(key, BGR frame)` pairs to
+`analysis.features.visual_rows(frames, config, encode=encoder)`. The optional
+`encoder(key, frame)` can return `None` outside its sampling grid. The
+iterator returns `(key, visual_features, encoder_output)` in input order.
+For models with different inputs use `analysis.frame_pipeline.ordered_map`
+on independent work. Both paths bound the queue and support `workers=1`.
+Use [array_cache](../../analysis/array_cache.py) to atomically save and
+check arrays against a study-specific key. Include the input, code, model
+and runtime identities described below.
+
+## Running the production rally graphs offline
 
 The [runner](../../analysis/distilled_inference.py) checks the shipped web
 encoder, temporal graph and pipeline against their manifest. It uses one
-sequential video decoder, computes motion in display order at 4 Hz, and
-sends the even ticks to the encoder at 2 Hz. Audio runs concurrently.
+sequential video decoder. The reader pairs adjacent motion frames in
+display order at 4 Hz. Workers compute visual features and send the even
+ticks to the encoder at 2 Hz. Audio runs concurrently.
 The independent [browser evaluator](../../scripts/evaluate-distilled-large-browser.py)
 uses the same Python ranking, feature fusion, and temporal replay routines.
 The web contract rounds embeddings through FP16. Native FP32 embeddings
@@ -29,7 +78,8 @@ and the other variant's tokens require separate comparisons.
 
 The JSON result contains timings and SHA-256 digests of times, raw encoder
 tokens, quality, audiovisual features, fused inputs, scores and unpadded
-ranges. `--verify` repeats the run with one worker and fails on a mismatch.
+ranges. `--verify` executes fresh parallel and serial passes and compares
+both with any saved entry. A mismatch prevents cache publication.
 That checks scheduling. For an algorithm change, compare against saved
 digests from the previous revision too. Keep receipts private.
 
@@ -57,13 +107,15 @@ The recording supplies no ground truth for judging rally quality.
 | Faster image preparation and two encoder workers | 16.57 s | 16.69 s |
 | Also overlap audio | 15.66 s | 15.57 s |
 | Also batch audio operations | 13.92 s (29.4×) | 13.86 s (29.5×) |
-| Final speedup over control | 1.82× | 1.82× |
+| Shared motion and encoder workers | 11.34 s (36.1×) | 11.29 s (36.2×) |
+| Final speedup over control | 2.24× | 2.23× |
 
 All seven digests matched within each variant across those runs, covering
 818 encoder samples and 1,636 scoring ticks. The final code also passed its
-serial verification for each variant. About 13.1 to 13.2 seconds remain in
-the combined decode, visual feature and encoder stage. Profile these
-separately before spending time on the temporal graph.
+serial verification for each variant. Loading a verified result for
+another experiment took 0.46 s and 0.52 s respectively on local storage.
+Those cache hits include source hashing and exclude inference. Most fresh
+work remains in video decode, visual features and the encoder.
 
 ### Where the savings come from
 

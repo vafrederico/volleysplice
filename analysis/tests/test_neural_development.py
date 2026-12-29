@@ -51,7 +51,7 @@ class NeuralDevelopmentDataTests(unittest.TestCase):
         scores[[116, 120, 121], 1] = [1., .65, .65]
         scores[[143, 144], 2] = [.75, 1.]
         settings = dict(smoothing=.5, enter=.5, minimum=1., boundary=True)
-        with patch("analysis.neural_development.decode_probabilities", side_effect=[
+        with patch("analysis.decoder.decode_probabilities", side_effect=[
             ([], None), ([Interval(30.5, 35.)], None),
         ]):
             self.assertEqual(decode(row, scores, settings), [Interval(29.99, 35.75)])

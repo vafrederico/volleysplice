@@ -50,5 +50,5 @@ class DistilledInferenceTests(unittest.TestCase):
             (root / "recall").mkdir()
             (root / "recall/encoder.onnx").write_bytes(b"changed")
             with patch.object(inference, "MODELS", root), self.assertRaisesRegex(ValueError, "Incorrect encoder"):
-                inference.load_graphs("high-recall")
+                inference.predict(Path("unused"), "high-recall", 2)
             session.assert_not_called()

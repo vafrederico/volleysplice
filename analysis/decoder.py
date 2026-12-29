@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .config import DecoderConfig
+from .schema import Interval
 
 
 @dataclass(frozen=True)
@@ -115,3 +116,38 @@ def decode_probabilities(
         confidence = float(np.mean(smoothed[start_index:end_index]))
         intervals.append(DecodedInterval(start=start, end=end, confidence=confidence))
     return intervals, smoothed
+
+
+def decode_neural(timeline: np.ndarray, valid: np.ndarray, duration: float,
+                  scores: np.ndarray, settings: dict) -> list[Interval]:
+    """Apply the 4 Hz rally decoder and refine boundaries inside each valid segment."""
+    config = DecoderConfig(smoothing_seconds=settings["smoothing"], enter_threshold=settings["enter"],
+                           exit_threshold=settings["enter"]-0.1, min_live_seconds=settings["minimum"],
+                           bridge_gap_seconds=0.5, short_event_min_seconds=0.25, short_event_threshold=0.9)
+    result = []
+    for left, right in _runs(valid, True):
+        times = timeline[left:right]
+        rows, _ = decode_probabilities(times, scores[left:right, 0], duration, config, 4.0)
+        segment_start = max(0.0, float(times[0]) - 0.125)
+        segment_end = min(duration, float(times[-1]) + 0.125)
+        ordered = settings["boundary"] and np.all(times[1:] >= times[:-1])
+        for row in rows:
+            start, end = max(segment_start, row.start), min(segment_end, row.end)
+            if settings["boundary"]:
+                for channel, boundary in ((1, start), (2, end)):
+                    # Bound each scan on sorted grids. Leave a margin so the
+                    # original subtraction still decides exact 0.75 s ties.
+                    lo = times.searchsorted(boundary - 1.) if ordered else 0
+                    hi = times.searchsorted(boundary + 1., side="right") if ordered else len(times)
+                    local = scores[left+lo:left+hi, channel]
+                    indices = np.flatnonzero((np.abs(times[lo:hi]-boundary) <= 0.75) & (local >= 0.65))
+                    if len(indices):
+                        peak = lo + indices[int(np.argmax(local[indices]))]
+                        value = float(times[peak])
+                        if channel == 1:
+                            start = value
+                        else:
+                            end = value
+            if end > start:
+                result.append(Interval(start, end))
+    return result

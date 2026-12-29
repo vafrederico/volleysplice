@@ -26,7 +26,7 @@ class GeneralizationStagingTests(unittest.TestCase):
             observed.update(values=values.copy(), available=available)
             return np.zeros((len(times), 3), np.float32)
         with patch.object(stage.av, '_decode_audio_samples', return_value=(pcm, True)), \
-                patch.object(stage.subprocess, 'run', side_effect=probes), \
+                patch.object(stage.av.subprocess, 'run', side_effect=probes), \
                 patch.object(stage.av, '_audio_features_from_samples', side_effect=formula):
             _, metadata = stage.audio_on_grid('video', None, np.asarray([0., .25]), config)
         self.assertTrue(np.array_equal(observed['values'], np.r_[np.zeros(2, np.float32), pcm]))
@@ -35,7 +35,7 @@ class GeneralizationStagingTests(unittest.TestCase):
     def test_audio_missing_does_not_invent_a_stream_origin(self):
         config = SimpleNamespace(audio_sample_rate=16000)
         with patch.object(stage.av, '_decode_audio_samples', return_value=(np.zeros(0, np.float32), False)), \
-                patch.object(stage.subprocess, 'run', side_effect=AssertionError('No audio stream should be probed')), \
+                patch.object(stage.av.subprocess, 'run', side_effect=AssertionError('No audio stream should be probed')), \
                 patch.object(stage.av, '_audio_features_from_samples', return_value=np.zeros((1, 3), np.float32)):
             _, metadata = stage.audio_on_grid('video', None, np.asarray([0.]), config)
         self.assertFalse(metadata['available'])

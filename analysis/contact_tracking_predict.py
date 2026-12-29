@@ -344,7 +344,7 @@ def main(argv=None):
                 args.pose_wide, args.pose_center, threads=args.threads, **options
             )
         audio = _audio(args.audio or args.video, len(valid))
-        visual_options = {} if args.workers == 1 else {"workers": args.workers}
+        visual_options = {"workers": args.workers}
         if args.landmarks:
             from .contact_landmarks import DESCRIPTOR_SHAPE
 

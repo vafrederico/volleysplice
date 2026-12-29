@@ -1,6 +1,25 @@
 # Python analysis package
 
-CPU-first training, inference, and evaluation pipeline for continuous, fixed-camera volleyball video.
+## Start new research
+
+Use the [shared analysis pipeline](../docs/research/shared-analysis-pipeline.md)
+for new work. From the repo root with FFmpeg and ffprobe on PATH, run
+
+```bash
+npm run analysis:setup
+.venv/bin/python -m analysis research --video "$VIDEO"
+```
+
+This runs the shipped Maximum coverage graphs on CPU and caches verified
+features and scores. Use `--variant high-f1` for Balanced, `--verify` for
+an additional serial check, or `--no-cache` to disable reads and writes.
+In Python, `analysis.research.analyze` returns arrays for further experiments.
+Use `analysis.features.visual_rows` for a different encoder and
+`analysis.frame_pipeline.ordered_map` for independent batches.
+
+## Legacy baseline and training
+
+The original training, inference, and evaluation commands support continuous, fixed-camera volleyball video.
 
 At its core, the baseline classifies each 4 Hz sample as `live` or `dead`. The default `audiovisual-v2` extractor computes 90 base features (low-res appearance, frame diff, optical flow, camera motion, focus/blur/visibility/occlusion, camera-compensated court motion, stand-down/formation proxies, and audio energy/transients/cadence) and stacks five offsets (`-2, -1, 0, +1, +2 s`) into 450 inputs for a class-weighted logistic model. (Production bundles request the 104-column `noise-normalized-bands-v3` profile -> 520 inputs.)
 
@@ -86,12 +105,12 @@ Batch inference across a manifest (writes `model-<version>--<recording-id>`, ski
 
 ```bash
 npm run infer:model-dataset -- \
-  --model /mnt/freenas/volleycut/labeling-v1-2026-08-09/models/full-percentile-v1
+  --model "$MODEL_DIR"
 
 npm run evaluate:model-padding -- \
   --model-version full-percentile-v1 \
   --padding-seconds 0 1 2 3 \
-  --output /mnt/freenas/volleycut/labeling-v1-2026-08-09/reports/full-model-padding-v1.json
+  --output "$REPORT_DIR/full-model-padding-v1.json"
 ```
 
 Key flags & invariants:
@@ -245,7 +264,7 @@ Checks cue/hard-negative readiness across the 8 dev recordings (5 rallies + 3 ha
 
 ```bash
 npm run report:transition-label-gate -- \
-  --labels-dir data/labeling-v1-2026-08-09/labels/full \
+  --labels-dir "$LABELS_DIR" \
   --output data/reports/transition-label-experiment-gate-v2.json
 ```
 

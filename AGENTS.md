@@ -31,6 +31,17 @@ against the changed files and branch history.
 
 ## Research compute
 
+Start all new analysis and model research with the
+[shared analysis pipeline](docs/research/shared-analysis-pipeline.md).
+For production rally observations use `python -m analysis research` or
+`analysis.research.analyze`. Reuse its verified features and scores for
+downstream experiments. For other models use `analysis.features.visual_rows`
+or `analysis.frame_pipeline.ordered_map` and the shared array cache where
+applicable. Keep sampling, precision, model identities and split rules explicit.
+If a study needs a different path, document why in the study and reuse the
+compatible stages. Check new fast paths against serial execution and the
+previous implementation on the same backend before using their results.
+
 For new WSL research runs, check free physical memory on Windows as well as
 Linux memory, swap activity and GPU headroom. Start with one memory-heavy fit
 and measure its peak before adding workers. Reuse verified feature caches and
