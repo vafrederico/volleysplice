@@ -45,7 +45,7 @@ def observation_key(args, root, roster, *, cuda_ops=None):
 
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
                "contact_motion", "contact_landmarks", "replay_features", "replay_cuda",
-               "replay_cpu", "replay_inference", "replay_cache"]
+               "replay_cpu", "replay_inference", "replay_cache", "frame_pipeline"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
     if _area_kernel is not None:
         from . import _replay_kernels
