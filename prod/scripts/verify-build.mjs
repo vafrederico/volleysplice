@@ -1,5 +1,4 @@
 import { verifyNeuralAssets } from "./prepare-neural-assets.mjs";
-import { verifyPublicSuppressionManifest } from "./public-suppression-manifest.mjs";
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -11,13 +10,8 @@ const buildDirectory = process.env.VOLLEYCUT_PROD_BUILD_DIR
   ? resolve(process.env.VOLLEYCUT_PROD_BUILD_DIR) : resolve(appRoot, "dist");
 
 await verifyNeuralAssets(appRoot, resolve(buildDirectory, "runtime"));
-const suppressionManifest = JSON.parse(await readFile(
-  resolve(buildDirectory, "runtime/suppression-39eddf581639.manifest.json"), "utf8",
-));
-verifyPublicSuppressionManifest(suppressionManifest);
-const suppressionModelBytes = await readFile(resolve(buildDirectory, "runtime", suppressionManifest.emitted.filename));
-if (createHash("sha256").update(suppressionModelBytes).digest("hex") !== suppressionManifest.emitted.sha256) {
-  throw new Error("Public suppression manifest does not identify the bundled model.");
+if ((await readdir(resolve(buildDirectory, "runtime"))).some(name => name.startsWith("suppression-"))) {
+  throw new Error("Retired suppression assets must not ship in the static build.");
 }
 
 const expectedHashes = new Map([
@@ -36,10 +30,6 @@ const expectedHashes = new Map([
   [
     "runtime/side-switch-c2570481c30d.json",
     "ab4197545fb916a37ee6ac1d69e74ddfc0123c09039cdfa88c4ef378dd3e27fc",
-  ],
-  [
-    "runtime/suppression-39eddf581639.json",
-    "ef0ad4eb93fa61ce1d403f083d91f7578cf9ff0f31fac797fde9ab8b73f42794",
   ],
   [
     "runtime/feature-reductions.wasm",
@@ -78,7 +68,6 @@ for (const asset of [
   "_redirects",
   "google-play-badge.png",
   "app-store-badge.svg",
-  "runtime/suppression-39eddf581639.manifest.json",
   "runtime/opencv.js",
   "runtime/opencv-worker.js",
   "runtime/volleysplice-logo.png",

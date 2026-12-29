@@ -223,6 +223,7 @@ internal data class FinalMaterialization(
 internal object EditorMath {
     fun newDraft(seed: EditorSeed, boardStyle: BoardStyle = BoardStyle()): EditorDraft = EditorDraft(
         sourceRevision = seed.sourceRevision,
+        selectedSuppressionPolicy = if (seed.suppression == null) SuppressionPolicyEngine.Policy.NONE else SuppressionPolicyEngine.Policy.AGGRESSIVE,
         updatedAtMs = 0,
         cuts = seed.ranges.mapNotNull { range ->
             val coreStart = range.startMs.coerceIn(seed.gameStartMs, seed.gameEndMs)

@@ -86,7 +86,6 @@ try {
   const store = await server.ssrLoadModule("/src/lib/project-store.ts");
   const { createCutDraft } = await server.ssrLoadModule("/src/lib/cut-draft.ts");
   const { restoreProjectReviewDraft } = await server.ssrLoadModule("/src/lib/review-draft-persistence.ts");
-  const { PRODUCTION_ENSEMBLE_MODEL_ID } = await server.ssrLoadModule("/src/lib/on-device/ensemble.ts");
   const file = new File([new Uint8Array(123_456)], "match.mp4", {
     type: "video/mp4", lastModified: 1_786_752_000_000,
   });
@@ -94,8 +93,8 @@ try {
     mimeType: "video/mp4", videoCodec: "avc", videoCodecString: "avc1.640028",
     canDecodeVideo: true, hasAudio: true, audioCodec: "aac", sampleRate: 48_000,
     channels: 2, canDecodeAudio: true };
-  probe.analysis = { modelId: PRODUCTION_ENSEMBLE_MODEL_ID, featurePath: "local-source",
-    intervals: [{ id: "R001", start: 10, end: 20, confidence: 0.9, included: true, agreement: "both-models" }],
+  probe.analysis = { modelId: "distilled-large-recall-v1", featurePath: "local-source",
+    intervals: [{ id: "R001", start: 10, end: 20, confidence: 0.9, included: true, agreement: "neural" }],
     times: new Float64Array([0]), rallyProbabilities: new Float32Array([0]),
     serveProbabilities: new Float32Array([0]), deadStateProbabilities: new Float32Array([0]),
     productionComponents: { allLabelsV2: [], previousProduction: [] },
@@ -128,7 +127,9 @@ try {
     assert.ok(input, "The real source picker is shown");
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
-    await change('[aria-label="Rally detection model"]', "ensemble");
+    const model = document.querySelector('[aria-label="Rally detection model"]');
+    assert.deepEqual([...model.options].map(option => option.text), ["Balanced", "Maximum coverage"]);
+    assert.equal(model.value, "high-recall");
     for (const [field, value] of cropChanges) {
       await change(`[aria-label="Feature crop ${field}"]`, value);
     }
@@ -151,7 +152,7 @@ try {
   assert.notEqual(croppedId, saved.id);
   assert.equal(probe.runs.length, 1);
   assert.equal(probe.runs[0].roi.width, 0.8, "Requested crop reaches the real queue worker");
-  assert.equal(probe.runs[0].options.rallyModel, "ensemble");
+  assert.equal(probe.runs[0].options.rallyModel, "high-recall");
   assert.deepEqual(probe.runs[0].options.analysisWindow, { start: 0, end: 90 });
   assert.equal(await setup({ crop: "0.8" }), croppedId);
   assert.equal(probe.runs.length, 1, "Identical current setup reuses saved inference");
@@ -191,7 +192,7 @@ try {
   assert.equal(new Set(options.map(option => option.textContent)).size, projects.length,
     "The real project picker distinguishes ready projects for the same source/model");
   const label = id => options.find(option => option.value === id).textContent;
-  assert.match(label(saved.id), /^match\.mp4 - Legacy model.*Full frame.*Full video.*Court switches off/);
+  assert.match(label(saved.id), /^match\.mp4 - Maximum coverage.*Full frame.*Full video.*Court switches off/);
   assert.match(label(croppedId), /Crop x 0%, y 0%, 80% × 100%/);
   assert.match(label(clampedId), /Crop x 70%, y 0%, 30% × 100%/);
   assert.match(label(narrowerId), /Crop x 70%, y 0%, 29% × 100%/);

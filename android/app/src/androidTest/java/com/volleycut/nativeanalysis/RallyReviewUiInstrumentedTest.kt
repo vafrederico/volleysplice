@@ -506,7 +506,7 @@ class RallyReviewUiInstrumentedTest {
         }
         capture(f, "courtside-portrait-editor.png")
         compose.onNodeWithTag("editor-project-selector").performClick()
-        compose.onNode(hasText("Courtside test") and hasText("Legacy model - ready to review") and hasAnyAncestor(isPopup()))
+        compose.onNode(hasText("Courtside test") and hasText("Saved analysis - ready to review") and hasAnyAncestor(isPopup()))
             .assertIsDisplayed()
         capture(f, "courtside-project-menu.png")
         compose.onNode(hasText("Courtside test") and hasAnyAncestor(isPopup())).performClick()
@@ -612,7 +612,7 @@ class RallyReviewUiInstrumentedTest {
             }
             assertTrue("Logo must clear the safe left edge", brand.left >= leftInset + 8 * density)
             assertTrue("Cog must clear the safe right edge", cog.right <= windowWidth - rightInset - 8 * density)
-            compose.onNodeWithTag("header-review-cleanup").assertIsDisplayed()
+            compose.onNodeWithTag("header-review-cleanup").assertDoesNotExist()
             compose.onNodeWithTag("header-review-clips").assertIsDisplayed()
             compose.onNodeWithTag("header-review-serves").assertIsDisplayed()
             compose.onNodeWithTag("header-included").assertIsDisplayed()
@@ -621,11 +621,10 @@ class RallyReviewUiInstrumentedTest {
             assertTrue("Review summary belongs right of the tabs", summary.left > tabs.right)
             assertTrue("Settings stays beyond the summary", cog.left >= summary.right)
             val time = compose.onNodeWithTag("header-total-time").fetchSemanticsNode().boundsInRoot
-            val cleanup = compose.onNodeWithTag("header-review-cleanup").fetchSemanticsNode().boundsInRoot
+            val clips = compose.onNodeWithTag("header-review-clips").fetchSemanticsNode().boundsInRoot
             val serves = compose.onNodeWithTag("header-review-serves").fetchSemanticsNode().boundsInRoot
-            assertTrue("Review buttons belong after the clip/time summary", cleanup.left >= time.right)
+            assertTrue("Review buttons belong after the clip/time summary", clips.left >= time.right)
             assertTrue("Review buttons must sit immediately before Settings", cog.left - serves.right in -density..4 * density)
-            compose.onNodeWithTag("header-review-cleanup").assertTextContains("Review\ncleanup")
             compose.onNodeWithTag("header-review-clips").assertTextContains("Review\nclips")
             compose.onNodeWithTag("header-review-serves").assertTextContains("Review\nserves")
         }

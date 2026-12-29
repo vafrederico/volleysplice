@@ -9,7 +9,7 @@ public class AudioAttribution {
   static JSONObject evaluate(Path repo,double[] times,float[] context,double duration)throws Exception {
     var all=new ModelRunner(new JSONObject(Files.readString(repo.resolve("android/app/src/main/assets/model-1ca43e38eefc.json")))).runProfiled(times,context,duration);
     var previous=new ModelRunner(new JSONObject(Files.readString(repo.resolve("android/app/src/main/assets/model-9c92b8e9333f.json")))).runProfiled(times,context,duration);
-    return new JSONObject().put("allLabels",CacheInference.result(all)).put("previous",CacheInference.result(previous)).put("intervals",CacheInference.ranges(ProductionEnsemble.merge(all.intervals(),previous.intervals())));
+    return new JSONObject().put("allLabels",CacheInference.result(all)).put("previous",CacheInference.result(previous)).put("intervals",CacheInference.ranges(ReferenceEnsemble.merge(all.intervals(),previous.intervals())));
   }
   public static void main(String[] args)throws Exception {
     Path repo=Path.of(args[0]),out=Path.of(args[3]);

@@ -7,7 +7,7 @@ import { contextualizeFeatures } from "./feature-math";
 import { extractBrowserFeatures, type FeatureExtractionOptions } from "./pipeline";
 import { type OpenedMedia } from "./media";
 import { normalizeAnalysisWindow } from "./analysis-window";
-import { runProductionInferenceFromFeatures } from "./production-inference";
+import { scoreEvidenceFromFeatures } from "./production-inference";
 import type { ImageSamplingPlan } from "./sequential-samples";
 import { parseNeuralManifest, parseNeuralConfig, verifiedAsset, type NeuralRallySelection } from "./rally-model";
 import { neuralEmbeddingCacheKey, readNeuralEmbeddings, writeNeuralEmbeddings, type EmbeddingSequence } from "./neural-cache";
@@ -27,7 +27,7 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
   progress({ stage: "video", completed: 0, total: duration, detail: "Loading the selected rally model" });
   const manifestUrl = runtimeAssetUrl("rally-models/manifest.json");
   const response = await fetch(manifestUrl, { signal: options.signal });
-  if (!response.ok) throw new Error("The selected rally model is unavailable. Retry, or choose Legacy model.");
+  if (!response.ok) throw new Error("The selected rally model is unavailable. Reload and try again.");
   const bundle = parseNeuralManifest(await response.json()).variants[selection];
   const baseUrl = new URL(`${bundle.directory}/`, manifestUrl).href;
   const config = parseNeuralConfig(JSON.parse(new TextDecoder().decode(await verifiedAsset(
@@ -104,20 +104,19 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
     progress({ stage: "inference", completed: 0, total: sequence.rows, detail: "Loading the rally classifier" });
     // The CPU evidence heads can reuse the same ranked context while the
     // neural worker runs its temporal head on a separate central-block copy.
-    const [result, production] = await Promise.all([
+    const [result, evidence] = await Promise.all([
       worker.request({ type: "temporal", times: modelTimes, rankedAv, embedding: embeddings, duration: window.end }, "temporal",
         [modelTimes.buffer, rankedAv.buffer, embeddings.times.buffer, embeddings.tokens.buffer, embeddings.quality.buffer]),
-      runProductionInferenceFromFeatures(sequence, window, contextual),
+      scoreEvidenceFromFeatures(sequence, window, contextual),
     ]);
     options.signal?.throwIfAborted();
     const intervals = result.rallies.map((rally, index) => ({ ...rally, start: Math.max(window.start, rally.start),
       end: Math.min(window.end, rally.end), id: `N${String(index + 1).padStart(3, "0")}`, included: true, agreement: "neural" as const })).filter(rally => rally.end > rally.start);
     const rallyProbabilities = Float32Array.from(sequence.times, (_, i) => result.probabilities[i * 4]);
-    const output: OnDeviceAnalysis = { ...production, modelId: bundle.id, intervals, rallyProbabilities,
+    const output: OnDeviceAnalysis = { ...evidence, modelId: bundle.id, intervals, rallyProbabilities,
       probabilityModelIds: { rally: bundle.id, serve: ALL_LABELS_V2_MODEL_ID, deadState: ALL_LABELS_V2_MODEL_ID },
       neuralScores: { modelId: bundle.id, heads: ["live", "serve", "end", "keep"],
-        timestamps: new Float64Array(sequence.times), probabilities: result.probabilities },
-      suppression: undefined };
+        timestamps: new Float64Array(sequence.times), probabilities: result.probabilities } };
     rememberServingEmbeddings(output, result.embedding);
     await players?.remember(output.intervals);
     progress({ stage: "complete", completed: duration, total: duration, detail: `${intervals.length} rallies ready - ${bundle.label}` });

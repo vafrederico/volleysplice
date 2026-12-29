@@ -336,7 +336,7 @@ public final class AnalysisTypes {
             String servingSideError,
             SideSwitchOutput sideSwitch,
             String sideSwitchError,
-            SuppressionAnalysis suppression,
+            NeuralRallyScores neuralScores,
             Map<String, Long> stageMilliseconds,
             Map<String, Double> profileMilliseconds,
             double threadCpuMilliseconds,

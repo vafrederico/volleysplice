@@ -22,9 +22,9 @@ A bundle contains:
 - **Component serve outputs:** serve probability traces and decoded serve contacts from both legacy production models under `initialInference.componentServeOutputs`.
 - **Serving-side data (`initialInference.servingSide`)** includes model ID, fingerprint, feature and anchor contracts, row-aligned raw values, verdicts, probabilities, review reasons and serve-gate evidence. Joint serving stores 470 columns per start, consisting of 288 player values and two 91-value ball windows in primary then shifted order. The earlier centered and fixed-flight models retain 237 columns. Ranks are computed across the complete candidate set.
 - **Team switches (`initialInference.sideSwitch`)** carry their own model identity and candidate contract. The player model stores eight features per scored gap and emits candidates only for selected gaps. Its row count can exceed the number of candidates, including when there are no selections. The earlier model uses 34 columns. Neither model exports player crops.
-- **Legacy ensemble & suppression state:** untouched raw ranges from both production models, plus the suppression model ID, probability trace, decoded events, and policy-eligible suggestion spans.
+- **Archived ensemble and suppression state (older projects only):** untouched raw ranges from both production models, plus the suppression model ID, probability trace, decoded events, and policy-eligible suggestion spans.
 - **User edits:** corrected editor ranges, ignored intervals, and portable preview/output/playback/review preferences under `corrections.ui` (unknown UI extensions are kept; see [portable review preferences](../../docs/portable-review-preferences.md)).
-- **Suppression decisions:** selected policy, explicit and dormant decisions, touched inferred ranges, default whole-rally scope plus any per-suggestion veto-region overrides, and each suggestion's effective state and scope.
+- **Suppression decisions (older projects only):** selected policy, explicit and dormant decisions, touched inferred ranges, default whole-rally scope plus any per-suggestion veto-region overrides, and each suggestion's effective state and scope.
 - **Score tracking** (`corrections.scoreTracking.state`) includes the enabled flag, team names, serve markers, original and corrected serving sides, replay flags, side switches, and IDs of deleted model markers. The surrounding `scoreTracking` object also stores excluded rally IDs and the derived score.
 - **Matches, sets and score corrections** travel together in `corrections.scoreTracking.state.scoreChanges`, even when scoring is disabled. Each event has a source timestamp in seconds and may reference a rally ID. Match events carry team names, starting scores and set totals, court sides, set tracking and optional scoreboard styling (rows, size, colors and set visibility). Set events record the previous winner, court sides and new starting scores. Corrections replace the points at that time. Preview, final video, timeline and fade settings are in `corrections.ui.preferences`.
 - **Training & export outputs:** explicit feedback labels, final padded/joined export intervals, and materialization provenance.
@@ -40,11 +40,11 @@ A bundle contains:
 ## Model identity and neural scores
 
 - `initialInference.modelId` is the stable ID of the model that produced the rally ranges.
-- `modelSelection` is `high-f1` (Balanced · BETA), `high-recall` (Maximum coverage · BETA), or `ensemble` (Legacy model); `modelLabel` is a human-readable label. Importing preserves the bundle's `modelId` rather than overwriting it with the current default.
+- New analyses use `high-f1` (Balanced) or `high-recall` (Maximum coverage) for `modelSelection`. Older bundles can contain `ensemble`. Import preserves the original `modelId`. The display name is stored in `modelLabel`.
 - `probabilityModelIds` names the model behind each primary `rally`, `serve`, and `deadState` trace (`probabilityModelId` is the older singular field for the rally trace).
   - Web neural runs store the neural live score for `rally` and legacy auxiliary models for `serve`/`deadState`.
-  - Android regenerates those three auxiliary traces from the retained AV feature cache using the legacy model.
-  - `componentsRole` distinguishes legacy components used only for score support from a full Legacy rally ensemble run.
+  - Android regenerates those three auxiliary traces from the retained AV feature cache using the auxiliary heads.
+  - `componentsRole` distinguishes score support from an archived rally ensemble run.
 - `initialInference.neuralScores` stores the neural model's raw sigmoid outputs before smoothing and boundary decoding: `modelId`, `heads: ["live", "serve", "end", "keep"]`, source-relative Float64 `timestamps`, and row-major Float32 `probabilities` of shape `[rows, 4]`. The neural `serve` head is separate from the legacy serve-head evidence used for scoring.
   - Both web and Android save these scores on new runs and restore them on import, even when the AV feature matrix is missing.
   - Older projects without retained neural scores export with a warning and leave the field out—exporting never regenerates embeddings to backfill them.

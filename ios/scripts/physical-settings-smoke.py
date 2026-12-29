@@ -150,11 +150,11 @@ class SettingsSmoke(parity.PhysicalParitySmoke):
         return observed
 
     def inspect_settings(self, stage):
-        """Read every setting without changing padding, policy, or thresholds."""
+        """Read every setting without changing padding or thresholds."""
         if not self.visible("settingsDone"):
             return
         names = ("beforePadding", "beforePaddingSeconds", "afterPadding", "afterPaddingSeconds",
-                 "joinGap", "joinGapSeconds", "reviewThreshold", "suppressionPolicy", "resetRanges")
+                 "joinGap", "joinGapSeconds", "reviewThreshold", "resetRanges")
         values, headings = {}, set()
         for page in range(9):
             self.source(refresh=True)
@@ -167,14 +167,14 @@ class SettingsSmoke(parity.PhysicalParitySmoke):
                     if node.get("enabled") != "true":
                         raise AssertionError(f"Disabled editor setting: {name}")
                     values[name] = {"value": node.get("value"), "label": node.get("label"), "enabled": True}
-            self.absent("undoEdit", "ignoreReason", "suppressionBehavior", prefixes=("suppression-",))
+            self.absent("undoEdit", "ignoreReason", "suppressionBehavior", "suppressionPolicy", prefixes=("suppression-",))
             self.capture(f"{stage}-page-{page}")
             if all(name in values for name in names):
                 break
             self.scroll_form()
         if set(values) != set(names):
             raise AssertionError(f"Missing editor settings after bounded scroll: {sorted(set(names) - set(values))}")
-        missing = {"padding and gaps", "review", "automatic cleanup", "restore"} - headings
+        missing = {"padding and gaps", "review", "restore"} - headings
         if missing:
             raise AssertionError(f"Missing settings section headings: {sorted(missing)}")
         if self.settings_values is None:

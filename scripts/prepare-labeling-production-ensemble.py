@@ -93,7 +93,7 @@ def run(args):
     ignored = registration['operationalIgnoredIntervalsForAdviserOnly']
     runtime_ids = {}
     for key, (filename, _) in production.ASSETS.items():
-        path = REPO/'prod/public/runtime'/filename
+        path = production.runtime_asset(filename)
         runtime_ids[key] = common.identity(path)
         if runtime_ids[key] != registration['browserRuntimes'][key]:
             raise ValueError('Production runtime differs from prior validated replay')

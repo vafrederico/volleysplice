@@ -163,7 +163,7 @@ final class EditorParityUITests: XCTestCase {
         wait(selected, predicate: "value == %@", "C02")
         let remove = app.buttons["removeRally"]
         reveal(remove, in: app); remove.tap()
-        wait(queue, predicate: "label == %@ AND enabled == false", "Review cleanup 0")
+        wait(queue, predicate: "exists == false")
         wait(keep, predicate: "value == %@", "removed")
         capture("cleanup-explicitly-removed", app: app)
     }
@@ -178,13 +178,7 @@ final class EditorParityUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "ignoreReason").firstMatch.exists)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "suppressionBehavior").firstMatch.exists)
         let policy = app.descendants(matching: .any).matching(identifier: "suppressionPolicy").firstMatch
-        // Form rows are lazy and the policy can begin below the sheet viewport.
-        for _ in 0..<4 where !policy.exists {
-            if app.collectionViews.firstMatch.exists { app.collectionViews.firstMatch.swipeUp() }
-            else if app.scrollViews.firstMatch.exists { app.scrollViews.firstMatch.swipeUp() }
-            else { app.swipeUp() }
-        }
-        XCTAssertTrue(policy.exists, app.debugDescription)
+        XCTAssertFalse(policy.exists, app.debugDescription)
         capture("settings", app: app)
         app.buttons["settingsDone"].tap()
         XCTAssertFalse(app.buttons["undoEdit"].exists)

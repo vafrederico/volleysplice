@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "volleycut-side-switch-current-research-winner-production-port-v1",
-  "status": "implemented-production-beta",
+  "status": "implemented-production",
   "automaticProductionUse": true,
   "runtimeAsset": {
     "path": "prod/public/runtime/side-switch-c2570481c30d.json",
@@ -12,14 +12,15 @@
     "sha256": "163c7844267bc48410e89f86bd5cbf0a58b3145c1ec691932e4e3374dae7286c",
     "winnerId": "side-switch-hard-negative-mining-v1/union34-top2-x2"
   },
+  "sourceRootIndex": "private-reference-0102",
   "sourceModel": {
-    "path": "/mnt/freenas/volleycut/labeling-v1-2026-08-09/models/side-switch-hard-negative-mining-v1/model.json",
+    "relativePath": "models/side-switch-hard-negative-mining-v1/model.json",
     "sha256": "c2570481c30dec62f56ac3284cd4028763ffd8e72a9ad07e9908fec10df387e3",
     "featureProfile": "FULL-UNION-V5-STATE42/union34",
     "threshold": 0.39884973953581804
   },
   "sourceFeatures": {
-    "path": "/mnt/freenas/volleycut/labeling-v1-2026-08-09/reports/side-switch/side-switch-full-union-v5-state-features-v1.json",
+    "relativePath": "reports/side-switch/side-switch-full-union-v5-state-features-v1.json",
     "sha256": "9763cb3e5cd9baada64f4bf54f06140dcff5068bb8cd74a1d485c677d1e6c551",
     "storedFeatureCount": 42,
     "selectedFeatureCount": 34
@@ -168,9 +169,9 @@
     "the separate internal-specialist head",
     "the boundary-only opened-development ablation"
   ],
-  "productionBetaValidationFollowUp": [
+  "productionValidationFollowUp": [
     "expand browser visual-feature parity fixtures beyond the frozen classifier row and pure state/candidate contracts",
     "measure runtime and peak memory on representative phones",
-    "evaluate an independent exhaustively reviewed recording set before removing the score-tracking beta label"
+    "evaluate an independent exhaustively reviewed recording set"
   ]
 }

@@ -20,12 +20,12 @@ class NativeProjectStoreTest {
     }
     @Test
     fun oldVisualOutputRemainsEditableButCannotSatisfyNewAnalysis() {
-        val saved = readyProject()
+        val saved = currentProject()
         val oldJson = NativeProjectStore.encode(saved).apply {
             put("version", 10)
             put("id", NativeProjectStore.projectId(
                 saved.source, saved.media.durationSeconds(), saved.analysisWindow, saved.roi,
-                visualExtractorVersion = "legacy",
+                visualExtractorVersion = "legacy", rallyModelId = saved.modelId,
             ))
             remove("visualExtractorVersion")
         }
@@ -68,7 +68,7 @@ class NativeProjectStoreTest {
 
     @Test
     fun oldAudioOutputRemainsEditableButCannotSatisfyNewAnalysis() {
-        val saved = readyProject()
+        val saved = currentProject()
         val oldJson = NativeProjectStore.encode(saved).apply { remove("audioExtractorVersion") }
         val old = requireNotNull(NativeProjectStore.decode(oldJson))
         val normalized = NativeProjectStore.normalizeStored(old)
@@ -105,7 +105,7 @@ class NativeProjectStoreTest {
 
     @Test
     fun newFullFrameAnalysisCannotReuseOrOverwriteAnOlderCroppedProject() {
-        val saved = readyProject()
+        val saved = currentProject()
         val fullFrame = NativeProjectStore.newQueued(saved.source, saved.media)
         val explicitCrop = NativeProjectStore.newQueued(saved.source, saved.media, saved.roi, rallyModelId = saved.modelId)
 
@@ -161,7 +161,7 @@ class NativeProjectStoreTest {
 
     @Test
     fun newRecoverySeedsPreserveCroppedAndFullFrameGeometry() {
-        val saved = readyProject()
+        val saved = currentProject()
         for (roi in listOf(saved.roi, AnalysisTypes.Roi.fullFrame())) {
             val seed = requireNotNull(saved.copy(roi = roi).editorSeed())
             val recovered = NativeProjectStore.fromSeed(seed, saved.source, saved.media)
@@ -177,7 +177,7 @@ class NativeProjectStoreTest {
 
     @Test
     fun existingNativeProjectGeometryRemainsKnownWithoutTheNewProvenanceField() {
-        val saved = readyProject()
+        val saved = currentProject()
         val legacy = NativeProjectStore.encode(saved).apply {
             put("version", 8)
             remove("analysisRoiKnown")
@@ -549,6 +549,14 @@ class NativeProjectStoreTest {
         val restoredLegacy = requireNotNull(NativeProjectStore.decode(legacy))
         assertEquals(null, restoredLegacy.lastExportedVideoName)
         assertEquals(null, restoredLegacy.lastExportedAtMs)
+    }
+
+    private fun currentProject() = readyProject().let { saved ->
+        saved.copy(
+            id = NativeProjectStore.projectId(source, saved.media.durationSeconds(), roi = saved.roi, rallyModelId = RallyModels.DEFAULT),
+            modelId = RallyModels.DEFAULT,
+            ranges = saved.ranges.map { it.copy(agreement = "neural") },
+        )
     }
 
     private fun readyProject() = NativeProject(

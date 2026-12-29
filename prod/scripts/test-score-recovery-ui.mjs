@@ -29,8 +29,7 @@ const server = await createTestServer({
         return h.behavior(request, options);
       }`;
     if (id.endsWith("/src/lib/on-device/production-inference.ts")) return `
-      export async function augmentStoredAnalysisWithSuppression() { return null; }
-      export async function runProductionInferenceFromFeatures() {
+      export async function scoreEvidenceFromFeatures() {
         const h = globalThis.__scoreRecoveryHarness; h.evidenceRuns++; return structuredClone(h.evidence);
       }`;
   } }],

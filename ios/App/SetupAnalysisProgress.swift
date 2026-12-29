@@ -9,7 +9,7 @@ struct SetupAnalysisProgress: View {
     private var job: ProcessingJob? { queue.jobs.last { $0.kind == .analysis && sourceFingerprint != nil && $0.sourceFingerprint == sourceFingerprint } }
     private func steps(_ job: ProcessingJob) -> [AnalysisStepMeasurement] {
         if let measured = job.analysisSteps { return measured }
-        let ids = AnalysisStep.analysisSteps(model: job.analysis?.rallyModel ?? .legacy,
+        let ids = AnalysisStep.analysisSteps(model: job.analysis?.rallyModel ?? .default,
             prepareScores: job.analysis?.prepareScores == true,
             generateSideSwitchMarkers: job.analysis?.generateSideSwitchMarkers ?? true)
         return ids.map { id in

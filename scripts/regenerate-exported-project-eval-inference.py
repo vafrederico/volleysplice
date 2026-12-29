@@ -131,6 +131,9 @@ def _configure_worker(opencv_threads: int) -> None:
 
 def _runtime_paths(runtime_root: Path) -> dict[str, Path]:
     result = {name: runtime_root / filename for name, filename in RUNTIME_FILENAMES.items()}
+    repo = Path(__file__).resolve().parents[1]
+    if runtime_root == repo / "prod/public/runtime":
+        result["suppression"] = repo / "scripts/legacy-replay" / SUPPRESSION_FILENAME
     missing = [str(path) for path in result.values() if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"missing production runtime assets: {missing}")

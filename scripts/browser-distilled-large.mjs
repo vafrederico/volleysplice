@@ -4,7 +4,8 @@ import { VideoSampleSink } from 'mediabunny';
 import { openLocalMedia, openUrlMedia } from '../prod/src/lib/on-device/media.ts';
 import { extractBrowserFeatures } from '../prod/src/lib/on-device/pipeline.ts';
 import { contextualizeFeatures } from '../prod/src/lib/on-device/feature-math.ts';
-import { runProductionInferenceFromFeatures } from '../prod/src/lib/on-device/production-inference.ts';
+import { mergeProductionModelIntervals } from "../lib/production-ensemble.ts";
+import { scoreEvidenceFromFeatures } from '../prod/src/lib/on-device/production-inference.ts';
 import { nearestSamplesAtTimestampsFromSequentialPass } from '../prod/src/lib/on-device/sequential-samples.ts';
 import { loadOpenCv } from '../prod/src/lib/on-device/visual-features.ts';
 import { geometry, normalizedLetterbox, regionalPoolWeights, roundTokensToFloat16,
@@ -323,7 +324,9 @@ export async function runBrowserExperiment(options, scoreRunner) {
       const decoderStarted = performance.now(), rallies = decodeRallies(sequence.times, probabilities, analysisDurationSeconds, config.decoder);
       const decoderMs = performance.now() - decoderStarted;
       const productionStarted = performance.now();
-      const production = await runProductionInferenceFromFeatures(sequence, { start: 0, end: analysisDurationSeconds });
+      const evidence = await scoreEvidenceFromFeatures(sequence, { start: 0, end: analysisDurationSeconds });
+      const { allLabelsV2, previousProduction } = evidence.productionComponents;
+      const production = { ...evidence, intervals: mergeProductionModelIntervals(allLabelsV2, previousProduction) };
       const productionMs = performance.now() - productionStarted;
       let scores = null;
       if (scoreRunner) scores = await scoreRunner(media, sequence, rallies, production, { start: 0, end: analysisDurationSeconds });

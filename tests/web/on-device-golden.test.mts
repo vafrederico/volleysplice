@@ -9,7 +9,7 @@ import {
   loadOnDeviceModelBundle,
   runOnDeviceModel,
 } from "../../lib/on-device/model.ts";
-import { mergeProductionModelIntervals } from "../../prod/src/lib/on-device/ensemble.ts";
+import { mergeProductionModelIntervals } from "../../lib/production-ensemble.ts";
 
 type GoldenMetadata = {
   schemaVersion: 1;

@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 REPOSITORY = Path(__file__).resolve().parents[1]
 MANDATORY_TASKS = (
     ":app:prepareNeuralAssets", ":app:prepareServingAssets",
-    ":app:verifySuppressionAsset", ":app:verifyServingSideAsset",
+    ":app:verifyServingSideAsset",
     ":app:verifySideSwitchAsset", ":app:testDebugUnitTest",
 )
 

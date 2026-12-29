@@ -5,23 +5,26 @@ import Foundation
 public enum RallyModel: String, Codable, CaseIterable, Sendable {
     case balanced = "distilled-large-f1-v1"
     case maximumCoverage = "distilled-large-recall-v1"
+    /// Historical project identity only. Never used for new inference.
     case legacy = "ensemble"
 
+    public static let available: [RallyModel] = [.balanced, .maximumCoverage]
+    public var analysisChoice: RallyModel { isNeural ? self : .default }
     public static let `default`: RallyModel = .maximumCoverage
     public var isNeural: Bool { self != .legacy }
     public var modelId: String { self == .legacy ? ProjectArchive.modelId : rawValue }
     public var displayName: String {
         switch self {
-        case .balanced: return "Balanced · BETA"
-        case .maximumCoverage: return "Maximum coverage · BETA"
-        case .legacy: return "Legacy model"
+        case .balanced: return "Balanced"
+        case .maximumCoverage: return "Maximum coverage"
+        case .legacy: return "Saved analysis"
         }
     }
     public var detail: String {
         switch self {
         case .balanced: return "Balances retained play and extra footage with tighter cuts."
         case .maximumCoverage: return "Keeps more possible play, with more extra footage to review."
-        case .legacy: return "Uses the previous production detector."
+        case .legacy: return "Saved rally ranges from an earlier version."
         }
     }
     public var variantKey: String? {

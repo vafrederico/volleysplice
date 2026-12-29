@@ -103,7 +103,7 @@ struct CourtsideWorkspaceBar<ProjectItems: View>: View {
         }.frame(maxWidth: 314).defaultScrollAnchor(.trailing).guidedTourTarget("editor-review-queues")
     }
     @ViewBuilder private func reviewCounters(expanded: Bool) -> some View {
-        counter(cleanup, "cleanup", expanded: expanded, onCleanup)
+        if cleanup > 0 { counter(cleanup, "cleanup", expanded: expanded, onCleanup) }
         counter(clips, "clips", expanded: expanded, onClips)
         counter(serves, "serves", expanded: expanded, onServes)
     }

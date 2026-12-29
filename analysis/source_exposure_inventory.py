@@ -221,8 +221,8 @@ def model_lineage(root: Path, repo: Path, rows: list[dict]) -> list[dict]:
                            "selectionPolicy": t.get("selectionPolicy")})
     p = root / "intake-2026-08-13/experiments/feedback-suppression-v3-2026-08-16/models/suppression-overlap-exclusion-retrained/model.json"
     d = read(p); t = d["training"]; weights = p.parent / d["weightsFile"]
-    runtime_path = repo / "prod/public/runtime/suppression-39eddf581639.json"
-    manifest_path = repo / "prod/public/runtime/suppression-39eddf581639.manifest.json"
+    runtime_path = repo / "scripts/legacy-replay/suppression-39eddf581639.json"
+    manifest_path = repo / "scripts/legacy-replay/suppression-39eddf581639.manifest.json"
     manifest = read(manifest_path)
     artifact = hashlib.sha256(p.read_bytes() + weights.read_bytes()).hexdigest()
     if artifact != manifest["source"]["artifactSha256"] or sha256(p) != manifest["source"]["metadataSha256"] or sha256(weights) != d["weightsSha256"]:
@@ -311,7 +311,7 @@ def build_inventory(root: Path, repo: Path, output: Path) -> dict:
                     "labelRevisions": [{**identity(p), "priority": rank, "annotation": d.get("annotation"),
                                         "intervalCount": len(d.get("rallies", []))} for rank, p, d in versions]})
     # Current main roots + feedback repositories, not an old 18-row training subset.
-    raw_root = root.parent / "volleycut-raw-no-backup"
+    raw_root = root.parent / private_value("source-group-013")
     feedback_versions = defaultdict(list)
     for path in sorted(list(raw_root.glob("*.model-feedback*.json")) + list((root / "model-feedback").glob("*/bundle.json"))):
         doc = read(path); feedback_versions[doc["source"]["file"]["name"]].append((path, doc))

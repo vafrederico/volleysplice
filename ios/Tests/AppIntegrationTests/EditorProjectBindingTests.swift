@@ -34,12 +34,12 @@ import XCTest
             "x": .number(0.1), "y": .number(0.2), "width": .number(0.8), "height": .number(0.7)
         ])])])
         model.restoreSetup(saved)
-        XCTAssertEqual(model.rallyModel, .legacy)
+        XCTAssertEqual(model.rallyModel, .default)
         XCTAssertEqual(model.roi, AnalysisRegion(x: 0.1, y: 0.2, width: 0.8, height: 0.7))
         model.beginNewProject()
         XCTAssertEqual(model.roi, full)
         XCTAssertEqual(model.rallyModel, .maximumCoverage)
-        for selection in RallyModel.allCases {
+        for selection in RallyModel.available {
             saved.feedback?["initialInference"] = ProjectArchive.initialInference(ranges: [], rallyModel: selection)
             model.restoreSetup(saved)
             XCTAssertEqual(model.rallyModel, selection)

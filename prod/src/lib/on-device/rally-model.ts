@@ -1,21 +1,19 @@
 import type { NeuralPipelineConfig } from "./neural-contract";
 
 export const RALLY_MODEL_OPTIONS = [
-  { value: "high-f1", id: "distilled-large-f1-v1", label: "Balanced · BETA",
+  { value: "high-f1", id: "distilled-large-f1-v1", label: "Balanced",
     description: "Balances retained play and extra footage with tighter cuts." },
-  { value: "high-recall", id: "distilled-large-recall-v1", label: "Maximum coverage · BETA",
+  { value: "high-recall", id: "distilled-large-recall-v1", label: "Maximum coverage",
     description: "Keeps more possible play, with more extra footage to review." },
-  { value: "ensemble", id: "ensemble", label: "Legacy model",
-    description: "Uses the previous production detector." },
 ] as const;
 export type RallyModelSelection = typeof RALLY_MODEL_OPTIONS[number]["value"];
-export type NeuralRallySelection = Exclude<RallyModelSelection, "ensemble">;
+export type NeuralRallySelection = RallyModelSelection;
 export const DEFAULT_RALLY_MODEL: RallyModelSelection = "high-recall";
 export function isRallyModelSelection(value: unknown): value is RallyModelSelection {
   return RALLY_MODEL_OPTIONS.some(option => option.value === value);
 }
 export function isNeuralModelId(value: string): boolean {
-  return RALLY_MODEL_OPTIONS.some(option => option.value !== "ensemble" && option.id === value);
+  return RALLY_MODEL_OPTIONS.some(option => option.id === value);
 }
 export type NeuralAsset = { name: string; sha256: string; sizeBytes: number };
 export type NeuralBundle = {

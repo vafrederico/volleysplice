@@ -50,20 +50,20 @@ internal fun NativeProject.analyzeRecordings(context: Context, cancelled: Atomic
         if (clips.size > 1) updates.onProgress("opening", 0.0, "Opening recording")
         val info = if (clips.size == 1) media else AnalysisEngine(context).probe(clip.uri)
         val neural = DistilledRallyModels.open(context, modelId, info, roi, cancelled::get)
-        if (clips.size > 1 && clip.startMode == null) neural?.continueFrom(tail)
+        if (clips.size > 1 && clip.startMode == null) neural.continueFrom(tail)
         val result = neural.use { AnalysisEngine(context, it).analyze(
             clip.uri, FeatureSchema.FULL_SOURCE_FRAME_LIMIT, VideoDecoderOptions.defaults(),
             NativeFeatureCache.Mode.fromWireName(cacheMode), window, cancelled, updates, serving, sideSwitchEnabled,
         ) }
-        tail = neural?.tail()
+        tail = neural.tail()
         val boundary = clip.startMs / 1000.0
-        val crossing = neural?.crossing()
+        val crossing = neural.crossing()
         val first = result.ranges().firstOrNull()
         val continues = clip.startMode == null && crossing != null && first != null && first.start() < crossing.end() &&
             lastEnd?.let { it > boundary + crossing.start() } == true
         if (continues) count--
         lastEnd = result.ranges().lastOrNull()?.let { boundary + it.end() }
-        RecordingAnalysis(clip, result, neural?.scores(), count, continues).also { count += result.ranges().size }
+        RecordingAnalysis(clip, result, neural.scores(), count, continues).also { count += result.ranges().size }
     }.also { require(it.isNotEmpty()) { "The game window is empty." } }
 }
 
@@ -154,13 +154,6 @@ internal fun NativeProject.onTimeline(original: NativeProject, parts: List<Recor
     val components = ProductionComponents(
         parts.flatMap { it.result.productionComponents().allLabelsV2().map(it::interval) },
         parts.flatMap { it.result.productionComponents().previousProduction().map(it::interval) })
-    // Rebuild policy suggestions after shifting intervals so their IDs match the global ranges.
-    val suppression = if (parts.all { it.result.suppression() != null }) {
-        SuppressionPolicyEngine.build(components.allLabelsV2(), components.previousProduction(),
-            parts.flatMap { it.result.suppression().probabilities().asList() }.toFloatArray(),
-            parts.flatMap { it.result.suppression().decodedIntervals().map(it::interval) },
-            original.media.durationSeconds())
-    } else null
     val enabled = original.servingSideStatus != ServingSideAnalysisStatus.DISABLED
     return copy(source = original.source, media = original.media,
         neuralScores = if (timestamps.isEmpty()) null else NeuralRallyScores(modelId, timestamps.toDoubleArray(), probabilities.toFloatArray()),
@@ -170,7 +163,7 @@ internal fun NativeProject.onTimeline(original: NativeProject, parts: List<Recor
             parts.stateSignals { it.allLabelsV2() }, parts.stateSignals { it.previousProduction() }),
         productionServeOutputs = ProductionServeOutputs(
             parts.serveSignals { it.allLabelsV2() }, parts.serveSignals { it.previousProduction() }),
-        suppression = suppression, servingSide = serve, sideSwitch = switches,
+        suppression = null, servingSide = serve, sideSwitch = switches,
         servingSideStatus = when {
             !enabled -> ServingSideAnalysisStatus.DISABLED
             serve != null && (!sideSwitchEnabled || switches != null) -> ServingSideAnalysisStatus.READY

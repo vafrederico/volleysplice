@@ -1,5 +1,7 @@
 # Suppression product implementation plan
 
+> Historical plan. The apps no longer run suppression. Older projects retain their saved rallies, edits and cleanup decisions. New analyses never generate cleanup suggestions.
+
 **Status:** Historical implementation plan. Both web and Android now ship cleanup—the default and label choices below reflect the original plan rather than current settings. Today's Legacy editors default to aggressive cleanup (`disable-initially`) when cleanup output exists; Android labels the levels **Off / Light / Recommended / Strong**, and neural rally models do not apply Legacy cleanup. See [Android editor docs](../android/README.md#native-editor-and-export).
 
 ## Goal and policy levels

@@ -248,38 +248,6 @@ function rangeHasReviewableFootage(
   return cursor < end;
 }
 
-type CleanupStrength = "off" | "light" | "standard" | "strong";
-
-function cleanupStrengthForPolicy(
-  policy: CutDraft["selectedSuppressionPolicy"],
-): CleanupStrength {
-  switch (policy) {
-    case "none":
-      return "off";
-    case "conservative":
-      return "light";
-    case "balanced":
-      return "standard";
-    case "aggressive":
-      return "strong";
-  }
-}
-
-function suppressionPolicyForCleanup(
-  cleanup: CleanupStrength,
-): CutDraft["selectedSuppressionPolicy"] {
-  switch (cleanup) {
-    case "off":
-      return "none";
-    case "light":
-      return "conservative";
-    case "standard":
-      return "balanced";
-    case "strong":
-      return "aggressive";
-  }
-}
-
 function usePrototype(
   review: ReadyDesignReview,
   initialStage: Stage = "review",
@@ -288,10 +256,7 @@ function usePrototype(
 ) {
   const neuralRallyModel = isNeuralModelId(review.productAnalysis?.modelId ?? "")
     || review.draft.cuts.some(cut => cut.agreement === "neural");
-  const cleanupAvailable = !neuralRallyModel && Boolean(review.suppression);
-  const cleanupUnavailableReason = neuralRallyModel
-    ? "Automatic cleanup is available with the Legacy model. Review BETA model rallies directly in the timeline."
-    : "Automatic cleanup is unavailable for this analysis.";
+  const cleanupAvailable = !neuralRallyModel && Boolean(review.suppression?.suggestions.length);
   const [baseDraft, setBaseDraft] = useState(review.draft);
   const [keepSelection,setKeepSelection] = useState(false);
   const [scoreRequest,setScoreRequest] = useState<ScoreRequest|null>(null);
@@ -348,13 +313,6 @@ function usePrototype(
   const [beforePadding, setBeforePadding] = useState(review.draft.beforePaddingSeconds);
   const [afterPadding, setAfterPadding] = useState(review.draft.afterPaddingSeconds);
   const [joinGap, setJoinGap] = useState(review.draft.joinGapSeconds);
-  const [cleanup, setCleanup] = useState<CleanupStrength>(
-    cleanupAvailable ? cleanupStrengthForPolicy(review.draft.selectedSuppressionPolicy) : "off",
-  );
-  function selectCleanup(value: CleanupStrength) {
-    setCleanup(value);
-    if (value !== "off") setBaseDraft(current => ({ ...current, suppressionInitialBehavior: "disable-initially" }));
-  }
   const [reviewMessage, setReviewMessage] = useState(`${initialClips.filter((clip) => clip.included && !clip.reviewed && clipRequiresConfidenceReview(clip, review.draft.confidenceReviewThreshold)).length} clips remain to check in the current review.`);
   const [scoreEnabled, setScoreEnabled] = useState(review.draft.scoreTracking.enabled);
   const [previewScoreOverlay, setPreviewScoreOverlay] = useState(review.draft.renderScoreOverlay);
@@ -458,7 +416,7 @@ function usePrototype(
       renderScoreOverlay: previewScoreOverlay,
       renderScoreOnFinalVideo,
       fadeScoreOverlay,
-      selectedSuppressionPolicy: cleanupAvailable ? suppressionPolicyForCleanup(cleanup) : "none",
+      selectedSuppressionPolicy: cleanupAvailable ? baseDraft.selectedSuppressionPolicy : "none",
       suppressionDecisionOverrides,
       reviewedCutIds: clips.filter((clip) => clip.reviewed && clip.origin === "model").map((clip) => clip.id),
       cuts: clips.map((clip) => {
@@ -530,7 +488,6 @@ function usePrototype(
   }, [
     afterPadding,
     beforePadding,
-    cleanup,
     cleanupAvailable,
     clips,
     excludedRanges,
@@ -593,7 +550,6 @@ function usePrototype(
     setBeforePadding(draft.beforePaddingSeconds);
     setAfterPadding(draft.afterPaddingSeconds);
     setJoinGap(draft.joinGapSeconds);
-    setCleanup(cleanupAvailable ? cleanupStrengthForPolicy(draft.selectedSuppressionPolicy) : "off");
     setScoreEnabled(draft.scoreTracking.enabled);
     setPreviewScoreOverlay(draft.renderScoreOverlay);
     setRenderScoreOnFinalVideo(draft.renderScoreOnFinalVideo);
@@ -1585,7 +1541,7 @@ function usePrototype(
     playing, setPlaying, playbackAvailable, finalPreview, setFinalPreview,
     playbackRate, setPlaybackRate,
     beforePadding, setBeforePadding,
-    afterPadding, setAfterPadding, joinGap, setJoinGap, cleanup, setCleanup: selectCleanup, cleanupAvailable, cleanupUnavailableReason,
+    afterPadding, setAfterPadding, joinGap, setJoinGap, cleanupAvailable,
     restoreHistory, historyStorageFailed, resetProjectChanges,
     reviewMessage, scoreEnabled, setScoreEnabled, previewScoreOverlay, setPreviewScoreOverlay,
     fadeScoreOverlay, setFadeScoreOverlay,
@@ -2173,7 +2129,7 @@ function Timeline({ state, labeled = true }: { state: Prototype; labeled?: boole
         <span data-kind="review">Needs review</span>
         <span data-kind="out">Left out</span>
         <span data-kind="manual">Added manually</span>
-        <span data-kind="suppression">Cleanup review</span>
+        {state.suppressionPending > 0 && <span data-kind="suppression">Cleanup review</span>}
       </div>
     </section>
   );
@@ -2355,9 +2311,6 @@ function FineTune({ state, modal = false }: { state: Prototype; modal?: boolean 
         <label><span>Extra before <output>{state.beforePadding.toFixed(1)}s</output></span><input type="range" min="0" max="10" step="0.5" value={state.beforePadding} onChange={(event) => state.setBeforePadding(Number(event.currentTarget.value))} /></label>
         <label><span>Extra after <output>{state.afterPadding.toFixed(1)}s</output></span><input type="range" min="0" max="10" step="0.5" value={state.afterPadding} onChange={(event) => state.setAfterPadding(Number(event.currentTarget.value))} /></label>
         <label><span>Join gaps under <output>{state.joinGap.toFixed(1)}s</output></span><input type="range" min="0" max="10" step="0.5" value={state.joinGap} onChange={(event) => state.setJoinGap(Number(event.currentTarget.value))} /></label>
-        {state.cleanupAvailable
-          ? <label><span>Automatic cleanup</span><select value={state.cleanup} onChange={(event) => state.setCleanup(event.currentTarget.value as CleanupStrength)}><option value="off">Off</option><option value="light">Light</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label>
-          : <p className="td-status-message">{state.cleanupUnavailableReason}</p>}
       </div>
     </details>
   );
@@ -3032,7 +2985,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
       <header><div><p className="td-kicker">Game timeline</p><h2 id="rd-timeline-title">Source time, cuts, and match events</h2></div><span>Drag anywhere to seek</span></header>
       {renderRow(state.gameStart, midpoint, 0)}
       {renderRow(midpoint, state.gameEnd, 1)}
-      <div className="rd-timeline-key"><span data-kind="core">Rally core</span><span data-kind="padding">Padding</span><span data-kind="review">Needs review</span><span data-kind="suppression">Pending suppression</span><span data-kind="removed">Removed</span><span data-kind="serve">Serve</span><span data-kind="switch">Side switch</span><span data-kind="ignored">Excluded</span><span data-kind="gap">Joined gap</span></div>
+      <div className="rd-timeline-key"><span data-kind="core">Rally core</span><span data-kind="padding">Padding</span><span data-kind="review">Needs review</span>{state.suppressionPending > 0 && <span data-kind="suppression">Pending suppression</span>}<span data-kind="removed">Removed</span><span data-kind="serve">Serve</span><span data-kind="switch">Side switch</span><span data-kind="ignored">Excluded</span><span data-kind="gap">Joined gap</span></div>
     </section>
   );
 }
@@ -3061,7 +3014,7 @@ function RallyDeskSettingsModal({
           <div><p className="td-kicker">Final cut settings</p><h2 id="rd-settings-title">Fine-tune final cut</h2></div>
           <button type="button" onClick={onClose} aria-label="Close final cut settings">×</button>
         </header>
-        <p>{state.cleanupAvailable ? "Adjust the padding around every rally, short joined gaps, and automatic cleanup strength." : "Adjust the padding around every rally and short joined gaps."}</p>
+        <p>Adjust the padding around every rally and short joined gaps.</p>
         <FineTune state={state} modal />
         <footer><button className="td-primary-button" type="button" onClick={onClose}>Done</button></footer>
       </section>
@@ -3301,7 +3254,7 @@ function ReviewLane({ review }: { review: ReadyDesignReview }) {
                 <ScorePanel state={state} compact />
               </details>
               <details className="rl-secondary">
-                <summary>Padding and automatic cleanup</summary>
+                <summary>Padding and short gaps</summary>
                 <FineTune state={state} />
               </details>
               <footer><span>{state.storageMessage}</span><button className="td-primary-button" type="button" onClick={() => state.setStage("deliver")}>Finish review</button></footer>

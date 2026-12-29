@@ -88,6 +88,7 @@ android {
 
     sourceSets.getByName("main").java.directories += "../video-common/src/main/java"
     sourceSets.getByName("main").java.directories += "../neural-runtime/src/main/java"
+    sourceSets.getByName("test").java.directories += "src/testSupport/java"
     sourceSets.getByName("test").kotlin.directories += "src/testSupport/kotlin"
     sourceSets.getByName("androidTest").kotlin.directories += "src/testSupport/kotlin"
     sourceSets.getByName("androidTest").assets.directories += "src/test/resources"
@@ -104,6 +105,7 @@ android {
 }
 
 if (providers.gradleProperty("pipelineBenchmark").isPresent) {
+    android.sourceSets.getByName("debug").java.directories += "src/testSupport/java"
     android.sourceSets.getByName("debug").java.directories += "src/pipelineBenchmark/java"
     android.sourceSets.getByName("debug").manifest.srcFile("src/pipelineBenchmark/AndroidManifest.xml")
     android.sourceSets.getByName("debug").java.directories += "../neuralbenchmark/src/main/java"
@@ -220,22 +222,6 @@ val prepareServingAssets by tasks.registering {
     }
 }
 
-val verifySuppressionAsset by tasks.registering {
-    val asset = layout.projectDirectory.file(
-        "src/main/assets/suppression-overlap-exclusion-retrained.json",
-    )
-    inputs.file(asset)
-    doLast {
-        val expected = "02274d0f17b89cd54ea24da7d1665a6475e48dc0f554d06092e9ef892332d4f1"
-        val actual = MessageDigest.getInstance("SHA-256")
-            .digest(asset.asFile.readBytes())
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        check(actual == expected) {
-            "Frozen suppression asset hash mismatch: expected $expected, got $actual"
-        }
-    }
-}
-
 val verifyServingSideAsset by tasks.registering {
     val asset = layout.projectDirectory.file(
         "src/main/assets/serving-side-85bc3325fbd4.json",
@@ -284,7 +270,7 @@ val verifySideSwitchAsset by tasks.registering {
 }
 
 tasks.named("preBuild").configure {
-    dependsOn(verifySuppressionAsset, verifyServingSideAsset, verifySideSwitchAsset, prepareNeuralAssets, prepareServingAssets)
+    dependsOn(verifyServingSideAsset, verifySideSwitchAsset, prepareNeuralAssets, prepareServingAssets)
 }
 
 dependencies {

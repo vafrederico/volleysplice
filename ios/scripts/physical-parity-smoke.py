@@ -140,6 +140,8 @@ class PhysicalParitySmoke(editor_module.EditorSmoke):
         counters = {}
         for name, label in (("reviewCleanup", "Review cleanup"), ("reviewClips", "Review clips"),
                             ("reviewServes", "Review serves")):
+            if name == "reviewCleanup" and not self.nodes(name):
+                continue
             node = self.node(name, require_visible=False)
             value = node.get("label", "")
             if not re.fullmatch(re.escape(label) + r" \d+", value):
@@ -181,25 +183,25 @@ class PhysicalParitySmoke(editor_module.EditorSmoke):
         self.wait(lambda: bool(self.visible("settingsDone")), "Settings did not open")
         try:
             for _ in range(6):
-                self.absent("undoEdit", "ignoreReason", "suppressionBehavior", prefixes=("suppression-",))
-                if self.visible("suppressionPolicy"):
+                self.absent("undoEdit", "ignoreReason", "suppressionBehavior", "suppressionPolicy", prefixes=("suppression-",))
+                if self.visible("resetRanges"):
                     break
                 self.scroll_form()
-            self.node("suppressionPolicy")
-            self.capture("settings-policy")
-            self.record("settings-policy-only", modified=False)
+            self.node("resetRanges")
+            self.capture("settings-restore")
+            self.record("settings-restore-only", modified=False)
         finally:
             self.source(refresh=True)
             if self.visible("settingsDone"):
                 self.click("settingsDone")
                 # With WDA idle waits disabled, a dismissed native sheet can
                 # leave its underlying header temporarily non-hittable.
-                self.wait(lambda: bool(self.visible("reviewCleanup")), "Editor header did not return after settings")
+                self.wait(lambda: bool(self.visible("reviewClips")), "Editor header did not return after settings")
 
     def review_navigation(self):
-        cleanup = self.node("reviewCleanup", require_visible=False)
-        if cleanup.get("enabled") == "true":
-            before = cleanup.get("label")
+        cleanup = self.nodes("reviewCleanup")
+        if cleanup and cleanup[0].get("enabled") == "true":
+            before = cleanup[0].get("label")
             self.click("reviewCleanup")
             self.wait(lambda: bool(self.nodes("cleanupSelection")), "Cleanup did not select a suggestion")
             selected = self.value("cleanupSelection")
@@ -221,7 +223,8 @@ class PhysicalParitySmoke(editor_module.EditorSmoke):
                 (self.output / "persistent-cleanup-intent.json").write_text(json.dumps(intent, indent=2), encoding="utf-8")
                 self.click(action)
                 self.wait(lambda: self.value("keepRally") == expected
-                          and self.node("reviewCleanup", require_visible=False).get("label") == f"Review cleanup {remaining_count}",
+                          and (self.node("reviewCleanup", require_visible=False).get("label") == f"Review cleanup {remaining_count}"
+                               if remaining_count else not self.nodes("reviewCleanup")),
                           f"Cleanup decision did not resolve the expected {resolved_count} logical-group fragments")
                 self.capture("cleanup-" + self.args.cleanup_action)
                 self.record("cleanup-decision", **intent, restored=False)

@@ -10,9 +10,6 @@ import {
   suppressionSuggestionState,
 } from "../../prod/src/lib/cut-draft.ts";
 import {
-  buildSuppressionSuggestions,
-  nextSuppressionAfterTime,
-  nextSuppressionSuggestion,
   suggestionsForPolicy,
   type ActiveSuppressionPolicyId,
   type SuppressionSuggestion,
@@ -23,7 +20,8 @@ import {
   SUPPRESSION_ARTIFACT_SHA256,
   SUPPRESSION_BROWSER_ASSET_SHA256,
   SUPPRESSION_WEIGHTS_SHA256,
-} from "../../prod/src/lib/on-device/suppression-model.ts";
+} from "../../scripts/legacy-replay/suppression-model.ts";
+import { buildSuppressionSuggestions } from "../../scripts/legacy-replay/suppression-policy.ts";
 import { createHash } from "node:crypto";
 
 const fixture = JSON.parse(readFileSync(
@@ -38,9 +36,9 @@ function normalizedIntervals(
   return suggestionsForPolicy(suggestions, policy).map(({ start, end }) => [start, end]);
 }
 
-test("suppression browser asset is pinned to the corrected head and held decoder", () => {
+test("archived suppression baseline is pinned to the corrected head and held decoder", () => {
   const asset = readFileSync(new URL(
-    "../../prod/public/runtime/suppression-39eddf581639.json",
+    "../../scripts/legacy-replay/suppression-39eddf581639.json",
     import.meta.url,
   ));
   assert.equal(createHash("sha256").update(asset).digest("hex"), SUPPRESSION_BROWSER_ASSET_SHA256);
@@ -90,9 +88,9 @@ function materializerDraft() {
   return draft;
 }
 
-test("new projects default to Strong automatic cleanup", () => {
+test("new projects do not enable suppression", () => {
   const draft = createCutDraft({
-    analysisId: "strong-cleanup-default",
+    analysisId: "no-cleanup-default",
     recordingId: "recording",
     duration: 30,
     rallies: [
@@ -100,7 +98,7 @@ test("new projects default to Strong automatic cleanup", () => {
     ],
     ignoredIntervals: [],
   });
-  assert.equal(draft.selectedSuppressionPolicy, "aggressive");
+  assert.equal(draft.selectedSuppressionPolicy, "none");
 });
 
 const splitSuggestion: SuppressionSuggestion = {
@@ -113,20 +111,6 @@ const splitSuggestion: SuppressionSuggestion = {
   sourceProductionIds: ["PP-001"],
   eligiblePolicyIds: ["conservative", "balanced", "aggressive"],
 };
-
-test("suppression navigation is source ordered, wraps, and never changes decisions", () => {
-  const suggestions = [
-    { ...splitSuggestion, id: "later", start: 12, end: 13 },
-    { ...splitSuggestion, id: "earlier", start: 4, end: 5 },
-  ];
-  assert.equal(nextSuppressionSuggestion(suggestions, "", 1)?.id, "earlier");
-  assert.equal(nextSuppressionSuggestion(suggestions, "", -1)?.id, "later");
-  assert.equal(nextSuppressionSuggestion(suggestions, "later", 1)?.id, "earlier");
-  assert.equal(nextSuppressionSuggestion(suggestions, "earlier", -1)?.id, "later");
-  assert.equal(nextSuppressionAfterTime(suggestions, 3)?.id, "earlier");
-  assert.equal(nextSuppressionAfterTime(suggestions, 4)?.id, "later");
-  assert.equal(nextSuppressionAfterTime(suggestions, 13)?.id, "earlier");
-});
 
 test("No suppression exactly preserves the prior final interval list", () => {
   const draft = materializerDraft();

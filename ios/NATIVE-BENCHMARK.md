@@ -36,7 +36,7 @@ xcodebuild -project VolleySplice.xcodeproj -scheme VolleySpliceBenchmark \
   test-without-building
 ```
 
-Timed 120-second run across all three models (fresh cache per model, includes serving-side, side-switch, and project round-trip; excludes MP4 export; resolves `BENCHMARK_SOURCE` / `RECORDING_INDEX` via the external private ledger and keeps `.private.log` outside Git):
+Timed 120-second run across both models (fresh cache per model, includes serving-side, side-switch, and project round-trip; excludes MP4 export; resolves `BENCHMARK_SOURCE` / `RECORDING_INDEX` via the external private ledger and keeps `.private.log` outside Git):
 
 ```sh
 python3 scripts/run-neural-benchmark.py --platform macos \

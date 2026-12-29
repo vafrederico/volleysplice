@@ -26,7 +26,7 @@ import fs from 'node:fs';
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
 const base=input.repoUrl;
 const core=await import(base+'/prod/src/lib/on-device/model.ts');
-const ensemble=await import(base+'/prod/src/lib/on-device/ensemble.ts');
+const ensemble=await import(base+'/lib/production-ensemble.ts');
 const serving=await import(base+'/prod/src/lib/on-device/serving-side-model.ts');
 const asset=name=>JSON.parse(fs.readFileSync(new URL(base+'/prod/public/runtime/'+name),'utf8'));
 const times=Float64Array.from(input.times), contextual=Float32Array.from(input.contextual);
@@ -96,7 +96,7 @@ def run(args):
     runtime_identity = common.identity(runtime_path)
     runtime = json.loads(runtime_path.read_text())
     for key, (filename, _) in production.ASSETS.items():
-        if common.identity(REPO/'prod/public/runtime'/filename) != prior['browserRuntimes'][key]:
+        if common.identity(production.runtime_asset(filename)) != prior['browserRuntimes'][key]:
             raise ValueError('Production model runtime changed')
     config = FeatureConfig.from_dict(json.loads(Path(prior['browserRuntimes']['previous']['path']).read_text())['featureConfig'])
     contextual, names = contextualize(sequence, config)

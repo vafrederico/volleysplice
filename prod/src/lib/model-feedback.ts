@@ -375,7 +375,7 @@ export function createModelFeedbackBundle(
       : null,
     initialInference: {
       modelId: analysis.modelId,
-      modelLabel: model?.label ?? (analysis.modelId === PRODUCTION_ENSEMBLE_MODEL_ID ? "Legacy model" : "Saved model"),
+      modelLabel: model?.label ?? "Saved model",
       modelSelection: model?.value ?? (analysis.modelId === PRODUCTION_ENSEMBLE_MODEL_ID ? "ensemble" : "unknown"),
       componentsRole: neural ? "score-support" : "rally-and-score",
       components: [

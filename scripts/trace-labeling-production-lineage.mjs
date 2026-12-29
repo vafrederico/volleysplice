@@ -4,7 +4,7 @@ import fs from "node:fs";
 
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const model = await import(input.repoUrl + "/prod/src/lib/on-device/model.ts");
-const ensemble = await import(input.repoUrl + "/prod/src/lib/on-device/ensemble.ts");
+const ensemble = await import(input.repoUrl + "/lib/production-ensemble.ts");
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const exact = (actual, expected, message) => require(JSON.stringify(actual) === JSON.stringify(expected), message);
 const clean = row => ({ start: row.start, end: row.end, confidence: row.confidence });

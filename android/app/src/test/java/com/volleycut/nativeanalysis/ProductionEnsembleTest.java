@@ -10,7 +10,7 @@ import java.util.List;
 public final class ProductionEnsembleTest {
     @Test
     public void unionsOverlapsAndFlagsEverySingleModelRange() {
-        List<AnalysisTypes.Interval> merged = ProductionEnsemble.merge(
+        List<AnalysisTypes.Interval> merged = ReferenceEnsemble.merge(
                 List.of(
                         interval(10, 18, .9f),
                         interval(30, 35, .8f),
@@ -37,7 +37,7 @@ public final class ProductionEnsembleTest {
 
     @Test
     public void transitivelyOverlappingDetectionsFormOneAgreementRange() {
-        List<AnalysisTypes.Interval> merged = ProductionEnsemble.merge(
+        List<AnalysisTypes.Interval> merged = ReferenceEnsemble.merge(
                 List.of(interval(10, 15, .9f), interval(18, 22, .8f)),
                 List.of(interval(14, 19, .7f))
         );
@@ -48,7 +48,7 @@ public final class ProductionEnsembleTest {
 
     @Test
     public void touchingDetectionsRemainSeparateDisagreements() {
-        List<AnalysisTypes.Interval> merged = ProductionEnsemble.merge(
+        List<AnalysisTypes.Interval> merged = ReferenceEnsemble.merge(
                 List.of(interval(1, 3, .9f)),
                 List.of(interval(3, 5, .8f))
         );

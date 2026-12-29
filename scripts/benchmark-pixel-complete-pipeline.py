@@ -54,7 +54,7 @@ def main():
     source=p.add_mutually_exclusive_group(required=True)
     source.add_argument('--video-name');source.add_argument('--source-uri')
     p.add_argument('--seconds',type=float,default=120)
-    p.add_argument('--runs',type=int,default=4);p.add_argument('--families',default='production,mobile,dino')
+    p.add_argument('--runs',type=int,default=4);p.add_argument('--families',default='mobile,dino')
     p.add_argument('--transfer-models',action='store_true')
     p.add_argument('--shared-decoding',action='store_true',help='Experimental shared AV/MobileNet decoder; fresh-input mobile families only')
     p.add_argument('--capture-pixel-hashes',action='store_true',help='Capture prepared neural input hashes for decoder parity; adds diagnostic work')
@@ -91,6 +91,7 @@ def main():
         if len(ids)!=1:raise RuntimeError(f'MediaStore matches: {len(ids)}')
         source_uri='content://media/external/video/media/'+ids[0]
     families=a.families.split(',')
+    if 'production' in families: p.error('Use the original benchmark revision to time the retired ensemble')
     if not set(families)<=set(('production','mobile','mobile-large','dino','specialist-smoke','tensor-io-smoke','mobile-terminal','dino-terminal')):raise ValueError('Unknown family')
     input_contract=None
     if any(family in ('mobile','mobile-large') for family in families):
@@ -101,7 +102,7 @@ def main():
         (a.output/'input-contract.json').write_text(json.dumps(input_contract,indent=2))
     if a.transfer_models:
         for family in families:
-            if family in ('production','specialist-smoke','tensor-io-smoke'):continue
+            if family in ('specialist-smoke','tensor-io-smoke'):continue
             for suffix in ('-encoder-fp32.onnx','-tcn-dynamic-fp32.onnx','-pipeline.json'):
                 transfer(a.graphs/(family+suffix))
         for family in ('mobile','mobile-large'):

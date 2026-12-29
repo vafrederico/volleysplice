@@ -33,7 +33,7 @@ Never patch a mismatch by renaming columns or reordering a model file. Any chang
 
 ## Production profile
 
-Web, Android, and iOS default to **Maximum coverage · BETA** (Distilled Large, highest recall), with **Balanced · BETA** (highest F1) and **Legacy model** (two-model ensemble) as selectable options. Each run executes only the chosen rally model. The F104 AV profile below is still required for every mode—it feeds both neural fusion and the legacy serve/dead-state evidence used by score specialists.
+Web, Android and iOS default to **Maximum coverage** (highest recall) and also offer **Balanced** (highest F1). Both use the F104 AV profile for neural fusion and the serve and dead-state evidence used by score tracking.
 
 ### Neural rally inputs (3,952 values per 4 Hz tick)
 
@@ -43,13 +43,13 @@ Each 4 Hz tick combines **104 AV features + 3,840 regional image features (4 × 
 - **Scaling:** The selected model bundle scales the 104 AV and 8 quality columns; the 3,840 image values are unscaled.
 - **Partial game windows:** The first AV tick starts on the source-aligned 4 Hz grid at or after the window start (never shift the grid phase per window). On web, image extraction extends from 3 s before the window start to 3 s after the window end (clipped to video duration), starting on the 2 Hz grid at or before that extended start so the centered serving fallback has context near window edges. Rally fusion still uses the causal preceding image at each 4 Hz tick, and decoded rallies/exports stay clipped to the game window. Keep nominal sample times, selected frame presentation times, and quality offsets separate.
 - **Saved scores:** New runs save the TCN's four raw sigmoid heads (`live`, `serve`, `end`, `keep`) on the 4 Hz timeline. Feedback exports include those scores, model ID, AV features, and user edits—never image embeddings—so imports restore without re-running video inference ([feedback format](prod/docs/model-feedback-bundle.md)).
-- **Model switching & caches:** Switching between Recall and F1 swaps the encoder, TCN, normalizer, and decoder together along with the paired centered serving fallback on all three platforms. Because Recall and F1 encoders have different weights, cache keys must include model ID, preprocessing contract, source, ROI, and game window. Serving-side and optional side-switch features run on the selected model's rally starts; ensemble suppression applies only to **Legacy model**. See [bundle manifests](models/distilled-large/README.md) and [integration checks](docs/research/distilled-large-production-integration.md).
+- **Model switching & caches:** Switching between Recall and F1 swaps the encoder, TCN, normalizer, and decoder together along with the paired centered serving fallback on all three platforms. Because Recall and F1 encoders have different weights, cache keys must include model ID, preprocessing contract, source, ROI, and game window. Serving-side and optional side-switch features run on the selected model's rally starts. See [bundle manifests](models/distilled-large/README.md) and [integration checks](docs/research/distilled-large-production-integration.md).
 
 ### Platform preprocessing differences
 
 Matching model IDs across clients does not mean identical decoded pixels—each platform keeps its own explicit contract:
 
-- **Web:** Neural runs use `opencv-area-nearest-grid-v1` AV extraction and FP16-rounded embedding caches. **Legacy model** keeps `canvas-preceding-v1` because switching it to `opencv-area-nearest-grid-v1` hurt both full-video legacy F1 and extraction speed ([web validation](docs/research/web-visual-preprocessing-validation.md)).
+- **Web:** Both models use `opencv-area-nearest-grid-v1` AV extraction and FP16-rounded embedding caches. See [web validation](docs/research/web-visual-preprocessing-validation.md).
 - **Android:** Uses repaired RGB-before-area AV extraction (currently `opencv-v4-hdr-sdr-nearest-frame` in `NativeFeatureCache`; see repair history below for `opencv-v3-area-nearest-frame`) and FP32 embeddings, sharing one MediaCodec decode pass for AV and neural frames when supported (or a separate image pass when AV is cached).
 - **iOS:** Shares one AVFoundation NV12 decode pass for 4 Hz AV and 2 Hz encoder frames using actual presentation timestamps (earlier ties), metadata-aware YUV conversion, area resizing for AV, fractional bilinear letterboxing for the encoder, clean-aperture pooling/quality math, and Android-matched audio percentile interpolation (invalidating old visual/audio caches together). See [the iOS neural parity doc](ios/NEURAL-PARITY.md).
 
@@ -375,7 +375,7 @@ The [score cache](ios/App/JointScoreRuntime.swift) keeps raw serving rows and sw
 
 ## Production-browser serving-side pipeline
 
-For compatible inputs the [web coordinator](prod/src/lib/on-device/tracking-inference.ts) uses the joint feature contract above. During fresh neural analysis, a dedicated worker receives the bottom 96 rows of the encoder's 224×126 image at 2 Hz. Restored projects and Legacy analyses can [resample the video](prod/src/lib/on-device/tracking-samples.ts) on the same grid. Player observations are temporary. Ball requests cover the union of both windows and one tick of triplet context at each end. The browser groups nearby timestamps, converts the nearest available frames to 512×288 BGR and distributes triplets across one to three single-threaded ONNX Runtime Web workers. Results are indexed by the central tick before trajectory selection.
+For compatible inputs the [web coordinator](prod/src/lib/on-device/tracking-inference.ts) uses the joint feature contract above. During fresh neural analysis, a dedicated worker receives the bottom 96 rows of the encoder's 224×126 image at 2 Hz. Restored projects can [resample the video](prod/src/lib/on-device/tracking-samples.ts) on the same grid. Player observations are temporary. Ball requests cover the union of both windows and one tick of triplet context at each end. The browser groups nearby timestamps, converts the nearest available frames to 512×288 BGR and distributes triplets across one to three single-threaded ONNX Runtime Web workers. Results are indexed by the central tick before trajectory selection.
 
 The fallback on each platform follows the chosen rally model. The following table describes the web fallback.
 
@@ -383,9 +383,8 @@ The fallback on each platform follows the chosen rally model. The following tabl
 | --- | --- | --- |
 | Maximum coverage (`distilled-large-recall-v1`) | `serving-side-centered-recall-v1` | Recall encoder centered window + 237 ranks + 12 quality values |
 | Balanced (`distilled-large-f1-v1`) | `serving-side-centered-f1-v1` | Balanced encoder centered window + 237 ranks + 12 quality values |
-| Legacy model | `serving-side-fixed-flight-v3` | `SERVSIDE237-FLIGHT` ranks + frozen logistic classifier |
 
-All three fallback paths extract the same 237 raw specialist features and pass results through the independent `serving-side-hybrid-serve-gate-v2` gate. Fixed-flight runtime: [`serving-side-85bc3325fbd4.json`](prod/public/runtime/serving-side-85bc3325fbd4.json) (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`). Web neural serving manifests: [`models/serving-side/web-manifest.json`](models/serving-side/web-manifest.json) and [`prod/public/runtime/serving-models/manifest.json`](prod/public/runtime/serving-models/manifest.json).
+Both fallback paths extract the same 237 raw specialist features and pass results through the independent `serving-side-hybrid-serve-gate-v2` gate. Fixed-flight runtime: [`serving-side-85bc3325fbd4.json`](prod/public/runtime/serving-side-85bc3325fbd4.json) (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`). Web neural serving manifests: [`models/serving-side/web-manifest.json`](models/serving-side/web-manifest.json) and [`prod/public/runtime/serving-models/manifest.json`](prod/public/runtime/serving-models/manifest.json).
 
 This branch is candidate-conditioned (separate from F104/520) and runs in two independent steps at each saved rally/serve anchor:
 
@@ -471,11 +470,11 @@ The graph scales the 237 ranks and 12 quality values with frozen training means/
 At each source-aligned anchor, both legacy serve heads are checked within `±1 s`:
 
 - Either serve head `>= 0.85` -> expose side (`serve-head`).
-- Otherwise, inside a `both-models` legacy rally -> expose side with mandatory review (`production-rally-recovery`).
+- Otherwise, inside a selected neural rally -> expose side with mandatory review (`production-rally-recovery`).
 - Otherwise, for an independently decoded neural rally -> mandatory review (`neural-rally-recovery` in [`serving-side-model.ts`](prod/src/lib/on-device/serving-side-model.ts); [`serving-side-policy.ts`](prod/src/lib/on-device/serving-side-policy.ts) also upgrades saved neural `not-serve` entries).
 - Otherwise -> `not-serve`.
 
-For the **Legacy fixed-flight fallback**, near probability in `[0.3121748736511044, 0.5028396703865513)` triggers `side-score` review. For the centered serving fallbacks, only the side estimate and `side-score` review reason are replaced (all three seeds must accept and agree under the 98%-target cutoffs in [the serving manifest](models/serving-side/web-manifest.json); displayed `nearProbability` is the mean of the three routing ratios, not a calibrated correctness probability). Serve-gate review reasons and `not-serve` verdicts always survive; side confidence never clears a gate review, and the gate never alters rally intervals.
+For the **historical fixed-flight classifier**, near probability in `[0.3121748736511044, 0.5028396703865513)` triggers `side-score` review. For the centered serving fallbacks, only the side estimate and `side-score` review reason are replaced (all three seeds must accept and agree under the 98%-target cutoffs in [the serving manifest](models/serving-side/web-manifest.json); displayed `nearProbability` is the mean of the three routing ratios, not a calibrated correctness probability). Serve-gate review reasons and `not-serve` verdicts always survive; side confidence never clears a gate review, and the gate never alters rally intervals.
 
 ## Production-browser side-switch pipeline
 
@@ -521,7 +520,7 @@ Research-only features below must pass development gates, runtime budgets, and c
 | Side-switch v1 appearance context | 7 appearance/detection-change values, before/after summaries, gap duration, missingness flags (36 inputs) | Rejected for auto use; retained review-ranking baseline ([report](docs/research/side-switch-specialist-v1-2026-08-20.md)). |
 | Serving-side v1 existing bank | 19 rally-anchor motion/palette/HOG scalars + 19 missingness flags (38 inputs) | Research baseline; failed on protected indoor recording ([report](docs/research/serving-side-specialist-v1-2026-08-20.md)). |
 | Joint player and ball serving model | 288 formation features, 91 trajectory features per window, and their ranks | Default on compatible video on all three platforms ([contract](#player-and-ball-serving-features)). |
-| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Legacy fallback on all three platforms. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
+| Serving-side fixed-flight v3 | 82 court-flow + 155 4×6 flight ranks (237 inputs) | Historical classifier. Current fallbacks reuse its extractor. 24-row uncertainty review confirmed labels without refit ([todo](docs/research/serving-side-improvement-todo.md)). |
 | Serving-side hybrid serve gate v2 | Two legacy serve heads + `both-models` rally recovery | Independent of the serving-side classifier ([report](docs/research/serving-side-hybrid-serve-gate-2026-08-21.md)). |
 | Serving-side temporal embedding head | Recall encoder's 13 frames over ±3 s (4×960 tokens + validity + 2 time scalars) | Retained research comparing temporal vs. anchor-only balanced accuracy ([report](docs/research/serving-side-temporal-head-2026-10-13.md)). |
 | Serving-side hybrid & selective heads | Temporal tokens + 237 ranks + refitted prior; independent far/near evidence for review | Retained research predecessors to centered head ([hybrid](docs/research/serving-side-hybrid-head-2026-10-13.md), [precision](docs/research/serving-side-precision-head-2026-10-14.md)). |

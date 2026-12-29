@@ -6,13 +6,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Any, Mapping
 
-from analysis.artifacts import atomic_write_text
-
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY))
+
+from analysis.artifacts import atomic_write_text
+from analysis.private_ledger import private_value
+
 DEFAULT_CONTRACT = (
     REPOSITORY / "data/side-switch-current-research-winner-production-port-v1.json"
 )
@@ -36,8 +40,9 @@ def _sha256(path: Path) -> str:
 
 def export(contract_path: Path, output: Path) -> Mapping[str, Any]:
     contract = _load(contract_path)
+    source_root = Path(private_value(contract["sourceRootIndex"]))
     model_spec = contract["sourceModel"]
-    source_path = Path(str(model_spec["path"])).resolve()
+    source_path = (source_root / model_spec["relativePath"]).resolve()
     source_hash = _sha256(source_path)
     if source_hash != model_spec["sha256"]:
         raise ValueError(f"side-switch source model changed: {source_hash}")

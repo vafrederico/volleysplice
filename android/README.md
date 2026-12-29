@@ -6,11 +6,12 @@ UI work follows [`DESIGN_LANGUAGE.md`](DESIGN_LANGUAGE.md) (extending [`../DESIG
 
 ## Analysis pipeline and model options
 
-New projects default to **Maximum coverage · BETA** (highest recall), with **Balanced · BETA** (highest F1) and **Legacy model** (two-model ensemble) as options; your choice is remembered. Each analysis runs only the selected rally model:
+New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. The app remembers your choice.
 
 - **Neural models:** Both FP32 bundles (encoder, TCN, scalar normalizer, decoder) ship offline without the DINO teacher. They add 2 Hz 224-px image embeddings to ranked AV104 + 8 quality scalars (sharing one MediaCodec decode pass on fresh runs, or a separate image pass when AV is cached). Partial game windows include only the preceding 2 Hz image as context; output rallies stay clipped to the window. Switching models keeps existing projects and model provenance intact without reusing incompatible embeddings.
 - **Game window:** Mark the game start and end in setup preview before queueing. Only globally aligned 4 Hz ticks inside that window generate features; bounds belong to the project and cache identity and constrain the editor, playback, padding, and export (older full-video projects keep their legacy identity).
-- **Legacy model pipeline:**
+
+Both models share this pipeline.
 
 ```text
 video URI
@@ -21,13 +22,12 @@ video URI
   -> MediaCodec audio decode + native resampling/FFT features
   -> 104 base features
   -> game-window percentile ranks + +/-2 s context (520 columns)
-  -> all-labels-v2 + previous-production rally/serve/dead-state stacks
-  -> overlap-union-disagreement-v1 ensemble
-  -> frozen overlap-safe suppression + Conservative/Balanced/Aggressive suggestions
+  -> selected encoder's 2 Hz embeddings + ranked features and quality scalars
+  -> temporal heads and decoder for unpadded rallies
+  -> auxiliary rally, serve and dead-state evidence for score tracking
   -> two-window player and ball serving on compatible video
-     (Legacy fallback uses fixed-flight SERVSIDE237)
+     (encoder-paired centered serving fallback)
   -> independent serve gate and optional team-switch analysis
-  -> unpadded candidates with agreement provenance + stage timings
 ```
 
 ### Automatic team switches
@@ -62,7 +62,7 @@ candidate versions. Neither format stores player images or descriptors.
 
 For new scoring runs on full-frame, unrotated 16:9 video of at least 224 × 126,
 Android uses the [two-window serving model](../models/serving-side/README.md)
-with all three rally models. It shares the 2 Hz player detector with automatic
+with both rally models. It shares the 2 Hz player detector with automatic
 team switches and collects 10 Hz ball observations near rally starts. Turning
 switches off skips clothing descriptors and switch inference. Serving still
 uses player locations. The second window can resolve a low-confidence call.
@@ -73,7 +73,7 @@ feedback. Joint outputs store 470 raw values per start. Unsupported inputs or
 unavailable joint inference use the earlier 237-column serving pipeline.
 An intentional review stays a review.
 
-- **Fallback models** for **Balanced** and **Maximum coverage** use their encoder-paired centered serving heads (13-frame windows and 249 specialist/quality features, requiring all three seeds to accept the same side). **Legacy model** falls back to fixed-flight v3. Fresh runs reuse matching image embeddings. Deferred scoring generates sparse half-second samples. Cache reuse checks the producing model ID and fingerprint.
+- **Fallback models** for **Balanced** and **Maximum coverage** use their encoder-paired centered serving heads (13-frame windows and 249 specialist/quality features, requiring all three seeds to accept the same side). Fresh runs reuse matching image embeddings. Deferred scoring generates sparse half-second samples. Cache reuse checks the producing model ID and fingerprint.
 - **Frame selection & open-GOP HEVC:** The 237-column fallback's motion features pick the latest presentation timestamp at or before each requested time (matching web). Planned images must decode at that exact timestamp or fail closed. For open-GOP HEVC clips where Android's previous-sync seek lands after the first planned image, the sampler backs up until the sync sample is at or before that image and decodes forward without substituting a later frame.
 - **Deferred & recoverable:** **Prepare score tracking** defaults on at project creation; turning it off skips serving-side sampling until you turn score tracking on later (which queues only the missing specialist pass in the foreground worker, reusing rallies and serve-head outputs). Specialist failures never discard valid rally results.
 - **Editor & export:** Seeds editable serve markers (manual serves, not-serve, replays, side switches), reduces them to score for both preview and optional Media3 MP4 overlay, and exports/imports browser-compatible schema v3 feedback. Normative contract: [`../docs/serving-side-score-tracking-android-spec.md`](../docs/serving-side-score-tracking-android-spec.md). Pixel instrumentation verifies real H.264 exports across 0°/90°/180°/270° rotations (full cross-runtime corpus gate stays required before signed parity release claims).
@@ -132,7 +132,7 @@ After analysis completes, tap **Open native cut editor**. Unpadded inferred inte
 - Global before/after output padding and short-gap joining (`0–10 s`, default `3 s`), matching preview and export
 - Game-window timeline and focused range timeline with draggable handles, exact seeking, `1x/2x/4x/8x` playback, and final-cut-only preview
 - Keep/Remove review, single-model disagreement review, confidence review, `0.1 s` / `1 s` nudges, per-range reset, manual cuts, and ignored sections
-- **Legacy cleanup:** Defaults to **Strong** (`aggressive` + `disable-initially`) when cleanup output exists; **Off / Light / Recommended / Strong** map to `none`, `conservative`, `balanced`, `aggressive`. Manual cuts and edited rallies stay protected; **Off** keeps saved decisions dormant; older `highlight-only` / `veto-region` settings remain readable for compatibility. Balanced and Maximum coverage neural models don't apply Legacy cleanup (Legacy projects without cleanup output show **Not added** + **Add automatic cleanup**).
+- Older projects retain their saved rallies, edits and cleanup decisions. New analyses never generate cleanup suggestions.
 - Score tracking (near/far/review serves, replays, manual serves, side switches, timeline markers, reversible edits)
 - Atomic draft saves, **Resume native cut editor**, and validated source relinking preserving inference/caches/edits
 - Edit-list JSON, schema v3 model-feedback export/import (no raw video), and exact-boundary MP4 export

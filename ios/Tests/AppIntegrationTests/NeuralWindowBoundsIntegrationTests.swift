@@ -36,7 +36,7 @@ final class NeuralWindowBoundsIntegrationTests: XCTestCase {
             times: times, decodedTimes: times, base: [Float](repeating: 0, count: 16 * 104),
             contextual: [Float](repeating: 0, count: 16 * 520), allLabels: evidence, previous: evidence,
             intervals: [Interval(start: 3.25, end: 4.0006, confidence: 0.9, agreement: "neural")],
-            suppression: nil, servingSide: nil, sideSwitch: nil, scoreError: nil, stageSeconds: [:], cacheHit: false)
+            servingSide: nil, sideSwitch: nil, scoreError: nil, stageSeconds: [:], cacheHit: false)
         let project = try ProjectSession.create(sourceURL: source, result: result)
         XCTAssertEqual(project.gameWindow.endMs, 4000)
         XCTAssertEqual(project.draft.cuts.last?.coreEndMs, 4000)

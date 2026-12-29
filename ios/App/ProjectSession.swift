@@ -2,13 +2,14 @@ import Foundation
 
 enum ProjectSession {
     static func create(sourceURL: URL, result: AnalysisResult) throws -> ProjectDocument {
-        let rallyModel = result.rallyModel ?? .legacy
+        guard let rallyModel = result.rallyModel, rallyModel.isNeural else { throw ProjectError.invalid("Missing rally model") }
         let window = try AnalysisWindowBounds.normalize(start: result.start, end: result.end, duration: result.media.duration)
         let cuts = result.intervals.enumerated().map { index, interval in
             EditableCut(id: String(format: "R%03d", index + 1), coreStartMs: ms(interval.start), coreEndMs: ms(interval.end),
                         confidence: interval.confidence, agreement: interval.agreement)
         }
         var draft = EditorMath.newDraft(ranges: cuts, durationMs: ms(result.media.duration), gameWindow: window, sourceRevision: result.cacheIdentity)
+        draft.selectedSuppressionPolicy = "none"
         var tracking = BoardStyleDefaults.newProject(enabled: result.servingSide != nil)
         if let serving = result.servingSide {
             tracking = try ScoreReducer.seedModelMarkers(tracking, output: serving, sideSwitchOutput: result.sideSwitch)
@@ -25,34 +26,12 @@ enum ProjectSession {
             gameWindow: window, roi: [result.roi.x, result.roi.y, result.roi.width, result.roi.height], rallyModel: rallyModel)
         if let list = try RecordingTimeline.manifest(sourceURL) { source["recordings"] = list }
         var inference = ProjectArchive.initialInference(ranges: draft.cuts, rallyModel: rallyModel)
-        if !rallyModel.isNeural {
-            inference["productionComponents"] = .object([
-                "allLabelsV2": component(result.allLabels.intervals, prefix: "all-labels-v2"),
-                "previousProduction": component(result.previous.intervals, prefix: "previous-production")])
-        }
         if let scores = result.neuralScores {
             guard scores.modelId == rallyModel.modelId else { throw ProjectError.invalid("Neural scores belong to a different rally model") }
             inference["neuralScores"] = try ProjectArchive.neuralScoresJSON(scores)
-        } else if rallyModel.isNeural { throw ProjectError.invalid("Neural rally scores are missing") }
+        } else { throw ProjectError.invalid("Neural rally scores are missing") }
         if let serving = result.servingSide { inference["servingSide"] = try servingFeedback(serving) }
         if let switches = result.sideSwitch { inference["sideSwitch"] = try switchFeedback(switches) }
-        if let suppression = result.suppression {
-            inference["suppression"] = .object([
-                "modelId": .string(suppression.modelId), "artifactSha256": .string(suppression.artifactSha256),
-                "weightsSha256": .string(suppression.weightsSha256), "decoderVersion": .string(suppression.decoderVersion),
-                "policyContractVersion": .number(1),
-                "identicalPolicyResults": .bool(Set(suppression.suggestions.map { $0.eligiblePolicyIds.joined(separator: ",") }).count <= 1 && suppression.suggestions.allSatisfy { $0.eligiblePolicyIds.count == 3 }),
-                "timestamps": try FeedbackNumericArray(result.times, shape: [result.times.count]).json,
-                "probabilities": try FeedbackNumericArray(suppression.probabilities, shape: [result.times.count]).json,
-                "decodedIntervals": component(suppression.decodedIntervals, prefix: "suppression"),
-                "suggestions": .array(suppression.suggestions.map { suggestion in .object([
-                    "id": .string(suggestion.fragmentId), "logicalId": .string(suggestion.logicalId),
-                    "suppressionEventId": .string(suggestion.logicalId), "start": .number(Double(suggestion.startMs) / 1000),
-                    "end": .number(Double(suggestion.endMs) / 1000), "score": .number(Double(suggestion.score)),
-                    "sourceProductionIds": .array(suggestion.sourceProductionIds.map(JSONValue.string)),
-                    "eligiblePolicyIds": .array(suggestion.eligiblePolicyIds.map(JSONValue.string))
-                ]) })])
-        }
         let analysis = FeedbackAnalysis(timestamps: result.times, baseFeatures: result.base, featureNames: FeatureSchema.base,
             rallyProbabilities: result.allLabels.rallyProbabilities, serveProbabilities: result.allLabels.serveProbabilities,
             deadStateProbabilities: result.allLabels.deadStateProbabilities)
@@ -86,15 +65,6 @@ enum ProjectSession {
                     "serveEvidence": .object(["allLabelsV2": candidate.allLabelsV2Evidence ?? .null,
                                               "previousProduction": candidate.previousProductionEvidence ?? .null])])
             })])
-    }
-    static func component(_ intervals: [Interval], prefix: String) -> JSONValue {
-        .array(intervals.enumerated().map { index, interval in
-            var value: JSONValue = .object([
-                "id": .string(String(format: "%@:%04d:%lld:%lld", prefix, index + 1, ms(interval.start), ms(interval.end))),
-                "start": .number(interval.start), "end": .number(interval.end), "confidence": .number(Double(interval.confidence))])
-            if let agreement = interval.agreement { value["agreement"] = .string(agreement) }
-            return value
-        })
     }
     static func ms(_ seconds: Double) -> Int64 { Int64(floor(seconds * 1000 + 0.5)) }
 }

@@ -16,7 +16,7 @@ import joint_assets
 
 MODELS = {
     'model-1ca43e38eefc.json', 'model-9c92b8e9333f.json',
-    'suppression-overlap-exclusion-retrained.json', 'serving-side-85bc3325fbd4.json',
+    'serving-side-85bc3325fbd4.json',
     'side-switch-c2570481c30d.json',
 }
 NEURAL_MANIFEST = 'rally-models/manifest.json'

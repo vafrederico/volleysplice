@@ -5,7 +5,7 @@ import { cleanupDecisionsForRally, cleanupReviewDecisions, normalizeCleanupDecis
 import { readEditHistory, recordEdit, moveHistory } from "../../prod/src/designs/taste/edit-history.ts";
 import type { SuppressionSuggestion } from "../../prod/src/lib/on-device/suppression-policy.ts";
 
-const seed = { analysisId: "cleanup-regression", recordingId: "recording", duration: 60,
+const seed = { suppressionContractVersion: 1, analysisId: "cleanup-regression", recordingId: "recording", duration: 60,
   rallies: [{ id: "R001", start: 5, end: 15, confidence: 0.9, included: true }], ignoredIntervals: [] };
 const suggestion: SuppressionSuggestion = { id: "fragment-5-15", logicalId: "shared-event", suppressionEventId: "event",
   start: 5, end: 15, score: 0.9, sourceProductionIds: ["R001"], eligiblePolicyIds: ["aggressive"] };

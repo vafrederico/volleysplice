@@ -83,7 +83,7 @@ Always pair color with a second cue—text, icon, border, pattern, or state labe
 - **Top bar:** Transparent VolleySplice mark, current-project selector, Rallies/Editor/Export tabs, and settings. The full Editor also shows review counters.
 - **Timelines:** Green for retained rally core, pale green for padding, red/blue for teams, volleyball icons for serves, and arrows for side switches. Every marker is clickable and seeks immediately.
 - **Scrollable registers:** Auto-scroll and highlight the event or rally at the playhead—avoid a separate sticky selection that makes controls go stale.
-- **Current rally:** Follows the rally at the playhead (or the previous rally when between plays). **Keep** and **Remove** are joined equal-width buttons: green for kept, red for explicitly removed, pale red for removed only by automatic cleanup.
+- **Current rally:** Follows the rally at the playhead (or the previous rally when between plays). **Keep** and **Remove** are joined equal-width buttons: green for kept, red for explicitly removed, pale red for removed only by a saved cleanup decision in an older project.
 - **Review CTAs:** Amber for required clip/serve review; yellow for optional cleanup review. Clicking cycles through remaining items.
 - **Score:** Team 1 and Team 2 names edit inline. Keep team colors consistent across the scoreboard, video overlay, point timeline, and exports.
 - **Modal:** Dark translucent backdrop, one light panel, clear title, close button, and primary **Done** action. Both Escape and clicking the backdrop close it.

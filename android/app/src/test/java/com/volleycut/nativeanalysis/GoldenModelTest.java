@@ -67,7 +67,7 @@ public final class GoldenModelTest {
         List<AnalysisTypes.Interval> previous = new ModelRunner(previousModel).run(
                 times, contextual, metadata.getDouble("duration")
         );
-        List<AnalysisTypes.Interval> ensemble = ProductionEnsemble.merge(actual, previous);
+        List<AnalysisTypes.Interval> ensemble = ReferenceEnsemble.merge(actual, previous);
         assertTrue(ensemble.stream().anyMatch(range ->
                 ProductionEnsemble.BOTH_MODELS.equals(range.agreement())));
         assertTrue(ensemble.stream().anyMatch(range ->

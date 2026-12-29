@@ -1,5 +1,4 @@
 import { prepareNeuralAssets } from "./prepare-neural-assets.mjs";
-import { publicSuppressionManifest } from "./public-suppression-manifest.mjs";
 import { copyFile, mkdir, readFile, stat, writeFile, cp } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,9 +25,6 @@ await stat(source).catch(() => {
   throw new Error("OpenCV.js is unavailable. Run npm install in the prod directory.");
 });
 await mkdir(runtimeDirectory, { recursive: true });
-const suppressionManifestPath = resolve(runtimeDirectory, "suppression-39eddf581639.manifest.json");
-const suppressionManifest = JSON.parse(await readFile(suppressionManifestPath, "utf8"));
-await writeFile(suppressionManifestPath, `${JSON.stringify(publicSuppressionManifest(suppressionManifest), null, 2)}\n`);
 await copyFile(source, resolve(runtimeDirectory, "opencv.js"));
 
 const sourceText = await readFile(source, "utf8");

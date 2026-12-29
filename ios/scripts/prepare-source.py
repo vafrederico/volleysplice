@@ -75,7 +75,6 @@ with tarfile.open(args.output, 'w:gz', compresslevel=0 if args.fast else 9) as a
     for path in (root.parent / 'android/app/src/main/assets').glob('*.json'):
         archive.add(path, arcname='Fixtures/' + path.name)
     archive.add(root.parent / 'tests/fixtures/on-device-y9-golden.json', arcname='Fixtures/golden.json')
-    archive.add(root.parent / 'tests/fixtures/suppression-policy-golden.json', arcname='Fixtures/suppression-policy-golden.json')
     archive.add(root.parent / 'tests/fixtures/portable-review-preferences.json', arcname='Fixtures/portable-review-preferences.json')
     archive.add(root.parent / 'tests/fixtures/explicit-rally-groups.json', arcname='Fixtures/explicit-rally-groups.json')
     # Exact tiny media fixtures from Android's rotation/export instrumentation.

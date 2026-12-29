@@ -149,7 +149,7 @@ public class FreshExecutionTest {
 plugins { id 'java' }
 repositories { mavenCentral() }
 dependencies { testImplementation 'junit:junit:4.13.2' }
-['prepareNeuralAssets', 'prepareServingAssets', 'verifySuppressionAsset',
+['prepareNeuralAssets', 'prepareServingAssets',
  'verifyServingSideAsset', 'verifySideSwitchAsset'].each { name ->
     tasks.register(name) {
         outputs.file(layout.buildDirectory.file(name + '.txt'))
@@ -160,7 +160,7 @@ tasks.register('testDebugUnitTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnit()
-    dependsOn 'verifySuppressionAsset', 'verifyServingSideAsset', 'verifySideSwitchAsset'
+    dependsOn 'verifyServingSideAsset', 'verifySideSwitchAsset'
 }
 ''')
             self.assertEqual(gate.run_gate(project, wrapper, reuse_daemon=True)["tests"], 1)
@@ -175,7 +175,7 @@ tasks.register('testDebugUnitTest', Test) {
             self.assertIn(":app:compileTestJava FROM-CACHE", logs[-1])
             for path in (project / "build" / "regression-gate").glob("jvm-*"):
                 receipts = [json.loads(row) for row in (path / "tasks.jsonl").read_text().splitlines()]
-                self.assertEqual(len(receipts), 6)
+                self.assertEqual(len(receipts), len(gate.MANDATORY_TASKS))
                 self.assertTrue(all(row["didWork"] and not row["skipped"] for row in receipts))
 
     def test_real_no_source_disabled_and_excluded_tasks_fail_the_gate(self):
@@ -200,12 +200,12 @@ tasks.register('testDebugUnitTest', Test) {
                 app.mkdir()
                 (app / "build.gradle").write_text("""
 plugins { id 'java' }
-['prepareNeuralAssets', 'prepareServingAssets', 'verifySuppressionAsset',
+['prepareNeuralAssets', 'prepareServingAssets',
  'verifyServingSideAsset', 'verifySideSwitchAsset'].each { name ->
     tasks.register(name) { doLast { logger.lifecycle('Probe asset action executed') } }
 }
 tasks.register('testDebugUnitTest', Test) {
-    dependsOn 'verifySuppressionAsset', 'verifyServingSideAsset', 'verifySideSwitchAsset'
+    dependsOn 'verifyServingSideAsset', 'verifySideSwitchAsset'
 }
 """ + configuration, encoding="utf-8")
                 # Earlier default reports cannot rescue a new NO-SOURCE/disabled run.

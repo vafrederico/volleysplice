@@ -29,10 +29,10 @@ Generated from `logo.png` into `feature-graphic-source.png`, then resized to 102
 `scripts/compose_featured_screenshots.py` strips Android system bars from `screenshots/phone-release-sources-v2/` and composites the unmodified UI captures onto a generated backdrop with the logo and these 8 headline/copy pairs:
 
 1. `Bump. Set. Splice.` / `Choose your game video. Find the rallies. Keep the moments that matter.`
-2. `Fine-tune only when you need to` / `Automatic cleanup, clip padding, short breaks, and review sensitivity live in Settings.`
+2. `Fine-tune only when you need to` / `Clip padding, short breaks, and review sensitivity live in Settings.`
 3. `Save the finished video` / `Save the final video when the review looks right—or create YouTube chapters.`
 4. `Check the score markers` / `Correct which side serves, add missed serves, and record team side switches.`
-5. `Start with what needs attention` / `Review automatic cleanup, clips, and serves; ignored footage stays out of the queues.`
+5. `Start with what needs attention` / `Review clips and serves. Ignored footage stays out of the queues.`
 6. `Review the suggested clips` / `Each timeline block is a clip planned for the final video—select one to check it.`
 7. `Fix one clip` / `Keep or remove a rally, then adjust padding, rally length, or split at the playhead.`
 8. `Add anything VolleySplice missed` / `Mark a missed rally, or leave out camera gaps, breaks, and other unusable footage.`

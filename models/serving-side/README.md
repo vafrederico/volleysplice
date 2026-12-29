@@ -53,7 +53,7 @@ per-recording features and decision files outside Git.
 The [Android](android-manifest.json) and [web](web-manifest.json) manifests
 describe centered temporal heads for Maximum coverage and Balanced.
 All three platforms retain fallback models and pair each head with its own rally
-encoder. Legacy uses fixed-flight v3 on those paths. The
+encoder. The
 [export validation](export-validation.json) covers the centered heads.
 These models retain their original 237-column feature contract and their
 own fingerprints. Existing project results retain the model that produced them.
