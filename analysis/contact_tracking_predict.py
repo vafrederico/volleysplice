@@ -28,8 +28,6 @@ Requires ffmpeg on PATH, NumPy, SciPy, OpenCV and ONNX Runtime.
 from __future__ import annotations
 
 import argparse
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -39,6 +37,7 @@ import numpy as np
 
 from .contact_audio import contact_features
 from .contact_pose import DualPoseDetector, PackedPoseDetector
+from .frame_pipeline import DEFAULT_WORKERS, ordered_map
 
 try:
     from ._replay_kernels import resize_area as _area_kernel
@@ -193,25 +192,15 @@ def _store_detections(arrays, landmarks, t, image, det, points):
 def _visual(cap, detector, count, step, *, landmarks=None, workers=1):
     arrays = _visual_arrays((count + step - 1) // step)
 
-    def process(t, image):
+    def process(sample):
+        t, image = sample
         _store_gray(image, arrays[2][t])
         _store_detections(arrays, landmarks, t, image, *detector.detect(image))
 
     samples = enumerate(_samples(cap, count, step))
-    if workers == 1:
-        for t, image in samples:
-            process(t, image)
-    else:
-        # The reader owns the codec. Workers share the CPU sessions and write
-        # disjoint ticks. Bound queued images even on multi-hour recordings.
-        pending = deque()
-        with ThreadPoolExecutor(workers) as pool:
-            for t, image in samples:
-                pending.append(pool.submit(process, t, image))
-                if len(pending) >= 2 * workers:
-                    pending.popleft().result()
-            for future in pending:
-                future.result()
+    # Workers share the CPU sessions and write disjoint ticks.
+    for _ in ordered_map(process, samples, workers=workers):
+        pass
     return arrays
 
 
@@ -269,7 +258,7 @@ def main(argv=None):
     parser.add_argument("--far-zoom", action="store_true",
                         help="extra wide-model pass on the far court, requires far-side anchors")
     parser.add_argument("--threads", type=int, default=2, help="CPU threads per pose session")
-    parser.add_argument("--workers", type=int, default=1, help="concurrent CPU pose frames")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="concurrent CPU pose frames")
     parser.add_argument("--output", type=Path, required=True, help="output directory")
     args = parser.parse_args(argv)
     if bool(args.motion) != bool(args.actor) or bool(args.team) != bool(
@@ -355,7 +344,7 @@ def main(argv=None):
                 args.pose_wide, args.pose_center, threads=args.threads, **options
             )
         audio = _audio(args.audio or args.video, len(valid))
-        visual_options = {} if args.workers == 1 else {"workers": args.workers}
+        visual_options = {"workers": args.workers}
         if args.landmarks:
             from .contact_landmarks import DESCRIPTOR_SHAPE
 

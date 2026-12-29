@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from .frame_pipeline import DEFAULT_WORKERS, ordered_map
 from .config import (
     NOISE_NORMALIZED_AUDIO_FEATURE_SET,
     FeatureConfig,
@@ -385,13 +386,22 @@ def _frame_features(
     previous_gray: np.ndarray | None,
     config: FeatureConfig,
 ) -> tuple[np.ndarray, np.ndarray]:
+    resized, gray = _motion_input(frame, config)
+    return _motion_values(resized, gray, previous_gray, config), gray
+
+
+def _motion_input(frame, config):
     cv2 = _cv2()
     resized = cv2.resize(
         frame,
         (config.resize_width, config.resize_height),
         interpolation=cv2.INTER_AREA,
     )
-    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    return resized, cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+
+
+def _motion_values(resized, gray, previous_gray, config):
+    cv2 = _cv2()
     hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
     edges = cv2.Canny(gray, 60, 140)
     laplacian = cv2.Laplacian(gray, cv2.CV_32F)
@@ -560,7 +570,7 @@ def _frame_features(
             )
             values.extend(float(value) for value in residual_grid)
 
-    return np.asarray(values, dtype=np.float32), gray
+    return np.asarray(values, dtype=np.float32)
 
 
 def _rolling_mean(values: np.ndarray, window_samples: int, *, future: bool) -> np.ndarray:
@@ -664,6 +674,34 @@ def _decode_audio_samples(
     samples = np.frombuffer(result.stdout, dtype="<i2").astype(np.float32)
     samples *= np.float32(1.0 / 32768.0)
     return samples, True
+
+
+def audio_on_grid(video, metadata, times, config):
+    """Place audio on the same media timeline as the sampled video frames."""
+    pcm, available = _decode_audio_samples(video, metadata, config.audio_sample_rate)
+    origin, shift = 0., 0
+    if available:
+        probe = ["ffprobe", "-v", "error", "-select_streams", "a:0"]
+        command = [*probe, "-show_entries", "stream=start_time,sample_rate", "-of", "json", str(video)]
+        rows = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)["streams"]
+        if not rows:
+            raise VideoError("Audio decoder and stream inventory disagree")
+        origin = float(rows[0].get("start_time", 0.))
+        if not np.isfinite(origin) or abs(origin) > .25:
+            raise VideoError("Audio origin needs separate qualification")
+        command = [*probe, "-read_intervals", "%+0.2", "-show_frames", "-show_entries",
+                   "frame=best_effort_timestamp_time", "-of", "json", str(video)]
+        frames = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)["frames"]
+        if not frames or not abs(float(frames[0]["best_effort_timestamp_time"])-origin) <= 1/float(rows[0]["sample_rate"]):
+            raise VideoError("Decoded audio origin differs from stream")
+        shift = int(round(origin * config.audio_sample_rate))
+        if shift > 0:
+            pcm = np.concatenate((np.zeros(shift, np.float32), pcm))
+        elif shift < 0:
+            pcm = pcm[-shift:]
+    values = _audio_features_from_samples(np.ascontiguousarray(pcm, np.float32), times, config, available=available)
+    return values, {"available": available, "originSeconds": origin, "alignmentSamples": shift,
+                    "sampleRate": config.audio_sample_rate, "formulaUnchanged": True}
 
 
 def _sampled_frame_indexes(metadata: VideoMetadata, analysis_fps: float) -> list[int]:
@@ -826,6 +864,46 @@ def _rank_vector(values: np.ndarray) -> np.ndarray:
     return percentile_rank_values(values.reshape(-1, 1))[:, 0]
 
 
+def _audio_spectra(frames, window, fft_size, band_masks):
+    """Process bounded blocks of 50 ms frames, carrying flux across block edges."""
+    flux = np.zeros(len(frames), dtype=np.float32)
+    bands = np.zeros((len(frames), len(band_masks)), np.float32) if band_masks else None
+    previous = None
+    for start in range(0, len(frames), 256):
+        block = frames[start:start + 256]
+        stop = start + len(block)
+        spectrum = np.abs(np.fft.rfft(block * window, n=fft_size, axis=1)).astype(np.float32)
+        if bands is not None:
+            power = np.square(spectrum, dtype=np.float32)
+            for i, mask in enumerate(band_masks):
+                # Preserve the contiguous per-frame float32 reduction order.
+                selected = np.ascontiguousarray(power[:, mask])
+                bands[start:stop, i] = selected.sum(axis=1)
+        spectrum /= np.maximum(spectrum.sum(axis=1, keepdims=True), np.float32(1e-8))
+        if previous is not None:
+            flux[start] = np.sqrt(np.sum(np.square(np.maximum(spectrum[0] - previous, 0.))))
+        delta = np.maximum(spectrum[1:] - spectrum[:-1], 0.)
+        flux[start+1:stop] = np.sqrt(np.square(delta).sum(axis=1))
+        previous = spectrum[-1]
+    return flux, bands
+
+
+def _noise_floor(values, width):
+    """Trailing 20th percentile, including the shorter windows at the start."""
+    result = np.empty_like(values)
+    for i in range(min(len(values), width - 1)):
+        result[i] = np.percentile(values[:i+1], 20, axis=0)
+    if len(values) >= width:
+        windows = np.lib.stride_tricks.sliding_window_view(values, width, axis=0)
+        # Percentile copies its input to partition it. Limit that copy even
+        # for multi-hour clips with six frequency bands.
+        for start in range(0, len(windows), 256):
+            block = windows[start:start + 256]
+            pos = start + width - 1
+            result[pos:pos + len(block)] = np.percentile(block, 20, axis=-1)
+    return result
+
+
 def _audio_features_from_samples(
     samples: np.ndarray,
     times: np.ndarray,
@@ -864,26 +942,7 @@ def _audio_features_from_samples(
         (frequencies >= lower) & (frequencies < upper)
         for lower, upper in band_bounds
     )
-    band_power = (
-        np.zeros((frame_count, len(band_masks)), dtype=np.float32)
-        if use_noise_bands
-        else None
-    )
-    previous_spectrum: np.ndarray | None = None
-    spectral_flux = np.zeros(frame_count, dtype=np.float32)
-    for index, frame in enumerate(frames):
-        spectrum = np.abs(np.fft.rfft(frame * window, n=fft_size)).astype(np.float32)
-        if band_power is not None:
-            power = np.square(spectrum, dtype=np.float32)
-            for band_index, mask in enumerate(band_masks):
-                if np.any(mask):
-                    band_power[index, band_index] = float(np.sum(power[mask]))
-        spectrum /= max(float(np.sum(spectrum)), 1e-8)
-        if previous_spectrum is not None:
-            spectral_flux[index] = float(
-                np.sqrt(np.sum(np.square(np.maximum(spectrum - previous_spectrum, 0.0))))
-            )
-        previous_spectrum = spectrum
+    spectral_flux, band_power = _audio_spectra(frames, window, fft_size, band_masks if use_noise_bands else ())
     rms_novelty = np.maximum(rms - np.concatenate(([rms[0]], rms[:-1])), 0.0)
     peak_rank = _rank_vector(peak)
     novelty_rank = _rank_vector(rms_novelty)
@@ -910,18 +969,9 @@ def _audio_features_from_samples(
         elif last_time is not None:
             elapsed[index] = min(10.0, float(timestamp) - last_time)
 
-    noise_floor = np.empty(frame_count, dtype=np.float32)
     noise_window = max(1, round(10.0 / frame_seconds))
-    band_noise_floor = (
-        np.empty_like(band_power) if band_power is not None else None
-    )
-    for index in range(frame_count):
-        start = max(0, index - noise_window + 1)
-        noise_floor[index] = float(np.percentile(rms[start : index + 1], 20))
-        if band_noise_floor is not None and band_power is not None:
-            band_noise_floor[index] = np.percentile(
-                band_power[start : index + 1], 20, axis=0
-            )
+    noise_floor = _noise_floor(rms, noise_window)
+    band_noise_floor = _noise_floor(band_power, noise_window) if band_power is not None else None
     snr = np.log1p(np.maximum(rms - noise_floor, 0.0) / (noise_floor + 1e-4)).astype(
         np.float32
     )
@@ -996,12 +1046,36 @@ def _audio_features_from_samples(
     return output
 
 
+def visual_rows(frames, config, *, encode=None, workers=DEFAULT_WORKERS):
+    """Stream (key, visual features, optional model output) in decode order.
+
+    Supply (key, BGR image) pairs. The reader establishes the motion history
+    before dispatch. An optional encode(key, image) runs on the same worker
+    as the visual features and may skip frames outside its own sample grid.
+    Use independently owned images when passing them to an encoder.
+    """
+    def samples():
+        previous = None
+        for key, frame in frames:
+            resized, gray = _motion_input(frame, config)
+            yield key, resized, gray, previous, frame if encode is not None else None
+            previous = gray
+
+    def process(sample):
+        key, resized, gray, previous, frame = sample
+        values = _motion_values(resized, gray, previous, config)
+        return key, values, encode(key, frame) if encode is not None else None
+
+    yield from ordered_map(process, samples(), workers=workers)
+
+
 def extract_features(
     path: str | Path,
     config: FeatureConfig,
     roi: tuple[float, float, float, float] | None = None,
     *,
     video_decoder: str = OPENCV_VIDEO_DECODER,
+    workers: int = DEFAULT_WORKERS,
 ) -> FeatureSequence:
     config.validate()
     if video_decoder not in VIDEO_DECODERS:
@@ -1014,22 +1088,10 @@ def extract_features(
             f"analysis_fps {config.analysis_fps:g} exceeds source FPS {metadata.fps:g}; "
             "normalize at a higher frame rate or lower analysis_fps"
         )
-    times: list[float] = []
-    rows: list[np.ndarray] = []
-    previous_gray: np.ndarray | None = None
-
-    def append(frame_index: int, frame: np.ndarray) -> None:
-        nonlocal previous_gray
-        timestamp = frame_index / metadata.fps
-        cropped = _crop_roi(frame, roi)
-        values, previous_gray = _frame_features(cropped, previous_gray, config)
-        times.append(timestamp)
-        rows.append(values)
-
-    if video_decoder == NVDEC_VIDEO_DECODER:
-        for frame_index, frame in _nvdec_frames(video_path, metadata, config.analysis_fps):
-            append(frame_index, frame)
-    else:
+    def frames():
+        if video_decoder == NVDEC_VIDEO_DECODER:
+            yield from _nvdec_frames(video_path, metadata, config.analysis_fps)
+            return
         capture = cv2.VideoCapture(str(video_path))
         if not capture.isOpened():
             raise VideoError(f"cannot open video: {video_path}")
@@ -1045,10 +1107,16 @@ def extract_features(
                 ok, frame = capture.retrieve()
                 if not ok or frame is None:
                     continue
-                append(frame_index - 1, frame)
+                yield frame_index - 1, frame
                 next_sample += 1.0 / config.analysis_fps
         finally:
             capture.release()
+
+    times, rows = [], []
+    cropped = ((index, _crop_roi(frame, roi)) for index, frame in frames())
+    for index, values, _ in visual_rows(cropped, config, workers=workers):
+        times.append(index / metadata.fps)
+        rows.append(values)
     if not rows:
         raise VideoError(f"video yielded no decodable frames: {video_path}")
     frame_names = _frame_feature_names(config)
@@ -1212,7 +1280,10 @@ def cached_features(
     *,
     content_sha256: str | None = None,
     video_decoder: str = OPENCV_VIDEO_DECODER,
+    workers: int = DEFAULT_WORKERS,
 ) -> FeatureSequence:
+    if workers < 1:
+        raise ValueError("workers must be positive")
     if video_decoder not in VIDEO_DECODERS:
         raise VideoError(f"unsupported video decoder: {video_decoder}")
     video_path = Path(video).expanduser().resolve()
@@ -1248,7 +1319,7 @@ def cached_features(
                 return cached_sequence
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             pass
-    sequence = extract_features(video_path, config, roi, video_decoder=video_decoder)
+    sequence = extract_features(video_path, config, roi, video_decoder=video_decoder, workers=workers)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{safe_id}-",
         suffix=".npz",

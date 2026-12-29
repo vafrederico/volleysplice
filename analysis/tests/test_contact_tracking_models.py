@@ -99,16 +99,16 @@ class TrackingModelPairTests(unittest.TestCase):
                 ("analysis.contact_attribution", ("motion", "actor")),
                 ("analysis.contact_joint", ("team", "context")),
             ):
-                for detector, flags in (
-                    (packed, ("pose-packed",)),
-                    (dual, ("pose-wide", "pose-center")),
+                for detector, flags, options, workers in (
+                    (packed, ("pose-packed",), [], 2),
+                    (dual, ("pose-wide", "pose-center"), ["--workers", "1"], 1),
                 ):
                     dest = pair[0] + "-" + flags[0]
                     for module in modules.values():
                         module.reset_mock()
-                    cli.main(self.args(*pair, *flags, output=dest))
+                    cli.main([*self.args(*pair, *flags, output=dest), *options])
                     detector.assert_called_with(*(self.paths[k] for k in flags), threads=2)
-                    extract.assert_called_with(cap, detector.return_value, 6, 3)
+                    extract.assert_called_with(cap, detector.return_value, 6, 3, workers=workers)
                     for key, module in modules.items():
                         self.assertEqual(module.predict_cached.call_count, int(key == name))
                     kwargs = modules[name].predict_cached.call_args.kwargs

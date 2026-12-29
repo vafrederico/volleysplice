@@ -19,7 +19,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis.config import FeatureConfig, NOISE_NORMALIZED_AUDIO_FEATURE_SET
-from analysis.features import ABSOLUTE_FEATURE_NAMES, feature_names, percentile_rank_values
+from analysis.distilled_inference import cpu_session, fused_inputs, rank_av, replay_temporal
+from analysis.features import feature_names
 from analysis import mobile_visual_features as mobile
 from analysis.private_ledger import private_value
 
@@ -122,50 +123,6 @@ class Artifacts:
         if not np.isfinite(value).all():
             raise ValueError("Nonfinite tensor: " + name)
         return value
-
-
-def rank_av(raw: np.ndarray, names: list[str]) -> np.ndarray:
-    if raw.ndim != 2 or raw.shape[1] != 104 or len(names) != 104:
-        raise ValueError("AV104 dimensions differ")
-    values = percentile_rank_values(raw)
-    for column, name in enumerate(names):
-        if name in ABSOLUTE_FEATURE_NAMES:
-            values[:, column] = raw[:, column]
-    return values
-
-
-def fused_inputs(times, ranked, embedding_times, tokens, quality, config):
-    cache = mobile.MobileVisualCache(Path("unused"), embedding_times, tokens.reshape(-1, 4, 960),
-                                    quality, embedding_times + quality[:, 5], {})
-    aligned = mobile.align_mobile_features(cache, times)
-    if not np.all(aligned["available"] == 1):
-        raise ValueError("Incomplete encoder coverage on AV grid")
-    values = np.concatenate((ranked, aligned["tokens"].reshape(len(times), -1), aligned["quality"],
-                             aligned["feature_age_seconds"][:, None], aligned["available"][:, None]), axis=1).astype(np.float32)
-    mean, scale = (np.asarray(config[name], np.float32) for name in ("mean", "scale"))
-    if mean.shape != (112,) or scale.shape != (112,) or np.any(scale <= 0):
-        raise ValueError("Frozen scaler dimensions differ")
-    values[:, :104] = np.clip((values[:, :104] - mean[:104]) / scale[:104], -10, 10)
-    values[:, -8:] = np.clip((values[:, -8:] - mean[104:]) / scale[104:], -10, 10)
-    return values
-
-
-def cpu_session(path: Path):
-    import onnxruntime as ort
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
-
-
-def replay_temporal(session, fused):
-    expected = np.empty((len(fused), 4), np.float32)
-    for core in range(0, len(fused), 128):
-        end = min(len(fused), core + 128)
-        left, right = max(0, core - 62), min(len(fused), end + 62)
-        logits = session.run(None, {"features": fused[None, left:right]})[0][0]
-        expected[core:end] = (1 / (1 + np.exp(-logits)))[core - left:end - left]
-    return expected
 
 
 def validate_snapshots(report, artifacts, tokens_raw, quality, embedding_times, pool, graphs):

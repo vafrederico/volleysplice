@@ -5,12 +5,11 @@ from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
-import platform
 import subprocess
-from tempfile import NamedTemporaryFile
 
-import cv2
 import numpy as np
+
+from . import array_cache
 
 
 def _digest(path):
@@ -22,11 +21,7 @@ def _digest(path):
 
 
 def _runtime(device):
-    import onnxruntime as ort
-
-    info = [device, platform.machine(), platform.processor(), platform.python_version(),
-            np.__version__, cv2.getBuildInformation(), ort.__version__, ort.get_build_info(),
-            subprocess.check_output(["ffmpeg", "-version"]).decode(errors="replace")]
+    info = array_cache.runtime_identity(device)
     if device == "cuda":
         info.extend([version("torch"), version("onnx"), os.environ.get("CUDA_VISIBLE_DEVICES"),
                      subprocess.check_output(["nvidia-smi", "--query-gpu=name,driver_version",
@@ -45,7 +40,7 @@ def observation_key(args, root, roster, *, cuda_ops=None):
 
     sources = ["contact_audio", "contact_pose", "contact_tracking_predict", "contact_trajectory",
                "contact_motion", "contact_landmarks", "replay_features", "replay_cuda",
-               "replay_cpu", "replay_inference", "replay_cache"]
+               "replay_cpu", "replay_inference", "replay_cache", "frame_pipeline", "array_cache"]
     files = [Path(__file__).with_name(name + ".py") for name in sources]
     if _area_kernel is not None:
         from . import _replay_kernels
@@ -64,17 +59,7 @@ def observation_key(args, root, roster, *, cuda_ops=None):
     return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
-def _checksum(key, arrays):
-    digest = sha256(key.encode())
-    for name, value in sorted(arrays.items()):
-        digest.update(repr((name, value.shape, value.dtype.str)).encode())
-        if value.size:
-            digest.update(memoryview(np.ascontiguousarray(value)).cast("B"))
-    return digest.hexdigest()
-
-
 def save(directory, key, data):
-    directory.mkdir(parents=True, exist_ok=True)
     arrays = {k: v for k, v in data.items() if v is not None}
     if "measurements" in arrays:
         # Keep each shape separate so the file never needs pickle support.
@@ -89,24 +74,13 @@ def save(directory, key, data):
         mask = crops.any(axis=(2, 3, 4))
         arrays["crop_mask"] = mask
         arrays["patches"] = crops[mask]
-    checksum = _checksum(key, arrays)
-    temp = NamedTemporaryFile(dir=directory, delete=False)
-    try:
-        with temp:
-            np.savez(temp, checksum=checksum, **arrays)
-        os.replace(temp.name, directory / (key + ".npz"))
-    finally:
-        Path(temp.name).unlink(missing_ok=True)
+    array_cache.save(directory, key, arrays)
 
 
 def load(directory, key):
-    path = directory / (key + ".npz")
-    if not path.exists():
+    data = array_cache.load(directory, key)
+    if data is None:
         return None
-    with np.load(path, allow_pickle=False) as archive:
-        data = {name: archive[name] for name in archive.files if name != "checksum"}
-        if _checksum(key, data) != archive["checksum"].item():
-            raise ValueError("Replay observation checksum failed")
     data.setdefault("landmarks", None)
     if "crop_mask" in data:
         mask = data.pop("crop_mask")

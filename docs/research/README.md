@@ -4,6 +4,13 @@ Research notes record experiment decisions—not product guarantees. Availabilit
 
 Private dataset and artifact IDs come from the [private research ledger](./private-research-ledger.md). Resolve them via ignored local config; they are not public download links.
 
+## Starting a study
+
+Use the [shared analysis pipeline](shared-analysis-pipeline.md) for all new studies.
+Run `python -m analysis research --video "$VIDEO"` for the current rally baseline.
+Other models can reuse the same frame scheduler, image and audio preparation,
+and verified array storage. Keep frozen experiments on their registered revisions.
+
 ## Player and ball serving-side studies
 
 - [Formation, flight and player-first recovery](serving-side-tracking-2026-12-21.md) compares the earlier Android centered model with standalone classifiers and recovery policies on 968 reviewed serves.

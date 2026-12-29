@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import math
+from pathlib import Path
 from typing import Any
 
 
+DEFAULT_RESEARCH_CACHE = Path(__file__).resolve().parents[1] / "data/features/research"
+DEFAULT_RALLY_VARIANT = "high-recall"
 FEATURE_VERSION = "audiovisual-motion-quality-v2"
 AUDIO_NORMALIZED_FEATURE_VERSION = "audiovisual-noise-normalized-audio-v3"
 LEGACY_FEATURE_VERSIONS = {"court-motion-flow-v1"}

@@ -12,6 +12,8 @@ from typing import Any, Sequence
 from .artifacts import atomic_write_text
 from .config import (
     AUDIO_FEATURE_SETS,
+    DEFAULT_RALLY_VARIANT,
+    DEFAULT_RESEARCH_CACHE,
     DecoderConfig,
     FeatureConfig,
     TrainingConfig,
@@ -60,13 +62,29 @@ def _default_cache() -> Path:
     return Path("data/features")
 
 
+def add_research_arguments(parser: argparse.ArgumentParser) -> None:
+    from .frame_pipeline import DEFAULT_WORKERS
+
+    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument("--variant", choices=("high-recall", "high-f1"), default=DEFAULT_RALLY_VARIANT)
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="Frame workers. One also serializes audio.")
+    parser.add_argument("--verify", action="store_true", help="Check all output hashes against a fresh serial pass")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m analysis",
-        description="Train and evaluate VolleyCut's local rally-detection baseline.",
+        description="Research production rally models or train and evaluate local baselines.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    research = subparsers.add_parser("research", help="run the shared research pipeline on a full-frame video")
+    add_research_arguments(research)
+    cache = research.add_mutually_exclusive_group()
+    cache.add_argument("--cache-dir", type=Path, default=DEFAULT_RESEARCH_CACHE, help="private observation cache directory")
+    cache.add_argument("--no-cache", dest="cache_dir", action="store_const", const=None,
+                       help="skip both cache reads and writes")
 
     subparsers.add_parser("doctor", help="check local analysis dependencies")
     subparsers.add_parser("smoke", help="run a synthetic train/save/load/decode test")
@@ -502,17 +520,15 @@ def _doctor() -> tuple[dict[str, Any], int]:
         "python": {"available": python_supported, "version": sys.version.split()[0], "minimum": "3.10"},
         "numpy": imported("numpy"),
         "opencv": imported("cv2"),
+        "onnxruntime": imported("onnxruntime"),
         "ffmpeg": {"available": shutil.which("ffmpeg") is not None},
         "ffprobe": {"available": shutil.which("ffprobe") is not None},
     }
-    required = all(
-        dependencies[name]["available"]
-        for name in ("python", "numpy", "opencv", "ffmpeg", "ffprobe")
-    )
+    required = all(item["available"] for item in dependencies.values())
     result = {
         "ready": bool(required),
         "dependencies": dependencies,
-        "note": "ffmpeg/ffprobe are required by the default audiovisual feature extractor",
+        "note": "The research pipeline needs ONNX Runtime for inference and ffmpeg/ffprobe for media.",
     }
     return result, 0 if required else 1
 
@@ -561,6 +577,15 @@ def _manifest_template() -> dict[str, Any]:
 def run(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     try:
+        if arguments.command == "research":
+            import cv2
+            from .research import analyze
+
+            cv2.setNumThreads(1)
+            result = analyze(arguments.video, variant=arguments.variant, workers=arguments.workers,
+                             cache_dir=arguments.cache_dir, verify=arguments.verify)
+            _json(result.report)
+            return 0
         if arguments.command == "doctor":
             result, exit_code = _doctor()
             _json(result)
@@ -1132,7 +1157,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 0
-    except (ManifestError, NormalizationError, OSError, RuntimeError, ValueError) as error:
+    except (ManifestError, NormalizationError, OSError, RuntimeError, ValueError, ImportError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     return 2

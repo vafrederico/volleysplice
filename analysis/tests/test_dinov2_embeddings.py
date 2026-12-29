@@ -23,6 +23,19 @@ from analysis.dinov2_embeddings import (
 
 
 class DinoEmbeddingContractTests(unittest.TestCase):
+    def test_letterbox_matches_rgb_first_for_strided_portrait_and_landscape(self):
+        import cv2
+        rng = np.random.default_rng(841)
+        for h, w in [(383, 241), (241, 383), (12, 17)]:
+            frame = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)[:, ::-1]
+            scale = 336 / max(h, w)
+            rh, rw = round(h * scale), round(w * scale)
+            expected = np.zeros((336, 336, 3), np.uint8)
+            top, left = (336 - rh) // 2, (336 - rw) // 2
+            expected[top:top+rh, left:left+rw] = cv2.resize(
+                np.ascontiguousarray(frame[:, :, ::-1]), (rw, rh), interpolation=cv2.INTER_LINEAR)
+            np.testing.assert_array_equal(letterbox_frame(frame, 336), expected)
+
     def test_sample_timestamps_uses_exact_grid_without_duration_overrun(self) -> None:
         values = sample_timestamps(1.01, 4.0)
         np.testing.assert_array_equal(values, np.asarray([0.0, 0.25, 0.5, 0.75, 1.0]))
