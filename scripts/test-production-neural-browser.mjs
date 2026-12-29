@@ -47,7 +47,6 @@ await writeFile(join(site, 'entry.mjs'), `
 import { analyzeOpenedMedia } from ${JSON.stringify(importUrl('prod/src/lib/on-device/pipeline.ts'))};
 import { openLocalMedia } from ${JSON.stringify(importUrl('prod/src/lib/on-device/media.ts'))};
 import { inferScoreSpecialists } from ${JSON.stringify(importUrl('prod/src/lib/on-device/score-specialists.ts'))};
-import { augmentStoredAnalysisWithSuppression } from ${JSON.stringify(importUrl('prod/src/lib/on-device/production-inference.ts'))};
 import { normalizeStoredProject, projectId } from ${JSON.stringify(importUrl('prod/src/lib/project-store.ts'))};
 const digest = async values => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   values.buffer.slice(values.byteOffset, values.byteOffset + values.byteLength))), v => v.toString(16).padStart(2, '0')).join('');
@@ -82,15 +81,13 @@ window.runCase = async options => {
       throw new Error('Neural output is empty or nonfinite.');
     if (analysis.intervals.some(v => v.start < analysisWindow.start || v.end > analysisWindow.end || v.end <= v.start))
       throw new Error('Neural intervals escape the requested game window.');
-    if (await augmentStoredAnalysisWithSuppression(analysis, analysisWindow) !== null)
-      throw new Error('Legacy augmentation can replace neural predictions.');
     const project = { id: projectId(source, media.info, analysisWindow, options.selection),
       source, info: media.info, analysisWindow, roi, rallyModel: options.selection, status: 'ready', analysis,
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), error: null };
     const restored = normalizeStoredProject(project);
     if (restored.analysis !== analysis || restored.status !== 'ready') throw new Error('Restoring the selected neural project invalidated its analysis.');
-    const identities = ['ensemble', 'high-recall', 'high-f1'].map(v => projectId(source, media.info, analysisWindow, v));
-    if (new Set(identities).size !== 3) throw new Error('Detector selections collide in saved project IDs.');
+    const identities = ['high-recall', 'high-f1'].map(v => projectId(source, media.info, analysisWindow, v));
+    if (new Set(identities).size !== 2) throw new Error('Detector selections collide in saved project IDs.');
     const ralliesReadyMs = performance.now() - began;
     let specialists;
     if (options.scores) {

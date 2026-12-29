@@ -79,29 +79,15 @@ final class ModelRunnerTests: XCTestCase {
         XCTAssertEqual(floatHash(previous.deadStateProbabilities), "96163c1015fc6b744b36495e236d4689494b22aa58f810d3acd98f16fc17e617")
         XCTAssertEqual(intervalHash(previous.intervals), "e57d6d716222a9495ca64bf21c90e7d1dce5de99c7549ebf500a9f1bbd576d2f")
         XCTAssertEqual(serveHash(previous.serveDetections), "c3a577310b6d1737126f07e5eca73e6f460bd44fc2fedefc4983a04c8188ea2f")
-        let ensemble = ProductionEnsemble.merge(allLabelsV2: all.intervals, previousProduction: previous.intervals)
-        XCTAssertEqual(ensemble.count, 40)
-        XCTAssertEqual(intervalHash(ensemble), "99207598e93c7b4344c959f72174c2121edf266691dfebf7d0d5e4d10f238ba1")
-        XCTAssertEqual(hash(Data(ensemble.map { $0.agreement! }.joined(separator: "\n").utf8)), "74820a558ca1e76b8f3bc359530e27bc00ae7945354254b55e3ba996617808e2")
-        XCTAssertEqual(ensemble.filter { ProductionEnsemble.isDisagreement($0.agreement) }.count, 3)
         XCTAssertEqual(all.profileMilliseconds.count, 8)
     }
 
-    func testEnsembleStrictOverlapTransitivityAndConfidenceCap() {
-        let merged = ProductionEnsemble.merge(allLabelsV2: [
-            Interval(start: 10, end: 15, confidence: 0.9), Interval(start: 18, end: 22, confidence: 0.8),
-            Interval(start: 30, end: 35, confidence: 0.8), Interval(start: .nan, end: 100, confidence: 1)
-        ], previousProduction: [
-            Interval(start: 14, end: 19, confidence: 0.7), Interval(start: 35, end: 40, confidence: 0.95),
-            Interval(start: 5, end: 5, confidence: 1)
-        ])
-        XCTAssertEqual(merged.count, 3)
-        XCTAssertEqual(merged[0].start, 10); XCTAssertEqual(merged[0].end, 22)
-        XCTAssertEqual(merged[0].confidence, 0.8, accuracy: 1e-6)
-        XCTAssertEqual(merged.map(\.agreement), [ProductionEnsemble.bothModels, ProductionEnsemble.allLabelsV2Only, ProductionEnsemble.previousProductionOnly])
-        XCTAssertEqual(merged[1].confidence, 0.48, accuracy: 1e-6)
-        XCTAssertEqual(merged[2].confidence, 0.49)
-        XCTAssertEqual(ProductionEnsemble.merge(allLabelsV2: [], previousProduction: []), [])
+    func testSavedAgreementValues() {
+        XCTAssertTrue(ProductionEnsemble.isValidAgreement("both-models"))
+        XCTAssertFalse(ProductionEnsemble.isDisagreement("both-models"))
+        XCTAssertTrue(ProductionEnsemble.isDisagreement("all-labels-v2-only"))
+        XCTAssertTrue(ProductionEnsemble.isDisagreement("previous-production-only"))
+        XCTAssertFalse(ProductionEnsemble.isValidAgreement("unknown"))
     }
 
     func testModelRejectsSchemaDriftAndMalformedMatrices() throws {

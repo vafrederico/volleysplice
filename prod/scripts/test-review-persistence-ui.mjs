@@ -309,7 +309,7 @@ try {
 
   // Imported highlight-only reviews must retain footage through the real editor's
   // immediate autosave. A deliberate active-level change opts into removal.
-  const cleanupDraft = { ...createCutDraft(seed), suppressionInitialBehavior: "highlight-only",
+  const cleanupDraft = { ...createCutDraft(seed), selectedSuppressionPolicy: "aggressive", suppressionInitialBehavior: "highlight-only",
     cuts: createCutDraft(seed).cuts.map(cut => ({ ...cut, agreement: "both-models" })) };
   const suggestion = { id: "cleanup-1", logicalId: "cleanup-1", suppressionEventId: "S1", start: 12, end: 13,
     score: .95, sourceProductionIds: ["R001"], eligiblePolicyIds: ["conservative", "balanced", "aggressive"] };
@@ -412,28 +412,15 @@ try {
   await navigateCleanup("R002", false);
   await navigateCleanup("R001", true);
 
-  await mountCleanup("cleanup-level-undo", cleanupDraft);
+  await mountCleanup("saved-cleanup-policy", cleanupDraft);
   const settings = document.querySelector('button[aria-label="Final cut settings"]');
   assert.ok(settings);
   await act(async () => settings.click());
   const cleanupSelect = [...document.querySelectorAll("label")].find(label => label.textContent.includes("Automatic cleanup"))?.querySelector("select");
-  assert.ok(cleanupSelect);
-  await act(async () => { cleanupSelect.value = "light"; cleanupSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
-  await waitFor(() => savedCleanup.suppressionInitialBehavior === "disable-initially");
-  assert.deepEqual(cleanupIntervals(), []);
+  assert.equal(cleanupSelect, undefined);
   await click("Done");
-  await navigateCleanup("R001", false);
-  await checkCleanupReadiness(1);
-  await undoCleanup("z");
   assert.equal(savedCleanup.suppressionInitialBehavior, "highlight-only");
   assert.deepEqual(cleanupIntervals(), retainedRally);
-  await navigateCleanup("R001", true);
-  await checkCleanupReadiness(1);
-  await undoCleanup("y");
-  assert.equal(savedCleanup.suppressionInitialBehavior, "disable-initially");
-  assert.deepEqual(cleanupIntervals(), []);
-  await navigateCleanup("R001", false);
-  await checkCleanupReadiness(1);
   console.log(`Cleanup UI: ${cleanupCases.length + 3} real-component scenarios passed, including mixed pending flags, explicit decisions, partial removal and undo/redo; exact cut geometry preserved.`);
 
   const invalid = {

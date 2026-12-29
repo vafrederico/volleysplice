@@ -227,7 +227,7 @@ struct NewProjectWorkspace: View {
                         .guidedTourTarget("setup-window")
                     VStack(alignment: .leading, spacing: 6) {
                         Picker("Rally detection", selection: $model.rallyModel) {
-                            ForEach(RallyModel.allCases, id: \.self) { option in
+                            ForEach(RallyModel.available, id: \.self) { option in
                                 Text(option.displayName).tag(option)
                             }
                         }.pickerStyle(.menu).accessibilityIdentifier("rallyModelSelector")
@@ -277,7 +277,7 @@ struct VolleySpliceLegalFooter: View {
                             Text("VolleySplice project code and project-owned assets — MIT License")
                             Text("OpenCV 4.12.0 — Apache License 2.0")
                             Text("ONNX Runtime 1.24.2 — MIT License. MobileNetV3 (torchvision) — BSD 3-Clause License.")
-                            Text("The BETA rally models use MobileNetV3-Large encoders distilled with a DINOv2 ViT-S/14 teacher. DINOv2 code and models are distributed under Apache License 2.0; the teacher weights are not bundled in this app.")
+                            Text("The rally models use MobileNetV3-Large encoders distilled with a DINOv2 ViT-S/14 teacher. DINOv2 code and models are distributed under Apache License 2.0; the teacher weights are not bundled in this app.")
                             Text("Apple system frameworks, device codecs, and other platform components are provided under their respective system licenses.")
                                 .font(.system(size: 12)).foregroundStyle(SetupPalette.muted)
                             BundledNoticeLink(title: "All third-party notices", name: "THIRD_PARTY_NOTICES", fileExtension: "md")

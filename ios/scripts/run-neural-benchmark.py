@@ -66,7 +66,7 @@ def main():
             if marker in line:
                 rows.append(json.loads(line.split(marker, 1)[1]))
         expected = {'distilled-large-recall-v1'}
-        count = 1 if args.maximum_coverage_only else 3
+        count = 1 if args.maximum_coverage_only else 2
         if not args.maximum_coverage_only: expected.add('distilled-large-f1-v1')
         if (completed.returncode or len(rows) != count or not expected.issubset({row['modelId'] for row in rows})
                 or any(row.get('switchesEnabled', True) != (not args.no_switches) for row in rows)):

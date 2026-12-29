@@ -40,7 +40,7 @@ if assets.exists():
 brand = obj('resource:volleysplice_logo.png', 'isa = PBXFileReference; path = "Fixtures/volleysplice_logo.png"; sourceTree = "<group>";')
 refs.append(brand)
 resources.append(obj('resource-build:volleysplice_logo.png', f'isa = PBXBuildFile; fileRef = {brand};'))
-for name in ['model-1ca43e38eefc.json', 'model-9c92b8e9333f.json', 'suppression-overlap-exclusion-retrained.json', 'serving-side-85bc3325fbd4.json', 'side-switch-c2570481c30d.json', 'golden.json', 'base.bin', 'ios-editor-fixture.mp4', 'ios-export-fixture.mp4', 'overlay-fixture.mp4', 'overlay-fixture-90.mp4', 'overlay-fixture-180.mp4', 'overlay-fixture-270.mp4']:
+for name in ['model-1ca43e38eefc.json', 'model-9c92b8e9333f.json', 'serving-side-85bc3325fbd4.json', 'side-switch-c2570481c30d.json', 'golden.json', 'base.bin', 'ios-editor-fixture.mp4', 'ios-export-fixture.mp4', 'overlay-fixture.mp4', 'overlay-fixture-90.mp4', 'overlay-fixture-180.mp4', 'overlay-fixture-270.mp4']:
     ref = obj('resource:' + name, f'isa = PBXFileReference; path = "Fixtures/{name}"; sourceTree = "<group>";')
     refs.append(ref)
     resources.append(obj('resource-build:' + name, f'isa = PBXBuildFile; fileRef = {ref};'))

@@ -63,7 +63,7 @@ def run(args):
     scope = [row for row in result["unionLineage"] if row["intersectsEvaluationTime"]]
     summary = {"schemaVersion": 1, "createdAt": datetime.now(timezone.utc).isoformat(),
                "inputs": [identity(root / name) for name in ("production-replay.json", "native-features.npz", "inference-registration.json", "inference-audit-v1.json")],
-               "sources": [identity(REPO / name) for name in ("scripts/trace-labeling-production-lineage.py", "scripts/trace-labeling-production-lineage.mjs", "prod/src/lib/on-device/model.ts", "prod/src/lib/on-device/ensemble.ts")],
+               "sources": [identity(REPO / name) for name in ("scripts/trace-labeling-production-lineage.py", "scripts/trace-labeling-production-lineage.mjs", "prod/src/lib/on-device/model.ts", "lib/production-ensemble.ts")],
                "runtimeAssets": {key: registration["browserRuntimes"][key] for key in ("previous", "v2")},
                "output": identity(destination), "counts": {"fullFileEnsemble": len(result["unionLineage"]), "evaluationEnsemble": len(scope),
                    "primaryRallyBacked": sum(row["mechanism"] == "rally-head-backed" for row in scope),

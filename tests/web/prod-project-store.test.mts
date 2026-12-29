@@ -127,10 +127,10 @@ test("project IDs change when source identity or timeline changes", () => {
 });
 
 test("setup resolution preserves legacy identity and compares every inference input", () => {
-  const saved = { ...storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true)),
+  const saved = { ...storedProject(cachedAnalysis("distilled-large-recall-v1", true)),
     id: "project-1v8p28b", sideSwitchEnabled: false };
   const setup = { source, info, analysisWindow: saved.analysisWindow,
-    roi: saved.roi, rallyModel: "ensemble" as const, sideSwitchEnabled: false };
+    roi: saved.roi, rallyModel: "high-recall" as const, sideSwitchEnabled: false };
   assert.equal(resolveProjectSetup([saved], setup).existing, saved);
   assert.equal(resolveProjectSetup([saved], setup).id, saved.id);
   assert.notEqual(projectId(source, info), saved.id, "New full-frame IDs use a separate namespace");
@@ -161,9 +161,9 @@ test("setup resolution preserves legacy identity and compares every inference in
 });
 
 test("legacy defaults, source fingerprints and changed saved settings resolve safely", () => {
-  const saved = storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true));
+  const saved = storedProject(cachedAnalysis("distilled-large-recall-v1", true));
   const setup = { source, info, analysisWindow: saved.analysisWindow,
-    roi: saved.roi, rallyModel: "ensemble" as const, sideSwitchEnabled: true };
+    roi: saved.roi, rallyModel: "high-recall" as const, sideSwitchEnabled: true };
   assert.equal(resolveProjectSetup([saved], setup).existing, saved,
     "Missing side-switch preference means enabled, as in runProject");
   assert.equal(resolveProjectSetup([saved], { ...setup, sideSwitchEnabled: false }).existing, undefined);
@@ -179,11 +179,11 @@ test("legacy defaults, source fingerprints and changed saved settings resolve sa
 });
 
 test("ROI matching and hashing share canonical precision for requested and saved values", () => {
-  const saved = { ...storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true)),
+  const saved = { ...storedProject(cachedAnalysis("distilled-large-recall-v1", true)),
     roi: { x: 0.7, y: 0.7, width: 1 - 0.7, height: 1 - 0.7 }, sideSwitchEnabled: false };
   const setup = { source, info, analysisWindow: saved.analysisWindow,
     roi: { x: 0.7, y: 0.7, width: 0.3, height: 0.3 },
-    rallyModel: "ensemble" as const, sideSwitchEnabled: false };
+    rallyModel: "high-recall" as const, sideSwitchEnabled: false };
   const id = projectId(source, info, setup.analysisWindow, setup.rallyModel, setup);
   assert.equal(id, projectId(source, info, setup.analysisWindow, setup.rallyModel,
     { ...setup, roi: saved.roi }));
@@ -407,7 +407,7 @@ test("stale single-model and prior-ensemble inference caches require re-inferenc
     );
     assert.equal(normalized.status, "waiting");
     assert.equal(normalized.analysis, null);
-    assert.match(normalized.error ?? "", /ensemble changed/);
+    assert.match(normalized.error ?? "", /model changed/);
   }
 });
 
@@ -464,7 +464,7 @@ test("matched neural variants retain their own projects and survive restore with
   const recall = projectId(source, info, fullAnalysisWindow(info.duration), "high-recall");
   const f1 = projectId(source, info, fullAnalysisWindow(info.duration), "high-f1");
   assert.notEqual(recall, f1);
-  assert.notEqual(recall, projectId(source, info));
+  assert.equal(recall, projectId(source, info));
   for (const modelId of ["distilled-large-recall-v1", "distilled-large-f1-v1"]) {
     const saved = storedProject(cachedAnalysis(modelId));
     const restored = normalizeStoredProject(saved);
@@ -480,10 +480,10 @@ test("project picker distinguishes recall and F1 without changing source or save
   const originalSource = { ...recall.source };
   const originalId = recall.id;
   const setupLabel = " · Full frame · Full video · Court switches on";
-  assert.equal(projectDisplayName(recall), `match.mp4 - Maximum coverage · BETA${setupLabel}`);
-  assert.equal(projectDisplayName(f1), `match.mp4 - Balanced · BETA${setupLabel}`);
-  assert.equal(projectDisplayName({ ...recall, analysis: null, rallyModel: "high-f1" }), `match.mp4 - Balanced · BETA${setupLabel}`);
-  assert.equal(projectDisplayName(storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true))), `match.mp4 - Legacy model${setupLabel}`);
+  assert.equal(projectDisplayName(recall), `match.mp4 - Maximum coverage${setupLabel}`);
+  assert.equal(projectDisplayName(f1), `match.mp4 - Balanced${setupLabel}`);
+  assert.equal(projectDisplayName({ ...recall, analysis: null, rallyModel: "high-f1" }), `match.mp4 - Balanced${setupLabel}`);
+  assert.equal(projectDisplayName(storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true))), `match.mp4 - Saved model${setupLabel}`);
   assert.deepEqual(recall.source, originalSource);
   assert.equal(recall.id, originalId);
 });
@@ -494,8 +494,19 @@ test("display labels use canonical crops and preserve the saved configuration", 
     analysisWindow: { start: 10, end: 80 }, sideSwitchEnabled: false };
   const before = structuredClone(saved);
   assert.equal(projectDisplayName(saved),
-    "match.mp4 - Legacy model · Crop x 70%, y 0%, 30% × 100% · Game 10–80 s · Court switches off");
+    "match.mp4 - Saved model · Crop x 70%, y 0%, 30% × 100% · Game 10–80 s · Court switches off");
   assert.equal(projectDisplayName(saved), projectDisplayName({ ...saved, roi: { ...saved.roi, width: 0.3 } }));
   assert.notEqual(projectDisplayName(saved), projectDisplayName({ ...saved, roi: { ...saved.roi, width: 0.3 - 1e-8 } }));
   assert.deepEqual(saved, before);
+});
+
+test("retired jobs resume with Maximum coverage without reusing completed ensemble results", () => {
+  const saved = { ...storedProject(cachedAnalysis(PRODUCTION_ENSEMBLE_MODEL_ID, true)), rallyModel: "ensemble" as const };
+  assert.equal(normalizeStoredProject(saved).analysis, saved.analysis);
+  const queued = normalizeStoredProject({ ...saved, status: "queued", analysis: null });
+  assert.equal(queued.rallyModel, "high-recall");
+  assert.equal(resolveProjectSetup([saved], {
+    source, info, analysisWindow: saved.analysisWindow, roi: saved.roi,
+    rallyModel: "high-recall", sideSwitchEnabled: true,
+  }).existing, undefined);
 });

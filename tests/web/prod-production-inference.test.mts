@@ -7,8 +7,7 @@ import {
   loadOnDeviceModelBundle,
   runOnDeviceModel,
 } from "../../prod/src/lib/on-device/model.ts";
-import { augmentStoredAnalysisWithSuppression, runProductionInferenceWithLoadedModels } from "../../prod/src/lib/on-device/production-inference.ts";
-import { loadSuppressionModelBundle } from "../../prod/src/lib/on-device/suppression-model.ts";
+import { scoreEvidenceWithLoadedModels } from "../../prod/src/lib/on-device/production-inference.ts";
 
 async function runtimeJson(fileName: string): Promise<unknown> {
   return JSON.parse(
@@ -57,18 +56,18 @@ test("production inference retains both component serve and rally-state outputs"
   const models = {
     allLabels,
     previousProduction,
-    suppression: loadSuppressionModelBundle(
-      await runtimeJson("suppression-39eddf581639.json"),
-    ),
   };
   const window = { start: 0, end: 24 };
-  const analysis = runProductionInferenceWithLoadedModels(sequence, window, models);
+  const analysis = scoreEvidenceWithLoadedModels(sequence, window, models);
   assert.deepEqual(
-    runProductionInferenceWithLoadedModels(sequence, window, models, contextual),
+    scoreEvidenceWithLoadedModels(sequence, window, models, contextual),
     analysis,
     "reusing the neural ranking must preserve every score and interval",
   );
 
+  assert.equal("suppression" in analysis, false);
+  assert.equal("intervals" in analysis, false);
+  assert.equal("modelId" in analysis, false);
   assert.ok(analysis.productionServeOutputs);
   assert.deepEqual(
     analysis.productionServeOutputs.allLabelsV2.probabilities,
@@ -91,9 +90,9 @@ test("production inference retains both component serve and rally-state outputs"
     analysis.productionServeOutputs.allLabelsV2.probabilities,
   );
   assert.ok(analysis.productionStateOutputs);
-  assert.strictEqual(
+  assert.deepEqual(
     analysis.productionStateOutputs.allLabelsV2.rallyProbabilities,
-    analysis.rallyProbabilities,
+    expectedAllLabels.probabilities.rally,
   );
   assert.deepEqual(
     analysis.productionStateOutputs.previousProduction.rallyProbabilities,
@@ -103,17 +102,4 @@ test("production inference retains both component serve and rally-state outputs"
     analysis.productionStateOutputs.previousProduction.deadStateProbabilities,
     expectedPreviousProduction.probabilities.deadState,
   );
-});
-
-
-test("legacy suppression augmentation cannot replace saved neural rallies with ensemble cuts", async () => {
-  const analysis = {
-    modelId: "distilled-large-recall-v1", featurePath: "local-source" as const,
-    intervals: [{ id: "N001", start: 1, end: 3, included: true, confidence: .9 }],
-    times: new Float64Array([0, .25]), rallyProbabilities: new Float32Array([.1, .8]),
-    serveProbabilities: new Float32Array([.2, .2]), deadStateProbabilities: new Float32Array([.3, .3]),
-    featureNames: ["sample"], featureValues: new Float32Array([1, 2]),
-  };
-  assert.equal(await augmentStoredAnalysisWithSuppression(analysis, { start: 0, end: 5 }), null);
-  assert.deepEqual(analysis.intervals, [{ id: "N001", start: 1, end: 3, included: true, confidence: .9 }]);
 });

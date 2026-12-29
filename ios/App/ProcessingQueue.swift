@@ -315,7 +315,7 @@ struct ProcessingJobResult: Sendable {
         progressTicker?.cancel(); analysisTracker = nil
         guard job.kind.supportsCPUContinuation else { return }
         let steps: [AnalysisStep] = job.kind == .analysis ? AnalysisStep.analysisSteps(
-            model: job.analysis?.rallyModel ?? .legacy, prepareScores: job.analysis?.prepareScores == true,
+            model: job.analysis?.rallyModel ?? .default, prepareScores: job.analysis?.prepareScores == true,
             generateSideSwitchMarkers: job.analysis?.generateSideSwitchMarkers ?? true) : []
         // Score-only jobs discover the enabled steps from their retained project settings.
         analysisTracker = AnalysisProgressTracker(steps: steps); lastStepReport = -.infinity

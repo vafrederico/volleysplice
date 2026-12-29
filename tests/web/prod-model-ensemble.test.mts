@@ -2,12 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { mergeProductionModelIntervals } from "../../lib/production-ensemble.ts";
-import {
-  mergeProductionModelIntervals as mergeProdIntervals,
-  modelDisplayName,
-  PRODUCTION_ENSEMBLE_DISPLAY_NAME,
-  PRODUCTION_ENSEMBLE_MODEL_ID,
-} from "../../prod/src/lib/on-device/ensemble.ts";
 
 function interval(id: string, start: number, end: number, confidence: number) {
   return { id, start, end, confidence, included: true };
@@ -52,28 +46,4 @@ test("production ensemble treats transitively overlapping detections as one agre
     { start: merged[0].start, end: merged[0].end, agreement: merged[0].agreement },
     { start: 10, end: 22, agreement: "both-models" },
   );
-});
-
-test("dev and production use identical ensemble interval semantics", () => {
-  const current = [
-    interval("new-1", 5, 10, 0.8),
-    interval("new-2", 20, 25, 0.7),
-  ];
-  const previous = [
-    interval("old-1", 9, 15, 0.9),
-    interval("old-2", 25, 30, 0.6),
-  ];
-
-  assert.deepEqual(
-    mergeProductionModelIntervals(current, previous),
-    mergeProdIntervals(current, previous),
-  );
-});
-
-test("production editor shows a readable ensemble name", () => {
-  assert.equal(
-    modelDisplayName(PRODUCTION_ENSEMBLE_MODEL_ID),
-    PRODUCTION_ENSEMBLE_DISPLAY_NAME,
-  );
-  assert.equal(modelDisplayName("future-model"), "future-model");
 });

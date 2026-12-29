@@ -20,7 +20,6 @@ final class DistilledRallyModels {
     }
     static NeuralRallyPipeline open(Context context, String modelId, AnalysisTypes.MediaInfo media,
             AnalysisTypes.Roi roi, BooleanSupplier cancelled, boolean sharedDecoding) throws IOException {
-        if (FeatureSchema.MODEL_ID.equals(modelId)) return null;
         if (!RallyModels.isNeural(modelId)) throw new IOException("The selected rally model is unavailable");
         File work=null;
         try {

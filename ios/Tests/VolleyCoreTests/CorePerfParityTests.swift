@@ -438,9 +438,9 @@ final class CorePerfParityTests: XCTestCase {
         }
     }
 
-    // MARK: - ModelRunner & SuppressionModelRunner single-pass decode & cache tests
+    // MARK: - ModelRunner single-pass decode & cache tests
 
-    func testModelRunnerAndSuppressionCachedLoadersAndGoldenParity() async throws {
+    func testModelRunnerCachedLoadersAndGoldenParity() async throws {
         let metadata = try JSONDecoder().decode(GoldenMetadata.self, from: fixtureData("golden.json"))
         let binary = try fixtureData("base.bin")
         let times: [Double] = binary.withUnsafeBytes { bytes in
@@ -497,59 +497,29 @@ final class CorePerfParityTests: XCTestCase {
         try Data("{\"corrupted\":true}".utf8).write(to: tempModelURL)
         XCTAssertThrowsError(try ModelRunner.cached(url: tempModelURL, expectedSha256: allSha))
 
-        // SuppressionModelRunner cached loader + golden consistency + fail-closed invalidation.
-        let suppressionURL = fixtureURL("suppression-overlap-exclusion-retrained.json")
-        let suppressionData = try Data(contentsOf: suppressionURL)
-        XCTAssertThrowsError(try SuppressionModelRunner.cached(url: suppressionURL, expectedSha256: String(repeating: "f", count: 64)))
-
-        let suppressionFromURL = try SuppressionModelRunner.cached(url: suppressionURL)
-            .run(times: times, contextual: contextual, duration: metadata.duration)
-        let suppressionFromData = try SuppressionModelRunner.cached(data: suppressionData, cacheKey: "test-suppression-\(SuppressionModelRunner.assetSha256)")
-            .run(times: times, contextual: contextual, duration: metadata.duration)
-
-        assertBitExact(suppressionFromURL.probabilities, suppressionFromData.probabilities, "Suppression cached parity")
-        XCTAssertEqual(suppressionFromURL.decodedIntervals, suppressionFromData.decodedIntervals)
-        XCTAssertEqual(floatHash(suppressionFromURL.probabilities), "e1505b23794bc17d655da41d985661394bb0d7ef38104ea563c7c7762b97d4d7")
-        XCTAssertEqual(intervalHash(suppressionFromURL.decodedIntervals), "3a6027428389b5c1624473d9c27b75c7d13254be60ca094c3248134b63e77563")
-
-        let tempSuppressionURL = tempDir.appendingPathComponent("suppression.json")
-        try suppressionData.write(to: tempSuppressionURL)
-        _ = try SuppressionModelRunner.cached(url: tempSuppressionURL)
-        try Data("{}".utf8).write(to: tempSuppressionURL)
-        XCTAssertThrowsError(try SuppressionModelRunner.cached(url: tempSuppressionURL))
-
         // Concurrent cache access across tasks under Swift 6 concurrency.
         let duration = metadata.duration
-        let concurrentHashes = try await withThrowingTaskGroup(of: (String, String).self) { group in
+        let concurrentHashes = try await withThrowingTaskGroup(of: String.self) { group in
             for _ in 0..<4 {
                 group.addTask {
                     let runner = try ModelRunner.cached(url: allURL, expectedSha256: allSha)
-                    let supp = try SuppressionModelRunner.cached(url: suppressionURL)
                     let modelOut = try runner.run(times: times, contextual: contextual, duration: duration)
-                    let suppOut = try supp.run(times: times, contextual: contextual, duration: duration)
                     var modelBytes = Data(capacity: modelOut.rallyProbabilities.count * 4)
                     for v in modelOut.rallyProbabilities {
                         var bits = v.bitPattern.littleEndian
                         withUnsafeBytes(of: &bits) { modelBytes.append(contentsOf: $0) }
                     }
-                    var suppBytes = Data(capacity: suppOut.probabilities.count * 4)
-                    for v in suppOut.probabilities {
-                        var bits = v.bitPattern.littleEndian
-                        withUnsafeBytes(of: &bits) { suppBytes.append(contentsOf: $0) }
-                    }
                     let mHash = SHA256.hash(data: modelBytes).map { String(format: "%02x", $0) }.joined()
-                    let sHash = SHA256.hash(data: suppBytes).map { String(format: "%02x", $0) }.joined()
-                    return (mHash, sHash)
+                    return mHash
                 }
             }
-            var collected: [(String, String)] = []
+            var collected: [String] = []
             for try await pair in group { collected.append(pair) }
             return collected
         }
         XCTAssertEqual(concurrentHashes.count, 4)
-        for (mHash, sHash) in concurrentHashes {
+        for mHash in concurrentHashes {
             XCTAssertEqual(mHash, "6da53296d24fd84de1678ef283d80207467894feb5f15d8123532a07fe739626")
-            XCTAssertEqual(sHash, "e1505b23794bc17d655da41d985661394bb0d7ef38104ea563c7c7762b97d4d7")
         }
     }
 }

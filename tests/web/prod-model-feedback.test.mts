@@ -20,7 +20,7 @@ import {
   SUPPRESSION_DECODER_VERSION,
   SUPPRESSION_MODEL_ID,
   SUPPRESSION_WEIGHTS_SHA256,
-} from "../../prod/src/lib/on-device/suppression-model.ts";
+} from "../../prod/src/lib/on-device/saved-suppression.ts";
 import { SUPPRESSION_POLICY_CONTRACT_VERSION } from "../../prod/src/lib/on-device/suppression-policy.ts";
 import type { ProductAnalysis } from "../../prod/src/lib/product-analysis.ts";
 import {
@@ -238,6 +238,7 @@ const analysis: ProductAnalysis = {
 
 test("model feedback preserves initial inference and classifies corrections", () => {
   const draft = createCutDraft({
+    suppressionContractVersion: analysis.suppression?.policyContractVersion,
     analysisId: analysis.id,
     recordingId: analysis.recordingId,
     duration: analysis.duration,

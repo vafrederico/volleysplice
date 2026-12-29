@@ -43,7 +43,6 @@ class ProjectModelMatrixInstrumentedTest {
         output.mkdirs()
         val cases = listOf(
             Triple("hdr-coverage", hdr, RallyModels.RECALL),
-            Triple("hdr-legacy", hdr, FeatureSchema.MODEL_ID),
             Triple("sdr-balanced", sdr, RallyModels.F1),
         )
         val queued = cases.map { (label, source, model) ->
@@ -107,10 +106,9 @@ class ProjectModelMatrixInstrumentedTest {
                 val serving = checkNotNull(project.servingSide)
                 assertTrue(serving.candidates.isNotEmpty())
                 assertEquals(serving.rows, serving.candidates.size)
-                val expected = if (RallyModels.isNeural(project.modelId)) {
-                    assertNotNull(project.neuralScores)
-                    NeuralServingContract.identity(project.modelId).first
-                } else SERVING_SIDE_MODEL_ID
+                assertNotNull(project.neuralScores)
+                assertNull(project.suppression)
+                val expected = NeuralServingContract.identity(project.modelId).first
                 assertEquals(expected, serving.modelId)
             }
             originalFiles.forEach { (file, bytes) -> assertArrayEquals(file.name, bytes, file.readBytes()) }

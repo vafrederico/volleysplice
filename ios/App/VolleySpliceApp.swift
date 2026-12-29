@@ -382,7 +382,7 @@ struct VolleySpliceApp: App {
     }
     func restoreSetup(_ restored: ProjectDocument) {
         start = Double(restored.gameWindow.startMs) / 1000; end = Double(restored.gameWindow.endMs) / 1000
-        rallyModel = ProjectArchive.rallyModel(restored.feedback)
+        rallyModel = ProjectArchive.rallyModel(restored.feedback).analysisChoice
         generateSideSwitchMarkers = restored.feedback?["source"]?["generateSideSwitchMarkers"]?.bool ?? true
         if let region = restored.feedback?["source"]?["featureRoi"],
            let x = region["x"]?.double, let y = region["y"]?.double,

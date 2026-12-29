@@ -66,7 +66,7 @@ The profile key is shorthand only; the ordered `featureNames` inside an artifact
 
 ### Distilled Large rally models
 
-Web, Android, and iOS default to `distilled-large-recall-v1` (**Maximum coverage · BETA**), with `distilled-large-f1-v1` (**Balanced · BETA**) and the legacy ensemble (**Legacy model**) selectable. Each analysis runs only the chosen rally variant (the paired experiment is retired), existing projects keep their provenance, and switching models doesn't reuse incompatible embeddings. Packaging these already-frozen models is not a new training run, recalibration, or physical-device qualification.
+Web, Android, and iOS default to `distilled-large-recall-v1` (**Maximum coverage**), with `distilled-large-f1-v1` (**Balanced**) as the other option. Each analysis runs only the chosen rally variant (the paired experiment is retired), existing projects keep their provenance, and switching models doesn't reuse incompatible embeddings. Packaging these already-frozen models is not a new training run, recalibration, or physical-device qualification.
 
 | Runtime model | Source selection | Features | Fit / selection sources | Status |
 | --- | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Web, Android, and iOS default to `distilled-large-recall-v1` (**Maximum coverage
 | `distilled-large-f1-v1` | `expanded-large`, draw 20260918, TCN epoch 60, target-99 calibration | Same shape; distinct encoder, TCN weights, normalizer, and decoder | Same study, this draw's distinct fit/calibration split; common exact-label panel selects `F1_padP_coreR` | Explicit **Balanced** choice; switching invalidates embeddings and keeps separate project results. |
 
 - **Manifests & runtimes:** Exact hashes and byte sizes live in [Android](models/distilled-large/android-manifest.json), [web](models/distilled-large/web-manifest.json), and [iOS](models/distilled-large/ios-manifest.json) manifests (details in [bundle contract](models/distilled-large/README.md)). Web and iOS use the portable regional-pooling export; Android keeps the original `Einsum` export. iOS runs FP32 CPU execution via ONNX Runtime (simulator/numerical checks don't qualify GPU/Neural Engine or physical speed; see [iOS validation](docs/research/ios-neural-port-validation.md)).
-- **Serving-side selection.** Android, web and iOS use the [joint model](#joint-player-and-ball-serving-side-model) on compatible video with any rally model. All three fallbacks pair each neural rally model with its own centered ensemble and use fixed-flight v3 with Legacy. Serve confirmation and rally recovery remain separate from camera-side inference.
+- **Serving-side selection.** Android, web and iOS use the [joint model](#joint-player-and-ball-serving-side-model) on compatible video with any rally model. All three fallbacks pair each neural rally model with its own centered ensemble. Serve confirmation and rally recovery remain separate from camera-side inference.
 - **Known limits:** Selection-panel metrics below are development metrics; beach recall remains poor, retained-core recall differs from wholly missed events, and target 99% is not a guarantee on new videos. See [Pixel shared decoding](docs/research/pixel-shared-video-decoding.md), [browser qualification](docs/research/distilled-large-browser-experiment.md), and [integration checks](docs/research/distilled-large-production-integration.md).
 
 ### Joint player and ball serving-side model
@@ -136,16 +136,16 @@ At 98%, 3-seed agreement passes pooled, near, far, and source-average empirical 
 
 Limits: the 98% target is not a guarantee—weakest sources sit at 94.12% / 94.29%, pooled Wilson lower bounds are 97.72% / 97.39%, and Balanced shares all 9 confident Max coverage errors plus 2 more. Prior encoder exposure, reused development comparisons, and reviewed-candidate ranks still leave untouched-source and full production-candidate evaluation open. Historical snapshots: [ten-experiment results](docs/research/serving-side-precision-iterations-results-2026-10-14.md), [Balanced comparison](docs/research/serving-side-balanced-precision-results-2026-10-14.md).
 
-### Legacy ensemble and specialist artifacts
+### Score tracking and historical artifacts
 
 Web assets are prepared under `prod/public/runtime/`. Android includes `android/app/src/main/assets/`. The [iOS staging script](ios/scripts/joint_assets.py) validates the shared package and its [derived ball graph](ios/Models/ball-head.onnx) before bundling them. The [exporter](ios/scripts/export-ball-head.py) removes only pixel preprocessing, preserving the detector weights.
 
 | Artifact | Learned models | Features | Fit set | Comparison and change | Status |
 | --- | --- | --- | --- | --- | --- |
-| `model-1ca43e38eefc` (`environment-specialists-v2-all-labels`) | Rally, serve, dead-state linear heads | `F104` | `ENV2-ALL11` | vs. v1 all-labels and prev prod: added 3 indoor videos with walking/retrieval hard negatives; refit all 3 heads on 6 grass + 5 indoor | Primary legacy bundle (SHA-256 `1ca43e38eefc…`). |
-| `model-9c92b8e9333f` | `full-audiovisual-audio-normalized-v3` rally, `serve-specialist-audio-normalized-v5` serve, `dead-state-transition-audio-normalized-v5-no-legacy-final` dead-state | `F104` | `GOLD-NB-T4` | vs. prior `F90` models: added 14 noise-normalized audio features; tested legacy/new audio ablations | Previous prod bundle, kept in 2-model consensus to catch rallies missed by v2 (SHA-256 `9c92b8e9333f…`). |
-| `suppression-overlap-exclusion-retrained` | Binary FP suppression head | `F104` | `FEEDBACK16` | vs. original suppression v3: excluded FPs overlapping included rally cores from positive targets; decoder fixed | Production legacy suppression, gated to 1-model spans (SHA-256 `39eddf581639…`; weights `a943…`). |
-| `serving-side-fixed-flight-v3` | Camera-space near/far class-balanced logistic head | `SERVSIDE237-FLIGHT` | 1,027 clean rows (28 videos, 9 dev groups, protected excluded) | Adds 155 fixed-anchor flight ranks to 82 court-flow ranks | Legacy fallback on all three platforms. Centered models reuse its extractor and gate (`serving-side-85bc3325fbd4.json`, file SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`, fingerprint `85bc3325fbd4…`). |
+| `model-1ca43e38eefc` (`environment-specialists-v2-all-labels`) | Rally, serve, dead-state linear heads | `F104` | `ENV2-ALL11` | vs. v1 all-labels and prev prod: added 3 indoor videos with walking/retrieval hard negatives; refit all 3 heads on 6 grass + 5 indoor | Score tracking support (SHA-256 `1ca43e38eefc…`). |
+| `model-9c92b8e9333f` | `full-audiovisual-audio-normalized-v3` rally, `serve-specialist-audio-normalized-v5` serve, `dead-state-transition-audio-normalized-v5-no-legacy-final` dead-state | `F104` | `GOLD-NB-T4` | vs. prior `F90` models: added 14 noise-normalized audio features; tested legacy/new audio ablations | Score tracking support (SHA-256 `9c92b8e9333f…`). |
+| `suppression-overlap-exclusion-retrained` | Binary FP suppression head | `F104` | `FEEDBACK16` | vs. original suppression v3: excluded FPs overlapping included rally cores from positive targets; decoder fixed | Retired, research replay only (SHA-256 `39eddf581639…`; weights `a943…`). |
+| `serving-side-fixed-flight-v3` | Camera-space near/far class-balanced logistic head | `SERVSIDE237-FLIGHT` | 1,027 clean rows (28 videos, 9 dev groups, protected excluded) | Adds 155 fixed-anchor flight ranks to 82 court-flow ranks | Centered models reuse its extractor and gate (`serving-side-85bc3325fbd4.json`, file SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`, fingerprint `85bc3325fbd4…`). |
 
 ## Named artifact lineage
 

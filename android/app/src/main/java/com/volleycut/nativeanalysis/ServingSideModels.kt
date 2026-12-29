@@ -148,7 +148,7 @@ internal data class ServingSideOutput(
                     value.nearestDetection.confidence() in 0f..1f))
 
     fun isReusableFor(ranges: List<SeedRange>, rallyModelId: String = FeatureSchema.MODEL_ID): Boolean {
-        if (!RallyModels.isSupported(rallyModelId) || !hasValidContract()) return false
+        if (!RallyModels.isSavedModel(rallyModelId) || !hasValidContract()) return false
         // Older neural projects can contain fixed-flight decisions. Only centered heads require a paired encoder.
         if (modelId != JOINT_SERVING_MODEL_ID && modelId != SERVING_SIDE_MODEL_ID &&
             modelId != NeuralServingContract.identity(rallyModelId).first

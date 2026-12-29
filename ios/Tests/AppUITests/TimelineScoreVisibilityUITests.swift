@@ -13,7 +13,7 @@ final class TimelineScoreVisibilityUITests: XCTestCase {
         app.launch()
         defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
         if app.buttons["tutorialSkip"].waitForExistence(timeout: 5) { app.buttons["tutorialSkip"].tap() }
-        XCTAssertTrue(app.buttons["reviewCleanup"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["reviewClips"].waitForExistence(timeout: 30))
         if app.buttons["tutorialSkip"].exists { app.buttons["tutorialSkip"].tap() }
 
         app.buttons["workspace-editor-tab"].tap()

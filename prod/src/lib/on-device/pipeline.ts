@@ -31,7 +31,6 @@ import {
 } from "./feature-schema";
 import { rollingMean } from "./feature-math";
 import { analysisTimestamps, type OpenedMedia } from "./media";
-import { runProductionInferenceFromFeatures } from "./production-inference";
 import { DEFAULT_RALLY_MODEL, type RallyModelSelection } from "./rally-model";
 import {
   DEFAULT_ON_DEVICE_RUNTIME_VARIANT,
@@ -739,57 +738,15 @@ export async function extractBrowserFeatures(
 export async function analyzeOpenedMedia(
   media: OpenedMedia,
   roi: NormalizedRoi,
-  featurePath: OnDeviceAnalysis["featurePath"],
+  _featurePath: OnDeviceAnalysis["featurePath"],
   runtimeVariant: OnDeviceRuntimeVariant = DEFAULT_ON_DEVICE_RUNTIME_VARIANT,
   onProgress?: (progress: AnalysisProgress) => void,
   cacheSource?: LocalFeatureSource,
   options: FeatureExtractionOptions = {},
 ): Promise<OnDeviceAnalysis> {
   const rallyModel = options.rallyModel ?? DEFAULT_RALLY_MODEL;
-  if (rallyModel !== "ensemble") {
-    const { analyzeNeuralMedia } = await import("./neural-pipeline");
-    return analyzeNeuralMedia(media, roi, rallyModel, runtimeVariant, onProgress, cacheSource, options);
-  }
-  const analysisWindow = normalizeAnalysisWindow(
-    options.analysisWindow,
-    media.info.duration,
-  );
-  const analysisDuration = analysisWindow.end - analysisWindow.start;
-  const sequence = await extractBrowserFeatures(
-    media,
-    roi,
-    runtimeVariant,
-    onProgress,
-    cacheSource,
-    options,
-  );
-  onProgress?.({
-    stage: "normalizing",
-    completed: 0,
-    total: sequence.rows,
-    detail: "Ranking game-window features and adding temporal context",
-    featureCache: sequence.featureCache,
-    performance: sequence.performance,
-  });
-  await yieldToBrowser();
-  onProgress?.({
-    stage: "inference",
-    completed: 0,
-    total: sequence.rows,
-    detail: "Running both production stacks and suppression specialist on CPU",
-    featureCache: sequence.featureCache,
-    performance: sequence.performance,
-  });
-  const result = await runProductionInferenceFromFeatures(sequence, analysisWindow);
-  onProgress?.({
-    stage: "complete",
-    completed: analysisDuration,
-    total: analysisDuration,
-    detail: `${result.intervals.length} merged candidates and ${result.suppression?.suggestions.length ?? 0} suppression suggestions ready`,
-    featureCache: sequence.featureCache,
-    performance: sequence.performance,
-  });
-  return { ...result, featurePath };
+  const { analyzeNeuralMedia } = await import("./neural-pipeline");
+  return analyzeNeuralMedia(media, roi, rallyModel, runtimeVariant, onProgress, cacheSource, options);
 }
 
 async function nearestSparseTimestamps(media: OpenedMedia, targets: readonly number[], end: number): Promise<number[]> {

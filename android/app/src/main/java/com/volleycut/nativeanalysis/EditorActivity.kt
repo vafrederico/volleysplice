@@ -328,7 +328,7 @@ private fun editorSeedFromResult(result: AnalysisTypes.AnalysisResult) = EditorS
     servingSideError = result.servingSideError(),
     sideSwitch = result.sideSwitch(),
     sideSwitchError = result.sideSwitchError(),
-    suppression = result.suppression(),
+    rallyModelId = requireNotNull(result.neuralScores()).modelId,
     analysisRoi = result.roi(),
     audioExtractorVersion = NativeFeatureCache.AUDIO_EXTRACTOR_VERSION,
     visualExtractorVersion = NativeFeatureCache.VISUAL_EXTRACTOR_VERSION,
@@ -602,7 +602,7 @@ private fun EditorApp(activity: ComponentActivity, initialSeed: EditorSeed?) {
     var generateSideSwitchMarkers by remember { mutableStateOf(false) }
     var rallyModelId by remember {
         mutableStateOf(context.getSharedPreferences("analysis-preferences", Context.MODE_PRIVATE)
-            .getString("rally-model", RallyModels.DEFAULT)?.takeIf(RallyModels::isSupported) ?: RallyModels.DEFAULT)
+            .getString("rally-model", RallyModels.DEFAULT)?.takeIf(RallyModels::isNeural) ?: RallyModels.DEFAULT)
     }
     var confirmDelete by remember { mutableStateOf<NativeProject?>(null) }
     var deleteFailure by remember { mutableStateOf<String?>(null) }
@@ -1670,18 +1670,18 @@ private fun ProjectHeaderBar(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    HeaderReviewQueue(
+                    if (editorSummary.cleanupReviewCount > 0) HeaderReviewQueue(
                         label = "Review cleanup",
                         count = editorSummary.cleanupReviewCount,
                         onClick = editorSummary.onReviewCleanup,
                         condensed = condensed,
-                        modifier = Modifier.guidedTourTarget("editor-review-queues", guidedTourTargets),
                     )
                     HeaderReviewQueue(
                         label = "Review clips",
                         count = editorSummary.clipReviewCount,
                         onClick = editorSummary.onReviewClips,
                         condensed = condensed,
+                        modifier = Modifier.guidedTourTarget("editor-review-queues", guidedTourTargets),
                     )
                     HeaderReviewQueue(
                         label = "Review serves",
@@ -1996,36 +1996,16 @@ internal fun AppSettingsDialog(
     )
 }
 
-private val cleanupPolicies = listOf(
-    SuppressionPolicyEngine.Policy.NONE,
-    SuppressionPolicyEngine.Policy.CONSERVATIVE,
-    SuppressionPolicyEngine.Policy.BALANCED,
-    SuppressionPolicyEngine.Policy.AGGRESSIVE,
-)
-
-private fun cleanupLabel(policy: SuppressionPolicyEngine.Policy): String = when (policy) {
-    SuppressionPolicyEngine.Policy.NONE -> "Off"
-    SuppressionPolicyEngine.Policy.CONSERVATIVE -> "Light"
-    SuppressionPolicyEngine.Policy.BALANCED -> "Recommended"
-    SuppressionPolicyEngine.Policy.AGGRESSIVE -> "Strong"
-}
-
 @Composable
 private fun EditorSettingsDialog(
     savingProject: Boolean,
     onSaveProject: () -> Unit,
     onResetProject: () -> Unit,
-    cleanupSupported: Boolean,
-    cleanupAvailable: Boolean,
-    cleanupPreparing: Boolean,
-    cleanupPolicy: SuppressionPolicyEngine.Policy,
     beforePaddingMs: Long,
     afterPaddingMs: Long,
     joinGapMs: Long,
     reviewThreshold: Float,
     displayAnalysisMeasurements: Boolean,
-    onCleanupPolicy: (SuppressionPolicyEngine.Policy) -> Unit,
-    onPrepareCleanup: () -> Unit,
     onBeforePadding: (Long) -> Unit,
     onAfterPadding: (Long) -> Unit,
     onJoinGap: (Long) -> Unit,
@@ -2056,41 +2036,6 @@ private fun EditorSettingsDialog(
                 UiScaleControl()
                 HorizontalDivider(color = Rail)
                 Text("FINE-TUNE THE FINAL VIDEO", color = Orange, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                if (cleanupSupported) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Automatic cleanup", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (cleanupAvailable) cleanupLabel(cleanupPolicy) else "Not added",
-                            color = if (cleanupAvailable) Green else Muted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Text(
-                        "Leaves out likely non-play moments. You can restore anything while reviewing.",
-                        color = Muted,
-                        fontSize = 12.sp,
-                    )
-                    if (cleanupAvailable) {
-                        Slider(
-                            value = cleanupPolicies.indexOf(cleanupPolicy).coerceAtLeast(0).toFloat(),
-                            onValueChange = { value ->
-                                onCleanupPolicy(cleanupPolicies[value.roundToInt().coerceIn(cleanupPolicies.indices)])
-                            },
-                            valueRange = 0f..cleanupPolicies.lastIndex.toFloat(),
-                            steps = cleanupPolicies.size - 2,
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Off", color = Muted, fontSize = 10.sp)
-                            Text("Strong", color = Muted, fontSize = 10.sp)
-                        }
-                    } else {
-                        OutlinedButton(
-                            enabled = !cleanupPreparing,
-                            onClick = onPrepareCleanup,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (cleanupPreparing) "Adding cleanup…" else "Add automatic cleanup") }
-                    }
-                }
                 PaddingControl("Extra time before each clip", beforePaddingMs, onBeforePadding)
                 PaddingControl("Extra time after each clip", afterPaddingMs, onAfterPadding)
                 PaddingControl("Keep short breaks under", joinGapMs, onJoinGap)
@@ -3340,7 +3285,6 @@ private fun EditorScreen(
     var confirmReset by remember { mutableStateOf(false) }
     var showRatingPrompt by remember { mutableStateOf(AppRating.hasPendingPrompt(context)) }
     var selectedSuggestionId by remember { mutableStateOf<String?>(null) }
-    var suppressionPreparing by remember { mutableStateOf(false) }
     var showEditorSettings by remember { mutableStateOf(false) }
     var selectedScoreMarkerId by remember { mutableStateOf<String?>(null) }
     var showYouTubeChapters by remember { mutableStateOf(false) }
@@ -4039,41 +3983,11 @@ private fun EditorScreen(
                 requestProjectBackup()
             },
             onResetProject = { showEditorSettings = false; confirmReset = true },
-            cleanupSupported = !RallyModels.isNeural(seed.rallyModelId),
-            cleanupAvailable = seed.suppression != null,
-            cleanupPreparing = suppressionPreparing,
-            cleanupPolicy = draft.selectedSuppressionPolicy,
             beforePaddingMs = draft.beforePaddingMs,
             afterPaddingMs = draft.afterPaddingMs,
             joinGapMs = draft.joinGapMs,
             reviewThreshold = draft.confidenceReviewThreshold,
             displayAnalysisMeasurements = displayAnalysisMeasurements,
-            onCleanupPolicy = { policy ->
-                updateDraft {
-                    it.copy(
-                        selectedSuppressionPolicy = policy,
-                        suppressionInitialBehavior = if (policy == SuppressionPolicyEngine.Policy.NONE) {
-                            it.suppressionInitialBehavior
-                        } else SuppressionInitialBehavior.DISABLE_INITIALLY,
-                    )
-                }
-                if (policy == SuppressionPolicyEngine.Policy.NONE) selectedSuggestionId = null
-            },
-            onPrepareCleanup = {
-                suppressionPreparing = true
-                scope.launch {
-                    val result = runCatching {
-                        withContext(Dispatchers.IO) { SuppressionAugmenter.augment(context, project) }
-                    }
-                    suppressionPreparing = false
-                    result.onSuccess {
-                        onProjectUpdated(it)
-                        message = "Automatic cleanup is ready"
-                    }.onFailure {
-                        message = it.message ?: "Could not add automatic cleanup"
-                    }
-                }
-            },
             onBeforePadding = { before ->
                 updateDraft { EditorMath.applyPadding(
                     it, before, it.afterPaddingMs, seed.durationMs, seed.gameStartMs, seed.gameEndMs,
@@ -4296,7 +4210,7 @@ private fun EditorScreen(
                                     }
                                     EditorHeaderValue(editorSummary.kept.toString(), "clips\nincluded", Modifier.testTag("header-included"))
                                     EditorHeaderValue(compactTime(editorSummary.outputDurationMs), "total\ntime", Modifier.testTag("header-total-time"))
-                                    EditorHeaderReview("Review cleanup", editorSummary.cleanupReviewCount,
+                                    if (editorSummary.cleanupReviewCount > 0) EditorHeaderReview("Review cleanup", editorSummary.cleanupReviewCount,
                                         { review(editorSummary.onReviewCleanup) }, Modifier.testTag("header-review-cleanup"))
                                     EditorHeaderReview("Review clips", editorSummary.clipReviewCount,
                                         { review(editorSummary.onReviewClips) }, Modifier.testTag("header-review-clips"))
@@ -5075,9 +4989,7 @@ private fun EditorScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    if (RallyModels.isNeural(seed.rallyModelId))
-                        "Use the Settings gear to adjust extra time around clips, short breaks, and how many clips are flagged."
-                    else "Use the Settings gear to fine-tune automatic cleanup, extra time around clips, short breaks, and how many clips are flagged.",
+                    "Use the Settings gear to adjust extra time around clips, short breaks, and how many clips are flagged.",
                     color = Muted,
                     fontSize = 12.sp,
                 )
@@ -6818,7 +6730,7 @@ private fun ReviewQueueControls(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        ReviewQueueButton("Review cleanup", cleanupCount, onReviewCleanup, Modifier.weight(1f))
+        if (cleanupCount > 0) ReviewQueueButton("Review cleanup", cleanupCount, onReviewCleanup, Modifier.weight(1f))
         ReviewQueueButton("Review clips", clipCount, onReviewClips, Modifier.weight(1f))
         ReviewQueueButton(
             "Review serves",

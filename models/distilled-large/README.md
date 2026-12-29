@@ -1,18 +1,15 @@
 # Distilled Large production bundles
 
-New projects default to **Maximum coverage · BETA** (Distilled MobileNetV3-Large + TCN, highest recall). Two other options are available:
-
-- **Balanced · BETA** — highest-F1 neural model, separately frozen.
-- **Legacy model** — the older two-model audiovisual ensemble.
+New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. Both use distilled MobileNetV3-Large + TCN with separately frozen weights.
 
 Each analysis runs only the selected rally model. Switching models swaps the image encoder, temporal head, 112-column scalar normalizer, and decoder together. The apps never retrain or search for thresholds at runtime.
 
-All three apps first try the [two-window player and ball model](../serving-side/README.md) for new scoring on compatible video. If it cannot run, **Maximum coverage** and **Balanced** fall back to the centered ensemble paired with their own rally encoder. **Legacy model** falls back to fixed-flight v3. A joint review remains a review. Each centered ensemble is a 633,333-byte ONNX graph with three temporal heads and a frozen 98%-target agreement policy. See the [serving model registry](../../MODELS.md#encoder-paired-serving-side-models-in-web-android-and-ios) for the encoder pairings and limitations. Payload totals below cover rally bundles only.
+All three apps first try the [two-window player and ball model](../serving-side/README.md) for new scoring on compatible video. If it cannot run, **Maximum coverage** and **Balanced** fall back to the centered ensemble paired with their own rally encoder. A joint review remains a review. Each centered ensemble is a 633,333-byte ONNX graph with three temporal heads and a frozen 98%-target agreement policy. See the [serving model registry](../../MODELS.md#encoder-paired-serving-side-models-in-web-android-and-ios) for the encoder pairings and limitations. Payload totals below cover rally bundles only.
 
 | Option | Model ID | Selection draw / TCN epoch | Decoder (smoothing / entry / min length / boundary refine) |
 | --- | --- | --- | --- |
-| Highest F1 (`Balanced · BETA`) | `distilled-large-f1-v1` | 20260918 / 60 | 1 s / 0.9 / 0.25 s / disabled |
-| Highest recall (`Maximum coverage · BETA`, default) | `distilled-large-recall-v1` | 3407 / 15 | 0.5 s / 0.2 / 1 s / enabled |
+| Highest F1 (`Balanced`) | `distilled-large-f1-v1` | 20260918 / 60 | 1 s / 0.9 / 0.25 s / disabled |
+| Highest recall (`Maximum coverage`, default) | `distilled-large-recall-v1` | 3407 / 15 | 0.5 s / 0.2 / 1 s / enabled |
 
 Both variants come from the target-99% calibration study, which is a training target rather than a guarantee of 99% recall on new videos. Full training and selection details live in [MODELS.md](../../MODELS.md) and [the Distilled Mobile Large study](../../docs/research/distilled-mobile-large-results.md). Packaging these models into the apps does not fit new weights or re-select thresholds on evaluation videos.
 

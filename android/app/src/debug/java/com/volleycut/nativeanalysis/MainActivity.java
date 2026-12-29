@@ -594,8 +594,8 @@ public final class MainActivity extends Activity {
         JSONObject json = new JSONObject();
         try {
             json.put("schemaVersion", 1);
-            json.put("method", "android-mediacodec-av-cache-opencv-ensemble-v6");
-            json.put("modelId", FeatureSchema.MODEL_ID);
+            json.put("method", "android-mediacodec-av-cache-opencv-neural-v7");
+            json.put("modelId", RallyModels.DEFAULT);
             json.put("sourceName", result.displayName());
             json.put("duration", result.media().durationSeconds());
             json.put("analyzedDuration", result.analyzedDurationSeconds());

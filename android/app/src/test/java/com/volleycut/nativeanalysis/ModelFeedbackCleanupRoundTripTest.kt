@@ -335,8 +335,7 @@ class ModelFeedbackCleanupRoundTripTest {
         return project().copy(
             ranges = listOf(SeedRange(5_000, 12_000, .9f, ProductionEnsemble.ALL_LABELS_V2_ONLY)),
             productionComponents = AnalysisTypes.ProductionComponents(intervals, emptyList()),
-            suppression = SuppressionPolicyEngine.build(intervals, emptyList(),
-                FloatArray(analysis().timestamps.size) { .9f }, intervals, 30.0),
+            suppression = savedSuppression(FloatArray(analysis().timestamps.size) { .9f }, intervals.single(), "all-labels-v2:0001:5000:12000"),
         )
     }
 
@@ -352,8 +351,8 @@ class ModelFeedbackCleanupRoundTripTest {
             ranges = listOf(SeedRange(5_000, 10_000, .8f, ProductionEnsemble.BOTH_MODELS),
                 SeedRange(20_000, 25_000, .8f, ProductionEnsemble.ALL_LABELS_V2_ONLY)),
             productionComponents = AnalysisTypes.ProductionComponents(allLabels, previous),
-            suppression = SuppressionPolicyEngine.build(allLabels, previous,
-                FloatArray(analysis().timestamps.size) { .3f }, listOf(AnalysisTypes.Interval(21.0, 23.0, .9f)), 30.0),
+            suppression = savedSuppression(FloatArray(analysis().timestamps.size) { .3f },
+                AnalysisTypes.Interval(21.0, 23.0, .9f), "all-labels-v2:0002:20000:25000"),
             createdAtMs = 100,
             updatedAtMs = 100,
         )

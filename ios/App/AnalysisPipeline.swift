@@ -32,7 +32,6 @@ struct AnalysisResult: Codable {
     var allLabels: ModelRunner.RunResult
     var previous: ModelRunner.RunResult
     var intervals: [Interval]
-    var suppression: SuppressionAnalysis?
     var servingSide: ServingSideOutput?
     var sideSwitch: SideSwitchOutput?
     var scoreError: String?
@@ -135,11 +134,11 @@ enum AnalysisPipeline {
             cache = saved
         }
         let cacheHit = cache.complete
-        let neural = try rallyModel.isNeural ? NeuralRallyRuntime(model: rallyModel, media: media, roi: roi, start: start, end: end,
-            sourceIdentity: identity, cacheFolder: cacheFolder) : nil
+        let neural = try NeuralRallyRuntime(model: rallyModel, media: media, roi: roi, start: start, end: end,
+            sourceIdentity: identity, cacheFolder: cacheFolder)
         // A partial AV checkpoint has no corresponding partial embedding contract.
         // Rebuild the shared pass rather than splice incompatible feature histories.
-        if neural != nil && !cache.complete && neural?.ready == false { cache = FeatureCacheRecord(identity: identity) }
+        if !cache.complete && !neural.ready { cache = FeatureCacheRecord(identity: identity) }
         stepProgress(.init(.preparation, fraction: 1, detail: "Video ready for analysis"))
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         var stages: [String: Double] = [:]
@@ -172,17 +171,16 @@ enum AnalysisPipeline {
 
             let visual = try await MediaDecoder.video(url: url, media: media, roi: roi, start: start, end: end,
                 resumeTimes: cache.times, resumeVisual: cache.visual,
-                neuralRuntime: (neural?.ready == false) ? neural : nil,
+                neuralRuntime: neural.ready ? nil : neural,
                 players: players,
                 measurement: { fraction, frames, seconds in
                     let n = neuralBox.value
-                    let detail = n.map { "Decoded \(frames) samples; image features \($0.completedFrames)/\($0.expectedTimes.count)" }
-                        ?? "Decoded \(frames) samples"
+                    let detail = "Decoded \(frames) samples; image features \(n.completedFrames)/\(n.expectedTimes.count)"
                     stepProgress(.init(.video, fraction: fraction, detail: detail, completedFrames: Double(frames), processedVideoSeconds: seconds))
                 },
                 progress: {
                     let n = neuralBox.value
-                    progress(0.03 + $0 * 0.57, n == nil ? $1 : "\($1); image features \(n!.completedFrames)/\(n!.expectedTimes.count)")
+                    progress(0.03 + $0 * 0.57, "\($1); image features \(n.completedFrames)/\(n.expectedTimes.count)")
                 }) { times, decoded, visual in
                     cache.times = times; cache.decodedTimes = savedDecoded + decoded; cache.visual = visual
                     try encoder.encode(cache).write(to: cacheURL, options: .atomic)
@@ -247,22 +245,20 @@ enum AnalysisPipeline {
         } else {
             stepProgress(.init(.audio, fraction: 1, detail: "Reusing audio features"))
         }
-        if let neural {
-            stepProgress(.init(.embedding, fraction: neural.ready ? 1 : 0, detail: neural.ready ? "Image features ready" : "Generating image features"))
-            if !neural.ready {
-                let began = Date()
-                try await MediaDecoder.embeddings(url: url, media: media, roi: roi, start: start, end: end,
-                    neuralRuntime: neural,
-                    progress: { fraction, detail in
-                        let n = neuralBox.value
-                        progress(0.75 + fraction * 0.15, detail)
-                        stepProgress(.init(.embedding, fraction: fraction, detail: detail, completedFrames: Double(n?.completedFrames ?? 0)))
-                    })
-                stages["embeddingVideoPass"] = Date().timeIntervalSince(began)
-            }
-            try neural.finishEmbeddings()
-            stepProgress(.init(.embedding, fraction: 1, detail: neural.cacheHit ? "Reusing image features" : "Image features ready"))
+        stepProgress(.init(.embedding, fraction: neural.ready ? 1 : 0, detail: neural.ready ? "Image features ready" : "Generating image features"))
+        if !neural.ready {
+            let began = Date()
+            try await MediaDecoder.embeddings(url: url, media: media, roi: roi, start: start, end: end,
+                neuralRuntime: neural,
+                progress: { fraction, detail in
+                    let n = neuralBox.value
+                    progress(0.75 + fraction * 0.15, detail)
+                    stepProgress(.init(.embedding, fraction: fraction, detail: detail, completedFrames: Double(n.completedFrames)))
+                })
+            stages["embeddingVideoPass"] = Date().timeIntervalSince(began)
         }
+        try neural.finishEmbeddings()
+        stepProgress(.init(.embedding, fraction: 1, detail: neural.cacheHit ? "Reusing image features" : "Image features ready"))
         try FeatureMath.validate(times: cache.times, values: cache.base, columns: 104)
         try FeatureMath.validate(times: cache.times, values: cache.contextual, columns: 520)
         progress(0.90, "Finding rallies")
@@ -273,44 +269,27 @@ enum AnalysisPipeline {
         // auxiliary contract when requested; none of these ranges override neural cuts.
         let allModel = try loadModel("model-1ca43e38eefc")
         let previousModel = try loadModel("model-9c92b8e9333f")
-        let fullLegacy = neural == nil || (prepareScore && generateSideSwitchMarkers)
+        let needSwitchIntervals = prepareScore && generateSideSwitchMarkers
         let timesSnapshot = cache.times
         let contextualSnapshot = cache.contextual
-        async let allTask = fullLegacy
+        async let allTask = needSwitchIntervals
             ? allModel.run(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
             : allModel.runEvidence(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
-        async let previousTask = fullLegacy
+        async let previousTask = needSwitchIntervals
             ? previousModel.run(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
             : previousModel.runEvidence(times: timesSnapshot, contextual: contextualSnapshot, duration: end)
         let all = try await allTask
-        stepProgress(.init(.rally, fraction: 0.05, detail: neural == nil ? "Checking rally agreement" : "Preparing serve and court-state evidence"))
+        stepProgress(.init(.rally, fraction: 0.05, detail: "Preparing serve and court-state evidence"))
         try Task.checkCancellation()
         let previous = try await previousTask
         try Task.checkCancellation()
-        var merged = ProductionEnsemble.merge(allLabelsV2: all.intervals, previousProduction: previous.intervals).compactMap { interval -> Interval? in
-            let lower = max(start, interval.start), upper = min(end, interval.end)
-            return upper > lower ? Interval(start: lower, end: upper, confidence: interval.confidence, agreement: interval.agreement) : nil
+        let output = try neural.run(times: cache.times, contextual: cache.contextual, start: start, end: end) { fraction, detail in
+            progress(0.90 + fraction * 0.04, detail)
+            stepProgress(.init(.rally, fraction: 0.10 + fraction * 0.90, detail: detail))
         }
-        var neuralScores: NeuralRallyScores?
-        var suppression: SuppressionAnalysis?
-        if let neural {
-            let output = try neural.run(times: cache.times, contextual: cache.contextual, start: start, end: end) { fraction, detail in
-                progress(0.90 + fraction * 0.04, detail)
-                stepProgress(.init(.rally, fraction: 0.10 + fraction * 0.90, detail: detail))
-            }
-            merged = output.intervals; neuralScores = output.scores
-            for (key, value) in neural.stageSeconds { stages["neural/" + key] = value }
-        } else {
-            stepProgress(.init(.rally, fraction: 0.8, detail: "Preparing cleanup suggestions"))
-            guard let suppressionURL = Bundle.main.url(forResource: SuppressionModelRunner.modelId, withExtension: "json") else {
-                throw AnalysisError.invalid("Missing suppression model")
-            }
-            let suppressionRun = try SuppressionModelRunner.cached(url: suppressionURL).run(times: cache.times, contextual: cache.contextual, duration: end)
-            suppression = try SuppressionPolicyEngine.build(allLabelsV2: all.intervals, previousProduction: previous.intervals,
-                probabilities: suppressionRun.probabilities, decoded: suppressionRun.decodedIntervals, duration: end)
-        }
+        for (key, value) in neural.stageSeconds { stages["neural/" + key] = value }
         try Task.checkCancellation()
-        merged = RecordingTimeline.split(merged, at: try RecordingTimeline.sections(url))
+        let merged = RecordingTimeline.split(output.intervals, at: try RecordingTimeline.sections(url))
         stages["inference"] = Date().timeIntervalSince(began)
         stepProgress(.init(.rally, fraction: 1, detail: "\(merged.count) rallies ready"))
         var servingSide: ServingSideOutput?, sideSwitch: SideSwitchOutput?, scoreError: String?
@@ -335,10 +314,10 @@ enum AnalysisPipeline {
             stages["scoreSpecialists"] = Date().timeIntervalSince(scoreStart)
         }
         progress(1, "\(merged.count) rallies ready")
-        return AnalysisResult(rallyModel: rallyModel, neuralScores: neuralScores, sourceName: url.lastPathComponent, sourceSHA256: hash, modelSHA256: modelHashes,
+        return AnalysisResult(rallyModel: rallyModel, neuralScores: output.scores, sourceName: url.lastPathComponent, sourceSHA256: hash, modelSHA256: modelHashes,
                               decoderSchema: cache.schema, media: media, roi: roi, start: start, end: end, cacheIdentity: identity,
                               times: cache.times, decodedTimes: cache.decodedTimes, base: cache.base, contextual: cache.contextual,
-                              allLabels: all, previous: previous, intervals: merged, suppression: suppression,
+                              allLabels: all, previous: previous, intervals: merged,
                               servingSide: servingSide, sideSwitch: sideSwitch, scoreError: scoreError, stageSeconds: stages, cacheHit: cacheHit)
     }
 
@@ -371,7 +350,8 @@ enum AnalysisPipeline {
                   abs(actual.confidence - expected.confidence) <= 0.00002 else { throw AnalysisError.invalid("Golden interval mismatch") }
         }
         let previous = try loadModel("model-9c92b8e9333f").run(times: times, contextual: context, duration: metadata.duration)
-        return "PASS: 42 canonical rallies; \(ProductionEnsemble.merge(allLabelsV2: all.intervals, previousProduction: previous.intervals).count) ensemble rallies; 3474 × 104 features"
+        guard previous.intervals.count == 37 else { throw AnalysisError.invalid("Unexpected previous component count") }
+        return "PASS: 42 canonical rallies; 37 previous component rallies; 3474 × 104 features"
     }
     #endif
 }

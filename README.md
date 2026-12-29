@@ -81,11 +81,11 @@ See [`docs/labeling-guide.md`](docs/labeling-guide.md) for the rally boundary ru
 
 ## Production models
 
-The legacy ensemble samples the selected game window at 4 Hz, computes 104 base audiovisual features, stacks five temporal offsets into 520 inputs, and runs two independent rally/serve/dead-state model bundles. Overlapping rally intervals are unioned, and one-model-only clips stay visible for review. Separate serving-side and team-side-switch models seed editable score markers when enabled. (New projects default to the Distilled Large neural rally models; see the docs below.)
+New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. Both models combine audiovisual features with image embeddings. Serving-side and team-side-switch models seed editable score markers when enabled.
 
 Model documentation:
 
-- [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md) — inference heads, decoders, ensemble rules, and suppression policy
+- [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md) — rally detection, temporal decoding and score tracking
 - [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md) — feature formulas, profiles, and rebuild/parity rules
 - [`MODELS.md`](MODELS.md) — trained artifacts, lineage, comparisons, and status
 - [`docs/model-ranking-metric.md`](docs/model-ranking-metric.md) — the `F1_padP_coreR` ranking and reporting metric

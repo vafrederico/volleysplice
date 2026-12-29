@@ -49,7 +49,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 self.assertEqual(env['VOLLEYCUT_IOS_BENCHMARK_COVERAGE_ONLY'], str(int(coverage_only)))
                 self.assertEqual(env['VOLLEYCUT_IOS_BENCHMARK_SWITCHES'], str(int(switches)))
                 models = ['distilled-large-recall-v1']
-                if not coverage_only: models.extend(['legacy', 'distilled-large-f1-v1'])
+                if not coverage_only: models.append('distilled-large-f1-v1')
                 for model in models:
                     row = {'modelId': model, 'switchesEnabled': switches}
                     stdout.write('NEURAL_PIPELINE_BENCHMARK ' + json.dumps(row) + '\n')

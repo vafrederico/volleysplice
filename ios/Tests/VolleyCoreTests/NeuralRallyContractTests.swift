@@ -33,9 +33,9 @@ final class NeuralRallyContractTests: XCTestCase {
     func testDefaultAndStableIdentityPreserveSavedSelections() throws {
         XCTAssertEqual(RallyModel.default, .maximumCoverage)
         XCTAssertEqual(RallyModel.default.modelId, "distilled-large-recall-v1")
-        XCTAssertEqual(RallyModel.maximumCoverage.displayName, "Maximum coverage · BETA")
-        XCTAssertEqual(RallyModel.balanced.displayName, "Balanced · BETA")
-        XCTAssertEqual(RallyModel.legacy.displayName, "Legacy model")
+        XCTAssertEqual(RallyModel.maximumCoverage.displayName, "Maximum coverage")
+        XCTAssertEqual(RallyModel.balanced.displayName, "Balanced")
+        XCTAssertEqual(RallyModel.available, [.balanced, .maximumCoverage])
         XCTAssertEqual(RallyModel.legacy.modelId, ProjectArchive.modelId)
         XCTAssertEqual(RallyModel(modelId: ProjectArchive.modelId), .legacy)
         XCTAssertNil(RallyModel(modelId: "unavailable-model"))

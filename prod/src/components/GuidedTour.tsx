@@ -24,7 +24,6 @@ const EDITOR_STEPS = [
 const LEGACY_EDITOR_STEPS = new Set([
   "editor-header",
   "editor-source",
-  "editor-suppression",
   "editor-padding",
   "editor-join-gaps",
   "editor-play-final-cut",
@@ -174,7 +173,7 @@ export function GuidedTour({
         return {
           label: stepLabel,
           title: "Check the final video options",
-          body: "See the planned length here. Play only the final video skips removed sections. Add scores includes the checked scoreboard in the saved video. Open Fine-tune only if you want to change cleanup or extra time around clips.",
+          body: "See the planned length here. Play only the final video skips removed sections. Add scores includes the checked scoreboard in the saved video. Open Fine-tune only if you want to change extra time around clips.",
           action: "Next",
         };
       case "editor-video":

@@ -100,7 +100,7 @@ final class ReferenceProjectUITests: XCTestCase {
             let wide = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Wide workspace"), object: summary)
             XCTAssertEqual(XCTWaiter.wait(for: [wide], timeout: 20), .completed)
             XCTAssertGreaterThan(app.frame.width, app.frame.height)
-            for identifier in ["projectSelector", "editorSettings", "editorMore", "reviewCleanup", "reviewClips", "reviewServes", "resizeLeftSidebar", "resizeRightSidebar"] {
+            for identifier in ["projectSelector", "editorSettings", "editorMore", "reviewClips", "reviewServes", "resizeLeftSidebar", "resizeRightSidebar"] {
                 let element = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
                 XCTAssertTrue(element.isHittable, identifier)
                 XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX, identifier)
@@ -165,7 +165,7 @@ final class ReferenceProjectUITests: XCTestCase {
         let compact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Compact workspace"), object: summary)
         XCTAssertEqual(XCTWaiter.wait(for: [compact], timeout: 20), .completed)
         XCTAssertTrue(app.buttons["projectSelector"].isHittable)
-        XCTAssertTrue(app.buttons["reviewCleanup"].exists)
+        XCTAssertTrue(app.buttons["reviewClips"].exists)
         app.buttons["editorSettings"].tap()
         XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 15))
         restoreScale(savedScale, app: app)
@@ -185,11 +185,11 @@ final class ReferenceProjectUITests: XCTestCase {
         reference.tap()
         XCTAssertTrue(app.buttons["workspace-editor-tab"].waitForExistence(timeout: 30))
         app.buttons["workspace-editor-tab"].tap()
-        XCTAssertTrue(app.buttons["reviewCleanup"].waitForExistence(timeout: 45), app.debugDescription)
+        XCTAssertTrue(app.buttons["reviewClips"].waitForExistence(timeout: 45), app.debugDescription)
         let summary = app.descendants(matching: .any).matching(identifier: "exportSummary").firstMatch
         XCTAssertTrue(["Wide workspace", "Compact workspace"].contains(summary.value as? String ?? ""))
         capture("full-reference-portrait", app: app)
-        for identifier in ["reviewCleanup", "reviewClips", "reviewServes"] {
+        for identifier in ["reviewClips", "reviewServes"] {
             let button = app.buttons[identifier]
             reveal(button, in: app)
             if button.isEnabled {

@@ -36,8 +36,8 @@ class ExplicitSplitUiInstrumentedTest {
         video.writeBytes(Base64.decode(instrumentation.context.assets.open("overlay-fixture.mp4.b64")
             .bufferedReader().use { it.readText() }, Base64.DEFAULT))
         val modelRanges = listOf(AnalysisTypes.Interval(.2, .9, .95f))
-        val suppression = SuppressionPolicyEngine.build(modelRanges, emptyList(), floatArrayOf(.9f),
-            listOf(AnalysisTypes.Interval(.25, .85, .9f)), 1.0)
+        val suppression = savedSuppression(floatArrayOf(.9f),
+                AnalysisTypes.Interval(.25, .85, .9f), "all-labels-v2:0001:200:900")
         assertEquals(1, suppression.suggestions().size)
         val input = EditorSeed(Uri.fromFile(video).toString(), video.name, 1_000, 320, 240, 0,
             listOf(SeedRange(200, 900, .95f, ProductionEnsemble.ALL_LABELS_V2_ONLY)),

@@ -295,7 +295,7 @@ internal object NativeProjectStore {
             servingSideCacheIdentity = null,
             servingSideError = result.servingSideError(),
             sideSwitchError = result.sideSwitchError(),
-            suppression = result.suppression(),
+            suppression = null,
             modelId = current.modelId,
             cacheMode = NativeFeatureCache.Mode.USE.wireName(),
             analysisMeasurements = replaceAnalysisMeasurement(
@@ -501,7 +501,7 @@ internal object NativeProjectStore {
         sideSwitchEnabled: Boolean = false,
         rallyModelId: String = RallyModels.DEFAULT,
     ): NativeProject {
-        require(RallyModels.isSupported(rallyModelId)) { "Unknown rally model" }
+        require(RallyModels.isNeural(rallyModelId)) { "Unknown rally model" }
         val now = System.currentTimeMillis()
         val analysisWindow = AnalysisTypes.AnalysisWindow.normalize(requestedWindow, media.durationSeconds())
         return NativeProject(
@@ -548,9 +548,10 @@ internal object NativeProjectStore {
     fun fromResult(context: Context, result: AnalysisTypes.AnalysisResult): NativeProject {
         val source = source(context, result.source(), result.displayName())
         val now = System.currentTimeMillis()
+        val modelId = requireNotNull(result.neuralScores()).modelId
         val sideSwitchEnabled = result.sideSwitch() != null || result.sideSwitchError() != null
         return NativeProject(
-            id = projectId(source, result.media().durationSeconds(), roi = result.roi()),
+            id = projectId(source, result.media().durationSeconds(), roi = result.roi(), rallyModelId = modelId),
             source = source,
             media = result.media(),
             roi = result.roi(),
@@ -579,7 +580,8 @@ internal object NativeProjectStore {
             },
             servingSideError = result.servingSideError(),
             sideSwitchError = result.sideSwitchError(),
-            suppression = result.suppression(),
+            neuralScores = result.neuralScores(),
+            modelId = modelId,
             createdAtMs = now,
             updatedAtMs = now,
         ).withServingSideCacheIdentity()
@@ -894,10 +896,14 @@ internal object NativeProjectStore {
             }
             project.copy(analysisWindow = analysisWindow, servingSide = project.servingSide.copy(candidates = candidates))
         } else if (analysisWindow == project.analysisWindow) project else project.copy(analysisWindow = analysisWindow)
-        if (!RallyModels.isSupported(normalized.modelId)) return normalized.copy(
+        if (!RallyModels.isSavedModel(normalized.modelId)) return normalized.copy(
             status = ProjectStatus.ERROR,
             error = "This saved rally model is unavailable. Start a new analysis and choose a supported model.",
         )
+        // Keep completed archives and their draft identity. Unfinished jobs have no cuts to preserve.
+        if (normalized.modelId == FeatureSchema.MODEL_ID && normalized.status != ProjectStatus.READY) {
+            return normalized.copy(modelId = RallyModels.DEFAULT, suppression = null, servingSideCacheIdentity = null)
+        }
         // Recovery-only output must remain editable even if its old model provenance is absent.
         // It cannot satisfy a new analysis request; matchesAnalysis enforces that distinction.
         if (!normalized.analysisRoiKnown && normalized.status == ProjectStatus.READY) return normalized
@@ -942,7 +948,8 @@ internal object NativeProjectStore {
                 ServingSideAnalysisStatus.DISABLED
             } else ServingSideAnalysisStatus.QUEUED,
             servingSideCacheIdentity = null,
-            modelId = normalized.modelId,
+            modelId = normalized.modelId.takeIf(RallyModels::isNeural) ?: RallyModels.DEFAULT,
+            suppression = null,
             error = "Rally provenance is incomplete; the selected model will reuse compatible cached features.",
             updatedAtMs = System.currentTimeMillis(),
         )

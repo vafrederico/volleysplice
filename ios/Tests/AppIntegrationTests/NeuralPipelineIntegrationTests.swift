@@ -51,17 +51,11 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
         XCTAssertTrue(result.base.allSatisfy(\.isFinite), file: file, line: line)
         XCTAssertTrue(result.contextual.allSatisfy(\.isFinite), file: file, line: line)
         XCTAssertTrue(result.intervals.allSatisfy { $0.start >= start && $0.end <= end && $0.end > $0.start }, file: file, line: line)
-        if model.isNeural {
-            let scores = try XCTUnwrap(result.neuralScores, file: file, line: line)
-            XCTAssertEqual(scores.modelId, model.rawValue, file: file, line: line)
-            XCTAssertEqual(scores.times, expectedTimes, file: file, line: line)
-            XCTAssertEqual(scores.probabilities.count, expectedTimes.count * 4, file: file, line: line)
-            XCTAssertTrue(scores.probabilities.allSatisfy { $0.isFinite && (0...1).contains($0) }, file: file, line: line)
-            XCTAssertNil(result.suppression, file: file, line: line)
-        } else {
-            XCTAssertNil(result.neuralScores, file: file, line: line)
-            XCTAssertNotNil(result.suppression, file: file, line: line)
-        }
+        let scores = try XCTUnwrap(result.neuralScores, file: file, line: line)
+        XCTAssertEqual(scores.modelId, model.rawValue, file: file, line: line)
+        XCTAssertEqual(scores.times, expectedTimes, file: file, line: line)
+        XCTAssertEqual(scores.probabilities.count, expectedTimes.count * 4, file: file, line: line)
+        XCTAssertTrue(scores.probabilities.allSatisfy { $0.isFinite && (0...1).contains($0) }, file: file, line: line)
         XCTAssertNil(result.servingSide, file: file, line: line)
         XCTAssertNil(result.sideSwitch, file: file, line: line)
         XCTAssertNil(result.scoreError, file: file, line: line)
@@ -71,13 +65,11 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
         let url = try source(), media = try await MediaDecoder.describe(url)
         let end = min(4, media.duration), root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        // Prepare AV only once. Neural runs in this folder must use the separate
-        // embeddings-only pass, while each cold folder must share its AV pass.
-        let reused = root.appendingPathComponent("reused-av")
-        let legacy = try await run(url, model: .legacy, end: end, cache: reused)
-        try validate(legacy, model: .legacy, end: end)
-        XCTAssertFalse(legacy.cacheHit)
-        for model in [RallyModel.maximumCoverage, .balanced] {
+        // Seed the other encoder so the selected one still needs an image pass.
+        for model in RallyModel.available {
+            let reused = root.appendingPathComponent("reused-av-" + model.rawValue)
+            let seed = try await run(url, model: model == .balanced ? .maximumCoverage : .balanced, end: end, cache: reused)
+            XCTAssertFalse(seed.cacheHit)
             let cold = try await run(url, model: model, end: end, cache: root.appendingPathComponent(model.rawValue))
             try validate(cold, model: model, end: end)
             XCTAssertFalse(cold.cacheHit)
@@ -138,7 +130,7 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
         let expectedTimes = try VideoFrameSelection.targets(start: 0, end: end, fps: 4)
         let switchesOn = environment["VOLLEYCUT_IOS_BENCHMARK_SWITCHES"] != "0"
         let models: [RallyModel] = environment["VOLLEYCUT_IOS_BENCHMARK_COVERAGE_ONLY"] == "1"
-            ? [.maximumCoverage] : [.legacy, .maximumCoverage, .balanced]
+            ? [.maximumCoverage] : RallyModel.available
         for model in models {
             let cache = root.appendingPathComponent(model.rawValue), began = Date()
             let result = try await AnalysisPipeline.analyze(url: url, roi: .fullFrame, start: 0, end: end,
@@ -163,28 +155,21 @@ final class NeuralPipelineIntegrationTests: XCTestCase {
             let switches = result.sideSwitch
             XCTAssertEqual(switchesOn, switches != nil)
             if let switches { XCTAssertTrue(switches.features.allSatisfy(\.isFinite)) }
-            if model.isNeural {
-                let scores = try XCTUnwrap(result.neuralScores)
-                XCTAssertEqual(scores.modelId, model.modelId)
-                XCTAssertEqual(scores.times, expectedTimes)
-                XCTAssertEqual(scores.probabilities.count, expectedTimes.count * 4)
-                XCTAssertTrue(scores.probabilities.allSatisfy { $0.isFinite && (0...1).contains($0) })
-                XCTAssertNil(result.suppression)
-                XCTAssertFalse(serving.candidates.contains { $0.verdict == .notServe }, "Neural rallies must retain serve-review recovery")
-                XCTAssertNil(result.stageSeconds["embeddingVideoPass"], "Cold analysis must share video decoding")
-            } else {
-                XCTAssertNil(result.neuralScores)
-                XCTAssertNotNil(result.suppression)
-            }
+            let scores = try XCTUnwrap(result.neuralScores)
+            XCTAssertEqual(scores.modelId, model.modelId)
+            XCTAssertEqual(scores.times, expectedTimes)
+            XCTAssertEqual(scores.probabilities.count, expectedTimes.count * 4)
+            XCTAssertTrue(scores.probabilities.allSatisfy { $0.isFinite && (0...1).contains($0) })
+            XCTAssertFalse(serving.candidates.contains { $0.verdict == .notServe }, "Neural rallies must retain serve-review recovery")
+            XCTAssertNil(result.stageSeconds["embeddingVideoPass"], "Cold analysis must share video decoding")
             let project = try ProjectSession.create(sourceURL: url, result: result)
             XCTAssertEqual(ProjectArchive.rallyModel(project.feedback), model)
             XCTAssertEqual(project.feedback?["initialInference"]?["modelId"]?.string, model.modelId)
             let exported = try JSONEncoder().encode(project)
             let roundTrip = try JSONDecoder().decode(ProjectDocument.self, from: exported)
             XCTAssertEqual(ProjectArchive.rallyModel(roundTrip.feedback), model)
-            if model.isNeural {
-                XCTAssertEqual(roundTrip.feedback?["initialInference"]?["neuralScores"]?["modelId"]?.string, model.modelId)
-            }
+            XCTAssertEqual(roundTrip.feedback?["initialInference"]?["neuralScores"]?["modelId"]?.string, model.modelId)
+            XCTAssertEqual(roundTrip.feedback?["initialInference"]?["suppression"], .null)
             let cacheFiles = try FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.fileSizeKey])
             let embeddingBytes = try cacheFiles.filter { $0.lastPathComponent.hasSuffix("-embeddings.plist") }.reduce(0) {
                 $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)

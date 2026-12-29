@@ -30,7 +30,7 @@ import {
   SUPPRESSION_DECODER_VERSION,
   SUPPRESSION_MODEL_ID,
   SUPPRESSION_WEIGHTS_SHA256,
-} from "../../prod/src/lib/on-device/suppression-model.ts";
+} from "../../prod/src/lib/on-device/saved-suppression.ts";
 import { SUPPRESSION_POLICY_CONTRACT_VERSION } from "../../prod/src/lib/on-device/suppression-policy.ts";
 import type { ProductAnalysis } from "../../prod/src/lib/product-analysis.ts";
 import { normalizeStoredProject, sameProjectSource } from "../../prod/src/lib/project-store.ts";
@@ -706,10 +706,11 @@ test("neural recovery provenance survives feedback and old hidden serves reuse s
 });
 
 test("model selection and mixed probability sources survive project export, import and re-export", () => {
-  for (const option of RALLY_MODEL_OPTIONS) for (const runtimeVariant of [analysis.runtimeVariant, "native-android-dsp-v1"]) {
+  const archived = { value: "ensemble", id: PRODUCTION_ENSEMBLE_MODEL_ID, label: "Saved model" } as const;
+  for (const option of [...RALLY_MODEL_OPTIONS, archived]) for (const runtimeVariant of [analysis.runtimeVariant, "native-android-dsp-v1"]) {
     const neural = option.value !== "ensemble";
     const selected = { ...analysis, runtimeVariant,
-      modelId: neural ? option.id : PRODUCTION_ENSEMBLE_MODEL_ID,
+      modelId: option.id,
       rallies: analysis.rallies.map(range => ({ ...range, agreement: neural ? "neural" as const : range.agreement })),
       suppression: undefined,
       neuralScores: neural ? { modelId: option.id, heads: ["live", "serve", "end", "keep"],

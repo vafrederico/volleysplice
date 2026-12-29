@@ -97,7 +97,7 @@ internal object ModelFeedbackImporter {
                 "Feedback probability model identities are inconsistent"
             }
         }
-        require(RallyModels.isSupported(inference.getString("modelId")) &&
+        require(RallyModels.isSavedModel(inference.getString("modelId")) &&
             inference.getString("ensembleAlgorithmVersion") == FeatureSchema.ENSEMBLE_ALGORITHM_VERSION
         ) { "Feedback uses a different production ensemble" }
         val components = inference.getJSONArray("components")

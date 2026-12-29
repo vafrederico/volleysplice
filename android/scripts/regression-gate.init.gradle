@@ -7,7 +7,7 @@ def runDirectory = new File(System.getenv('VOLLEYCUT_REGRESSION_RUN_DIR'))
 def runId = System.getenv('VOLLEYCUT_REGRESSION_RUN_ID')
 def mandatory = [
     ':app:prepareNeuralAssets', ':app:prepareServingAssets',
-    ':app:verifySuppressionAsset', ':app:verifyServingSideAsset',
+    ':app:verifyServingSideAsset',
     ':app:verifySideSwitchAsset', ':app:testDebugUnitTest',
 ] as Set
 def receiptLock = new Object()

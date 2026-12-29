@@ -4,11 +4,9 @@
 
 The selected side-switch model is
 `side-switch-hard-negative-mining-v1/union34-top2-x2`. It is the current
-research winner and is now shipped in the production browser as a score-tracking beta.
-Its outputs seed editable team-side switch markers; they do not bypass human correction,
-ignored/suppressed-range filtering, or model-marker deletion tombstones. Representative
-device profiling and an independently reviewed validation set remain required before
-removing the beta label.
+research winner and ships in the production browser. Its outputs seed editable
+team-side switch markers. Users can correct them, and ignored ranges, saved suppression
+decisions and deleted marker records still apply.
 
 The immutable source bindings are:
 
@@ -144,17 +142,15 @@ Do not port these as dependencies of the selected winner:
 - the expanded internal-candidate specialist; or
 - the unpromoted boundary-only ablation.
 
-## Production-beta validation follow-up
+## Production validation follow-up
 
 The browser port has a pinned runtime, frozen classifier-row parity, pure candidate/state
 contract tests, deterministic decoder tests, score-marker lifecycle tests, and static
-production-build integrity checks. Before removing the beta label, complete:
+production-build integrity checks. Additional validation remains open.
 
 1. broader browser visual-feature parity fixtures against frozen Python windows;
 2. peak memory and runtime measurements on representative phones; and
 3. evaluation on a new exhaustively reviewed recording set.
-
-The score tracker remains explicitly labeled **BETA** while these follow-ups remain.
 
 Verify that the contract still matches the frozen pointer, model, feature artifact,
 candidate generator, and decoder with:

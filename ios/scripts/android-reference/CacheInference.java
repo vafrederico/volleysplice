@@ -34,7 +34,7 @@ public class CacheInference {
     for(int i=0;i<context.length;i++)if(Float.floatToIntBits(context[i])!=Float.floatToIntBits(recreated[i]))changed++;
     var all=new ModelRunner(new JSONObject(Files.readString(repo.resolve("android/app/src/main/assets/model-1ca43e38eefc.json")))).runProfiled(times,context,duration);
     var previous=new ModelRunner(new JSONObject(Files.readString(repo.resolve("android/app/src/main/assets/model-9c92b8e9333f.json")))).runProfiled(times,context,duration);
-    var ensemble=ProductionEnsemble.merge(all.intervals(),previous.intervals());
+    var ensemble=ReferenceEnsemble.merge(all.intervals(),previous.intervals());
     JSONObject out=new JSONObject().put("provenance","Offline Android JVM inference from retained native cache; not a new device decode").put("cacheKey",cache.getFileName().toString()).put("times",times).put("base",base).put("contextual",context).put("featureNames",FeatureSchema.BASE).put("end",duration).put("start",0).put("allLabels",result(all)).put("previous",result(previous)).put("intervals",ranges(ensemble)).put("recreatedContextDifferentElements",changed);
     Files.writeString(cache.resolve("android-analysis.json"),out.toString());
     Files.writeString(cache.resolve("identity-schema.txt"),"frame="+String.join(",",FeatureSchema.FRAME)+"\naudio="+String.join(",",FeatureSchema.AUDIO));

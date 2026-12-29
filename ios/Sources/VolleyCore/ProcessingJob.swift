@@ -27,7 +27,7 @@ public struct ProcessingAnalysisSettings: Codable, Equatable, Sendable {
     public init(startMs: Int64, endMs: Int64, roi: [Double], prepareScores: Bool, generateSideSwitchMarkers: Bool = false,
                 rallyModel: RallyModel = .default) {
         self.startMs = startMs; self.endMs = endMs; self.roi = roi; self.prepareScores = prepareScores; self.generateSideSwitchMarkers = generateSideSwitchMarkers
-        self.rallyModel = rallyModel
+        self.rallyModel = rallyModel.analysisChoice
     }
     private enum CodingKeys: String, CodingKey { case startMs, endMs, roi, prepareScores, generateSideSwitchMarkers, rallyModel }
     public init(from decoder: Decoder) throws {
@@ -37,8 +37,7 @@ public struct ProcessingAnalysisSettings: Codable, Equatable, Sendable {
         roi = try values.decode([Double].self, forKey: .roi)
         prepareScores = try values.decode(Bool.self, forKey: .prepareScores)
         generateSideSwitchMarkers = try values.decodeIfPresent(Bool.self, forKey: .generateSideSwitchMarkers)
-        // A queued job records intent. The new default must never change old work on resume.
-        rallyModel = try values.decodeIfPresent(RallyModel.self, forKey: .rallyModel) ?? .legacy
+        rallyModel = try values.decodeIfPresent(RallyModel.self, forKey: .rallyModel)?.analysisChoice ?? .default
     }
 }
 /// Job metadata stays small. Immutable project snapshots are stored separately by job ID.

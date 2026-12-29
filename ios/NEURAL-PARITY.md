@@ -1,6 +1,6 @@
 # iOS neural pipeline contract
 
-iOS offers the same three rally models as web and Android: **Maximum coverage · BETA** (default), **Balanced · BETA**, and **Legacy model**. Both neural bundles are the already-frozen distilled MobileNetV3-Large + TCN models (no on-device training or retuning).
+iOS offers **Maximum coverage** (default) and **Balanced**, matching web and Android. Both use frozen distilled MobileNetV3-Large + TCN models.
 
 ## Runtime, caching, and progress
 
@@ -10,7 +10,7 @@ iOS offers the same three rally models as web and Android: **Maximum coverage ·
 
 ## Projects and schema v3 interchange
 
-- The chosen model locks in at queue time and survives interruptions; older jobs default to Legacy. **More > Change model or analyze again** creates a new project so prior edits stay intact.
+- The chosen model locks in at queue time and survives interruptions; jobs with retired selections use Maximum coverage. **More > Change model or analyze again** creates a new project so prior edits stay intact.
 - `volleycut-model-feedback` v3 exports include: model ID/label/selection/analysis ID, immutable rallies, serving-side results, score edits, base AV features, auxiliary legacy trace provenance (clearly marked as score support), and `initialInference.neuralScores` (timestamps + row-major float32 `[rows, 4]` in `live`, `serve`, `end`, `keep` order). Embeddings and source video are never included.
 - Imports validate model ID, head order, shape, finite values, increasing timestamps, and window bounds. Older exports without `neuralScores` still keep their model ID and rally ranges; recipients must reconnect the source video.
 - Covered by `ProcessingJobTests`, `ProjectContractTests`, `AnalysisProgressTests`, `EditorProjectBindingTests`, and [the iOS neural validation report](../docs/research/ios-neural-port-validation.md). (Historical [interoperability](PROJECT-INTEROPERABILITY.md) and [Android/iPad](PARITY.md) audits remain frozen snapshots.)

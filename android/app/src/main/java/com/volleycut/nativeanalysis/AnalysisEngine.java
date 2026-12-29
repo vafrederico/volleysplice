@@ -96,6 +96,15 @@ final class AnalysisEngine {
             boolean includeServingSide,
             boolean includeSideSwitch
     ) throws IOException, JSONException {
+        // Direct analysis callers (including diagnostics) use the same default as the editor.
+        if (stages.inference() && rallyOverride == null) {
+            try (NeuralRallyPipeline pipeline = DistilledRallyModels.open(
+                    context, RallyModels.DEFAULT, probe(uri), AnalysisTypes.Roi.fullFrame(), cancelled::get)) {
+                return new AnalysisEngine(context, pipeline).analyze(uri, sourceFrameLimit, decoderOptions,
+                        cacheMode, requestedWindow, stages, audioDecoderMode, cancelled, progress,
+                        includeServingSide, includeSideSwitch);
+            }
+        }
         long totalStarted = System.nanoTime();
         long threadCpuStarted = Debug.threadCpuTimeNanos();
         long gcCountStart = runtimeStat("art.gc.gc-count");
@@ -335,9 +344,8 @@ final class AnalysisEngine {
         String servingSideError = null;
         SideSwitchOutput sideSwitch = null;
         String sideSwitchError = null;
-        AnalysisTypes.SuppressionAnalysis suppression = null;
         if (stages.inference()) {
-            progress.onProgress("inference", 0, "Running all-labels v2 model stack on CPU");
+            progress.onProgress("inference", 0, "Preparing serve and court-state evidence");
             long operation = System.nanoTime();
             ModelRunner allLabelsRunner = new ModelRunner(context, FeatureSchema.ALL_LABELS_V2_MODEL_ID);
             profile.put("inference/all_labels_v2_model_asset_parse", elapsedMilliseconds(operation));
@@ -345,7 +353,7 @@ final class AnalysisEngine {
                     times, contextual, analyzedDurationSeconds
             );
             appendProfile(profile, "inference/all_labels_v2/", allLabelsResult.profileMilliseconds());
-            progress.onProgress("inference", .5, "Running previous production model stack on CPU");
+            progress.onProgress("inference", .5, "Preparing additional score evidence");
             operation = System.nanoTime();
             ModelRunner previousRunner = new ModelRunner(
                     context, FeatureSchema.PREVIOUS_PRODUCTION_MODEL_ID
@@ -392,50 +400,25 @@ final class AnalysisEngine {
                             previousResult.deadStateProbabilities().clone()
                     )
             );
-            if (rallyOverride == null) {
-                operation = System.nanoTime();
-                SuppressionModelRunner.Result suppressionResult =
-                        new SuppressionModelRunner(context).run(
-                                times, contextual, analyzedDurationSeconds
-                        );
-                suppression = SuppressionPolicyEngine.build(
-                        allLabelsRaw,
-                        previousRaw,
-                        suppressionResult.probabilities(),
-                        clipIntervals(
-                                suppressionResult.decodedIntervals(),
-                                analysisWindow.start(),
-                                analyzedDurationSeconds
-                        ),
-                        analyzedDurationSeconds
-                );
-                profile.put("inference/suppression", elapsedMilliseconds(operation));
-            }
-            if (rallyOverride != null) {
-                // Production signals remain available to the frozen score specialists.
-                // The override alone determines the selected rally boundaries.
-                progress.onProgress("inference", .65, "Running the selected neural rally model");
-                List<AnalysisTypes.Interval> predictions;
-                // Cached visual features skip the shared decoder. The neural encoder
-                // still reads images, so attach to it when the sample grids coincide.
-                if (usePlayerVideo && playerVideo == null && rallyOverride instanceof NeuralRallyPipeline neural
-                        && times.length > 0 && Math.floor(times[0] * 2) == Math.floor(analysisWindow.start() * 2)) {
-                    try (PlayerVideo players = new PlayerVideo(context, media.rotation(), analysisWindow,
-                            cancelled::get, null, includeSideSwitch)) {
-                        predictions = neural.run(uri, roi, times, contextual, analyzedDurationSeconds,
-                                profile, progress, players);
-                        players.finish();
-                        playerVideo = players;
-                    }
-                } else {
-                    predictions = rallyOverride.run(uri, roi, times, contextual, analyzedDurationSeconds, profile, progress);
+            // Production signals remain available to the frozen score specialists.
+            // The override alone determines the selected rally boundaries.
+            progress.onProgress("inference", .65, "Running the selected neural rally model");
+            List<AnalysisTypes.Interval> predictions;
+            // Cached visual features skip the shared decoder. The neural encoder
+            // still reads images, so attach to it when the sample grids coincide.
+            if (usePlayerVideo && playerVideo == null && rallyOverride instanceof NeuralRallyPipeline neural
+                    && times.length > 0 && Math.floor(times[0] * 2) == Math.floor(analysisWindow.start() * 2)) {
+                try (PlayerVideo players = new PlayerVideo(context, media.rotation(), analysisWindow,
+                        cancelled::get, null, includeSideSwitch)) {
+                    predictions = neural.run(uri, roi, times, contextual, analyzedDurationSeconds,
+                            profile, progress, players);
+                    players.finish();
+                    playerVideo = players;
                 }
-                ranges = clipIntervals(predictions, analysisWindow.start(), analyzedDurationSeconds);
             } else {
-                operation = System.nanoTime();
-                ranges = ProductionEnsemble.merge(allLabelsRaw, previousRaw);
-                profile.put("inference/ensemble_merge", elapsedMilliseconds(operation));
+                predictions = rallyOverride.run(uri, roi, times, contextual, analyzedDurationSeconds, profile, progress);
             }
+            ranges = clipIntervals(predictions, analysisWindow.start(), analyzedDurationSeconds);
             operation = System.nanoTime();
             if (includeServingSide) {
                 try {
@@ -444,7 +427,7 @@ final class AnalysisEngine {
                             context, uri, media, roi, ranges, productionServeOutputs,
                             productionStateOutputs, productionComponents, progress, cancelled::get,
                             includeSideSwitch,
-                            rallyOverride instanceof NeuralRallyPipeline neural ? neural.modelId() : FeatureSchema.MODEL_ID,
+                            rallyOverride instanceof NeuralRallyPipeline neural ? neural.modelId() : RallyModels.DEFAULT,
                             rallyOverride instanceof NeuralRallyPipeline neural ? neural : null,
                             null,
                             video.sortedPresentationUs(), analysisWindow, playerVideo
@@ -496,7 +479,7 @@ final class AnalysisEngine {
         long gcCountDelta = Math.max(0, runtimeStat("art.gc.gc-count") - gcCountStart);
         double gcMillisecondsDelta = Math.max(0, runtimeStat("art.gc.gc-time") - gcTimeStart);
         Runtime runtime = Runtime.getRuntime();
-        progress.onProgress("complete", 1, ranges.size() + " merged candidate ranges");
+        progress.onProgress("complete", 1, ranges.size() + " rallies");
         return new AnalysisTypes.AnalysisResult(
                 uri,
                 displayName,
@@ -534,7 +517,7 @@ final class AnalysisEngine {
                 servingSideError,
                 sideSwitch,
                 sideSwitchError,
-                suppression,
+                rallyOverride instanceof NeuralRallyPipeline neural ? neural.scores() : null,
                 timings,
                 profile,
                 threadCpuMilliseconds,

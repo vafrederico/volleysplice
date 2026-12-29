@@ -4,10 +4,10 @@ A standalone static browser app for local video loading, audiovisual feature ext
 
 ## Rally models and game window
 
-New projects default to **Maximum coverage · BETA** (highest recall). You can also pick **Balanced · BETA** (highest F1) or **Legacy model** (the two-model ensemble). Each run executes only the chosen model:
+New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1.
 
 - Neural options load their matched image encoder, temporal head, scalar normalizer, and decoder together. Recall and F1 embeddings are not interchangeable, and changing models creates separate results rather than overwriting an existing edit.
-- If a neural model fails to load or run, the app surfaces the error directly; switch to **Legacy model** if you want the fallback.
+- If the selected model fails to load or run, the app reports the error.
 
 Before queueing analysis, you can preview the video and mark the game start and end. That window becomes part of the project and feature-cache identity: AV features are extracted inside it, rallies are clipped to it, padding cannot cross it, and the overview rail zooms to it. Older projects without explicit bounds migrate to the full video duration.
 
@@ -17,7 +17,7 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 ### Browser execution and persistence
 
-- **Workers & WASM:** OpenCV runs in a dedicated worker; feature reductions and FFmpeg-compatible audio resampling run in bundled WASM; neural inference runs in a worker using the portable ONNX graph (WebGPU when available, falling back to WASM). The legacy ensemble runs on CPU.
+- **Workers & WASM:** OpenCV runs in a dedicated worker; feature reductions and FFmpeg-compatible audio resampling run in bundled WASM; neural inference runs in a worker using the portable ONNX graph (WebGPU when available, falling back to WASM). Auxiliary score models run on CPU.
 - **Video processing** shares one decode between 2 Hz neural images and 4 Hz motion features. Their sampling windows and caches remain independent. Browsers reporting at least 8 GiB of memory and 8 logical processors can split motion processing across two workers. Progressive AVC in MP4 and QuickTime can skip disposable pictures between samples and seek across unused groups of pictures. Other inputs and decoder failures use the regular Mediabunny path.
 - **HDR video in HEVC or AV1** uses the browser's existing color conversion once per selected picture and shares it between motion and neural image processing. For opaque HLG or PQ video with square pixels, eligible browsers run conversions in parallel on 4–10 workers. The pool uses at most half the reported logical processors and 24 million canvas pixels in total. It requires at least 8 GiB of reported memory. Unsupported inputs, insufficient capacity, and conversion failures use the original per-consumer draws.
 - **Queueing:** Multiple projects can be queued; one extracts features at a time while completed projects stay openable from the top-bar project selector.
@@ -38,10 +38,10 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 ## Score tracking and serving-side models
 
-- **Serving side** runs by default. New analyses of full-frame, unrotated 16:9 video at least 224×126 use [the two-window player and ball model](../models/serving-side/README.md) with Maximum coverage, Balanced or Legacy. The independent serve gate still applies. Changing ignored ranges filters stored markers without recomputing the model.
+- **Serving side** runs by default. New analyses of full-frame, unrotated 16:9 video at least 224×126 use [the two-window player and ball model](../models/serving-side/README.md) with Maximum coverage or Balanced. The independent serve gate still applies. Changing ignored ranges filters stored markers without recomputing the model.
 - **Team switches** are optional. When enabled, [the player model](src/lib/on-device/player-switch-model.ts) reuses the 2 Hz detections and compares player appearance around rally gaps. A completed scan with zero selected switches is a valid result.
-- **Feature generation** overlaps detection with the neural encoder's resized frames. Legacy or restored analyses can regenerate player observations from the source. Ball inference samples at 10 Hz near starts using up to three CPU workers. [Build preparation](scripts/prepare-neural-assets.mjs) checks the manifest, both heads and both detectors before packaging.
-- **Compatibility** is independent per stage. If player evidence is unavailable, the previous models remain available for both stages. A missing ball model only affects serving. Maximum coverage and Balanced fall back to their respective centered heads. Legacy falls back to fixed-flight. Switches fall back to the previous 34-input classifier. A low-confidence serving review never reruns an older model. Earlier projects retain valid results under their original fingerprints.
+- **Feature generation** overlaps detection with the neural encoder's resized frames. Restored analyses can regenerate player observations from the source. Ball inference samples at 10 Hz near starts using up to three CPU workers. [Build preparation](scripts/prepare-neural-assets.mjs) checks the manifest, both heads and both detectors before packaging.
+- **Compatibility** is independent per stage. If player evidence is unavailable, the previous models remain available for both stages. A missing ball model only affects serving. Maximum coverage and Balanced fall back to their respective centered heads. Switches fall back to the previous 34-input classifier. A low-confidence serving review never reruns an older model. Earlier projects retain valid results under their original fingerprints.
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
 - **Score display & burn-in:** Score tracking is enabled by default per project. Ignored, disabled, and suppressed rallies are filtered out of the score without modifying stored model output. **Preview score on video** toggles the editor preview overlay; **Render score on final video** (default on when score tracking is enabled, including for older drafts) composites the Team 1 / Team 2 scoreboard onto the top-left of every exported MP4 frame through a reusable canvas using the same decode/AVC encode pipeline.
 
@@ -72,7 +72,7 @@ Requires Node.js 24 and a current Chrome or Edge browser (Safari is unsupported)
 
 iPhone and iPad users must use the native [App Store app](https://apps.apple.com/us/app/volleysplice/id6812621538); all iOS browsers (including iPad desktop mode) display an App Store landing screen instead of the editor. Android browsers show a Google Play banner.
 
-Neural and legacy model assets are checked in under `public/runtime/`, so local dev, builds, and Cloudflare deploys need no private ledger, dataset, or `VOLLEYCUT_NEURAL_ASSETS_DIR`. Missing or altered weights fail integrity checks. The build copies ONNX Runtime and license notices from installed dependencies and checked-in sources.
+Rally and scoring assets are checked in under `public/runtime/`, so local dev, builds, and Cloudflare deploys need no private ledger, dataset, or `VOLLEYCUT_NEURAL_ASSETS_DIR`. Missing or altered weights fail integrity checks. The build copies ONNX Runtime and license notices from installed dependencies and checked-in sources.
 
 ```sh
 npm install
@@ -162,9 +162,7 @@ The build stages the following resources locally. At runtime the browser loads t
 
 - `public/google-play-badge.png` — official [Google Play badge](https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png) linking to [VolleySplice on Google Play](https://play.google.com/store/apps/details?id=com.volleycut.nativeanalysis). APKs are never bundled; nginx redirects legacy `/android/` URLs to Google Play.
 - `public/runtime/rally-models/` — Balanced and Maximum coverage encoders, temporal heads, configs, and manifest (~24.2 MB total; browsers fetch only the selected model, ~12.1 MB).
-- `public/runtime/model-1ca43e38eefc.json` — promoted all-labels v2 legacy heads and decoders.
-- `public/runtime/model-9c92b8e9333f.json` — previous production legacy heads used in the two-model consensus pass.
-- `public/runtime/suppression-39eddf581639.json` — corrected suppression specialist (neighboring manifest pins source artifact, weights, decoder, and asset hashes).
+- `public/runtime/model-1ca43e38eefc.json` and `public/runtime/model-9c92b8e9333f.json` provide auxiliary serve, rally and dead-state evidence for score tracking.
 - `public/runtime/joint-v1/` contains the 2 Hz player detector, 10 Hz ball detector and both serving heads. The [build script](scripts/prepare-neural-assets.mjs) checks them against the [shared manifest](../models/serving-side/joint-v1/manifest.json).
 - `public/runtime/serving-models/` contains the centered fallback heads paired to the two neural rally encoders.
 - `public/runtime/serving-side-85bc3325fbd4.json` — frozen 237-input fixed-flight serving-side fallback, thresholds, feature order, image geometry, and hybrid serve-gate policy (SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`).
@@ -174,21 +172,12 @@ The build stages the following resources locally. At runtime the browser loads t
 - `public/runtime/opencv*.js` — copied from the pinned npm package by `prepare-assets` before dev/prod builds.
 - `licenses/` — VolleySplice MIT license, third-party notices, Mediabunny/React/fft.js/OpenCV licenses, and redistributed FFmpeg license and wrapper source, copied into `dist/` and linked from the footer.
 
-### Legacy ensemble, caching, and suppression
+### Saved analyses
 
-- In **Legacy model** mode, features are extracted once, both stacks run, and overlapping rallies are unioned. One-model-only clips stay in the cut but are marked as disagreements, capped below 50% review confidence, and given an orange stripe so **Review next** visits them before export.
-- Feature caches are keyed by feature schema, extraction settings, source, media metadata, ROI, and runtime variant—not model version—so compatible features survive model upgrades. Saved inference is keyed separately by both browser-bundle SHA-256 hashes and the merge version; stale single-model or older-ensemble results show **Needs source** on load.
-- Optional suppression runs on the same cached features. **No suppression** is the default; **Conservative**, **Balanced**, and **Aggressive** control how one-model-only spans turn into reviewable, reversible suggestions. Regenerate the checked-in suppression asset with:
+Older projects retain their saved rallies, edits and cleanup decisions. New analyses never generate cleanup suggestions. Compatible audiovisual features can be reused across model changes. The two encoders use separate embedding caches.
 
-```sh
-python scripts/export-browser-suppression-model.py \
-  /path/to/suppression-overlap-exclusion-retrained \
-  public/runtime/suppression-39eddf581639.json \
-  public/runtime/suppression-39eddf581639.manifest.json
-```
-
-## Team-side switch marker model (beta)
+## Team-side switch marker model
 
 Team switching is off by default. The [player appearance model](src/lib/on-device/player-switch-model.ts) compares up to four usable rallies on either side of each gap. It needs at least two supported rallies per side. A probability of 0.35 or higher places a marker at the gap midpoint. If it scores gaps and selects none, the scan is complete. Predicted markers keep their confidence, source-range IDs, and deletion tombstones so filtering ignored/suppressed footage never mutates cached inference and deleted predictions don't come back.
 
-If player evidence is unavailable or no gap can be scored, the 34-input fallback combines 22 visual features from seven 256×144 frames per side, ten rally and dead-state features, and two candidate metadata features. See the fallback [`side-switch-current-research-winner-production-port-v1.json`](../data/side-switch-current-research-winner-production-port-v1.json) and [the port contract note](../docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Device runtime/memory profiling and an independent exhaustive review set are still needed before dropping the beta tag.
+If player evidence is unavailable or no gap can be scored, the 34-input fallback combines 22 visual features from seven 256×144 frames per side, ten rally and dead-state features, and two candidate metadata features. See the fallback [`side-switch-current-research-winner-production-port-v1.json`](../data/side-switch-current-research-winner-production-port-v1.json) and [the port contract note](../docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). Device runtime/memory profiling and an independent exhaustive review set are still needed.

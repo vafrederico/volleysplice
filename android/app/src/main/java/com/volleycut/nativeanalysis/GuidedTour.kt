@@ -135,7 +135,7 @@ internal enum class GuidedTourStep(
         GuidedTourStage.EDITOR,
         "workspace-tour-settings",
         "Fine-tune only when you need to",
-        "The Settings gear contains optional automatic cleanup, extra time around clips, short-break joining, and review sensitivity. The defaults are ready for most games.",
+        "The Settings gear contains extra time around clips, short-break joining, and review sensitivity. The defaults are ready for most games.",
         "Finish tutorial",
     ),
     EDITOR_EXPORT(
@@ -170,14 +170,14 @@ internal enum class GuidedTourStep(
         GuidedTourStage.EDITOR,
         "editor-review-queues",
         "Start with what needs attention",
-        "These queues contain automatic cleanups, clips, and serves that still need review. Ignored footage is skipped, and the counts shrink as you make decisions.",
+        "These queues contain clips and serves that still need review. Ignored footage is skipped, and the counts shrink as you make decisions.",
         "Next",
     ),
     EDITOR_OVERVIEW(
         GuidedTourStage.EDITOR,
         "editor-overview",
         "Use the full Editor",
-        "The Editor pill opens the full timeline workspace for editing any part of the recording, manual bounds, cleanup and score markers. Edits here and in Rallies share the same project. Use Rallies to return to focused rally review.",
+        "The Editor pill opens the full timeline workspace for editing any part of the recording, manual bounds and score markers. Edits here and in Rallies share the same project. Use Rallies to return to focused rally review.",
         "Next",
     ),
     EDITOR_FOCUS(

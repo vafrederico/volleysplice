@@ -2,7 +2,7 @@
 // Set WEB_BENCH_INPUT (local video), WEB_BENCH_BROWSER (Chromium executable)
 // and WEB_BENCH_HARNESS (external directory with playwright-core installed).
 // Optional WEB_BENCH_START and WEB_BENCH_END are absolute seconds. Set
-// WEB_BENCH_MODEL to high-recall (default), high-f1 or ensemble, and
+// WEB_BENCH_MODEL to high-recall (default) or high-f1, and
 // WEB_BENCH_SIDE_SWITCH=1 for both score specialists. WEB_BENCH_CACHE=1
 // repeats in the same tab and checks parity. Each run prints one JSON line.
 import assert from "node:assert/strict";

@@ -116,7 +116,10 @@ for (const runtime of [
       const veto: SuppressionSuggestion = { id: "synthetic-veto", logicalId: "synthetic-veto", suppressionEventId: "synthetic-event",
         start: .5002, end: .5003, score: .9, sourceProductionIds: ["R001"], eligiblePolicyIds: ["aggressive"] };
       if (removal === "ignored") draft.ignoredIntervals = [{ id: "synthetic-exclusion", start: veto.start, end: veto.end, reason: "non-game-content" }];
-      else draft.suppressionScopeOverrides[veto.logicalId] = "veto-region";
+      else {
+        draft.selectedSuppressionPolicy = "aggressive";
+        draft.suppressionScopeOverrides[veto.logicalId] = "veto-region";
+      }
       const result = runtime.materializeFinalCutIntervals(draft, removal === "veto" ? { suggestions: [veto] } : undefined);
       assert.deepEqual(result.intervals.map(({ start, end }) => [start, end]), [[.50005, .5002], [.5003, .5004]], removal);
       assert.ok(result.intervals.every(r => r.start >= draft.analysisStart && r.end <= draft.analysisEnd && !r.joinedGaps?.length));

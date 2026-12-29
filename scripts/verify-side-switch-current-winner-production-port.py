@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import math
 from pathlib import Path
 from typing import Any, Mapping
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY))
+
+from analysis.private_ledger import private_value
+
 DEFAULT_CONTRACT = (
     REPOSITORY / "data/side-switch-current-research-winner-production-port-v1.json"
 )
@@ -40,10 +45,10 @@ def _require_hash(path: Path, expected: str, label: str) -> None:
 def verify(contract_path: Path = DEFAULT_CONTRACT) -> dict[str, Any]:
     contract_path = contract_path.resolve()
     contract = _load(contract_path)
-    if contract.get("status") != "implemented-production-beta":
-        raise ValueError("port status must identify the shipped production beta")
+    if contract.get("status") != "implemented-production":
+        raise ValueError("port status must identify the shipped production model")
     if contract.get("automaticProductionUse") is not True:
-        raise ValueError("the shipped production beta must enable automatic marker use")
+        raise ValueError("the shipped production model must enable automatic marker use")
 
     pointer_spec = contract["winnerPointer"]
     pointer_path = (REPOSITORY / str(pointer_spec["path"])).resolve()
@@ -52,8 +57,9 @@ def verify(contract_path: Path = DEFAULT_CONTRACT) -> dict[str, Any]:
     if pointer["winner"]["id"] != pointer_spec["winnerId"]:
         raise ValueError("winner ID diverged from the selected pointer")
 
+    source_root = Path(private_value(contract["sourceRootIndex"]))
     model_spec = contract["sourceModel"]
-    model_path = Path(str(model_spec["path"])).resolve()
+    model_path = (source_root / model_spec["relativePath"]).resolve()
     _require_hash(model_path, str(model_spec["sha256"]), "source model")
     model = _load(model_path)
     selection = model["selection"]
@@ -123,7 +129,7 @@ def verify(contract_path: Path = DEFAULT_CONTRACT) -> dict[str, Any]:
             raise ValueError(f"decoder field diverged: {contract_name}")
 
     features_spec = contract["sourceFeatures"]
-    features_path = Path(str(features_spec["path"])).resolve()
+    features_path = (source_root / features_spec["relativePath"]).resolve()
     _require_hash(features_path, str(features_spec["sha256"]), "source features")
     features = _load(features_path)
     profile = features["profile"]

@@ -94,7 +94,9 @@ public final class PipelineBenchmarkActivity extends Activity {
                             .put("scope","Full-size token mapping and fused feature write; no inference timing");
                         save(report);continue;
                     }
-                    NeuralRallyPipeline neural=spec.getString("family").equals("production")?null:new NeuralRallyPipeline(this,root,spec);
+                    if (spec.getString("family").equals("production"))
+                        throw new IOException("Use the original benchmark revision to time the retired ensemble");
+                    NeuralRallyPipeline neural=new NeuralRallyPipeline(this,root,spec);
                     AnalysisTypes.AnalysisResult result=new AnalysisEngine(this,neural).analyze(
                         getIntent().getData(),Integer.MAX_VALUE,new AnalysisTypes.VideoDecoderOptions(240,1),
                         NativeFeatureCache.Mode.BYPASS,new AnalysisTypes.AnalysisWindow(0,spec.getDouble("seconds")),
@@ -114,12 +116,12 @@ public final class PipelineBenchmarkActivity extends Activity {
                     // AnalysisEngine already evaluates these frozen heads for the
                     // specialists. Preserve their independent rally output so an
                     // extractor repair can also be checked against production.
-                    row.put("productionRallies",intervals(ProductionEnsemble.merge(
+                    row.put("productionRallies",intervals(ReferenceEnsemble.merge(
                         result.productionComponents().allLabelsV2(),
                         result.productionComponents().previousProduction())));
                     if(result.servingSide()!=null)row.put("servingSide",ServingSideJson.INSTANCE.encodeOutput(result.servingSide()));
                     if(result.sideSwitch()!=null)row.put("sideSwitch",SideSwitchJson.INSTANCE.encodeOutput(result.sideSwitch()));
-                    if(neural!=null) row.put("neural",neural.report);
+                    row.put("neural",neural.report);
                     if(result.servingSideError()!=null || result.sideSwitchError()!=null)
                         throw new IOException("Incomplete specialists: "+result.servingSideError()+" / "+result.sideSwitchError());
                 } catch(Exception | OutOfMemoryError error) {

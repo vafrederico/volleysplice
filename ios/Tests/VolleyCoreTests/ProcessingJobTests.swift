@@ -3,11 +3,13 @@ import XCTest
 @testable import VolleyCore
 
 final class ProcessingJobTests: XCTestCase {
-    func testOldQueuedJobsKeepLegacyAndNewJobsPersistSelectedModel() throws {
+    func testOldQueuedJobsUseDefaultAndNewJobsPersistSelectedModel() throws {
         let legacy = Data(#"{"startMs":0,"endMs":10000,"roi":[0,0,1,1],"prepareScores":true}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(ProcessingAnalysisSettings.self, from: legacy).rallyModel, .legacy)
+        XCTAssertEqual(try JSONDecoder().decode(ProcessingAnalysisSettings.self, from: legacy).rallyModel, .default)
+        let retired = Data(#"{"startMs":0,"endMs":10000,"roi":[0,0,1,1],"prepareScores":true,"rallyModel":"ensemble"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ProcessingAnalysisSettings.self, from: retired).rallyModel, .default)
         XCTAssertEqual(job().analysis?.rallyModel, .maximumCoverage)
-        for model in RallyModel.allCases {
+        for model in RallyModel.available {
             var selected = job(); selected.analysis?.rallyModel = model
             let restored = try JSONDecoder().decode(ProcessingJob.self, from: JSONEncoder().encode(selected))
             XCTAssertEqual(restored.analysis?.rallyModel, model)

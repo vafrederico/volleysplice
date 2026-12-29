@@ -26,7 +26,7 @@ import {
 } from "@/lib/on-device/analysis-window";
 import { isIosBrowser, isUnsupportedSafariBrowser } from "@/lib/on-device/browser-support";
 import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
-import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isNeuralModelId, isRallyModelSelection, type RallyModelSelection } from "@/lib/on-device/rally-model";
+import { DEFAULT_RALLY_MODEL, RALLY_MODEL_OPTIONS, isRallyModelSelection, type RallyModelSelection } from "@/lib/on-device/rally-model";
 import { deleteNeuralEmbeddingsForSource } from "@/lib/on-device/neural-cache";
 import { deleteFeatureCachesForSource } from "@/lib/on-device/feature-cache";
 import { type OpenedMedia, openLocalMedia } from "@/lib/on-device/media";
@@ -39,7 +39,7 @@ import {
   DEFAULT_FEATURE_REDUCTION_KERNEL,
   DEFAULT_VIDEO_DECODE_STRATEGY,
 } from "@/lib/on-device/pipeline";
-import { augmentStoredAnalysisWithSuppression, runProductionInferenceFromFeatures } from "@/lib/on-device/production-inference";
+import { scoreEvidenceFromFeatures } from "@/lib/on-device/production-inference";
 import {
   downloadPreparedVideo,
   requestVideoExportTarget,
@@ -337,7 +337,6 @@ function WebApp() {
   const mountedRef = useRef(true);
   const resumePreviewAfterSeek = useRef(false);
   const candidateVideoRef = useRef<HTMLVideoElement>(null);
-  const suppressionAugmentingRef = useRef(new Map<string, { source: ProjectSource; promise: Promise<OnDeviceAnalysis | null> }>());
   const scoreRecoveryIdsRef = useRef(new Set<string>());
   const queuedProjectWorkRef = useRef(new Map<string, QueuedProjectWork>());
   const checkingProjectSourceRef = useRef(false);
@@ -805,62 +804,6 @@ function WebApp() {
   }, [projectsLoaded, selectedProjectId]);
 
   useEffect(() => {
-    const project = projectsRef.current.find(
-      (candidate) => candidate.id === selectedProjectId,
-    );
-    if (
-      !project?.analysis || !project.instanceId ||
-      project.status !== "ready" ||
-      project.importedFeedback ||
-      isNeuralModelId(project.analysis.modelId) ||
-      (project.analysis.suppression &&
-        project.analysis.productionServeOutputs &&
-        project.analysis.productionStateOutputs) ||
-      !project.analysis.featureNames ||
-      !project.analysis.featureValues ||
-      scoreRecoveryIdsRef.current.has(project.id) ||
-      suppressionAugmentingRef.current.has(project.instanceId)
-    ) {
-      return;
-    }
-    let active = true;
-    const augmentation = augmentStoredAnalysisWithSuppression(
-      project.analysis,
-      project.analysisWindow,
-    );
-    const identity: ProjectWorkIdentity = { id: project.id, instanceId: project.instanceId, source: project.source };
-    suppressionAugmentingRef.current.set(identity.instanceId, { source: identity.source, promise: augmentation });
-    void augmentation
-      .then(async (analysis) => {
-        if (!active || !analysis) return;
-        const latest = currentWorkProject(identity);
-        if (!latest?.analysis) return;
-        await commitAnalysisProject(identity, {
-          ...latest,
-          analysis: { ...latest.analysis, suppression: analysis.suppression,
-            productionComponents: analysis.productionComponents,
-            productionServeOutputs: analysis.productionServeOutputs,
-            productionStateOutputs: analysis.productionStateOutputs },
-          updatedAt: new Date().toISOString(),
-        });
-      })
-      .catch((cause) => {
-        if (active) {
-          if (cause instanceof ProjectSourceConflictError) { sourceFailure(project.id, cause, identity.instanceId); return; }
-          setError(
-            `VolleySplice could not refresh this saved project: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
-        }
-      })
-      .finally(() => {
-        suppressionAugmentingRef.current.delete(identity.instanceId);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedProjectId, projects]);
-
-  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -1175,13 +1118,10 @@ function WebApp() {
       if ((stages.includes("servingSide") && !analysis.productionServeOutputs) ||
           (stages.includes("sideSwitch") && (!analysis.productionComponents || !analysis.productionStateOutputs))) {
         if (!analysis.featureNames || !analysis.featureValues) throw new Error("This saved analysis has no score evidence. Add markers manually.");
-        const cached = suppressionAugmentingRef.current.get(project.instanceId);
-        const cachedEvidence = await awaitWithAbort(Promise.resolve(cached && sameProjectSource(cached.source, project.source)
-          ? cached.promise : undefined), abort.signal);
-        const evidence = cachedEvidence ?? await awaitWithAbort(runProductionInferenceFromFeatures({ times: analysis.times, values: analysis.featureValues,
+        const evidence = await awaitWithAbort(scoreEvidenceFromFeatures({ times: analysis.times, values: analysis.featureValues,
           rows: analysis.times.length, columns: analysis.featureNames.length, names: analysis.featureNames }, project.analysisWindow), abort.signal);
         check();
-        analysis = { ...analysis, ...(cachedEvidence?.suppression ? { suppression: cachedEvidence.suppression } : {}),
+        analysis = { ...analysis,
           productionServeOutputs: evidence.productionServeOutputs,
           productionStateOutputs: evidence.productionStateOutputs, productionComponents: evidence.productionComponents };
         await commitAnalysisProject(project, { ...currentProject()!, analysis });
@@ -1341,7 +1281,7 @@ function WebApp() {
         },
         {
           detailedProfiling: false,
-          rallyModel: running.rallyModel ?? "ensemble",
+          rallyModel: isRallyModelSelection(running.rallyModel) ? running.rallyModel : DEFAULT_RALLY_MODEL,
           scoreTracking: running.servingSideEnabled === false && !sideSwitchEnabled
             ? undefined : { switches: sideSwitchEnabled },
           signal: abort.signal,

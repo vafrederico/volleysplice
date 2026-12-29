@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind exact-eight production references and replay current product suppression.
+"""Bind exact-eight production references and replay the historical suppression baseline.
 
 No training, feature extraction, model selection, or protected-test access. The
 checked-in browser TypeScript performs inference, policy gating, and real editor
@@ -28,6 +28,13 @@ ASSETS = {
     'v2': ('model-1ca43e38eefc.json', 'd2c2c11e8fed8b6c6ad77d244b613e81d5bab101939a8f57be5166b45ebca78f'),
     'suppression': ('suppression-39eddf581639.json', 'ef0ad4eb93fa61ce1d403f083d91f7578cf9ff0f31fac797fde9ab8b73f42794'),
 }
+
+
+def runtime_asset(filename: str) -> Path:
+    root = 'scripts/legacy-replay' if filename == ASSETS['suppression'][0] else 'prod/public/runtime'
+    return REPO / root / filename
+
+
 PREDICTION_KEYS = {
     'shippedPrevious': 'shipped-previous', 'shippedV2': 'shipped-all-labels',
     'shippedUnion': 'shipped-union', 'refitPrevious': 'refit-previous',
@@ -41,11 +48,11 @@ import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const base = input.repoUrl;
 const model = await import(base + '/prod/src/lib/on-device/model.ts');
-const suppression = await import(base + '/prod/src/lib/on-device/suppression-model.ts');
-const policy = await import(base + '/prod/src/lib/on-device/suppression-policy.ts');
-const ensemble = await import(base + '/prod/src/lib/on-device/ensemble.ts');
+const suppression = await import(base + '/scripts/legacy-replay/suppression-model.ts');
+const policy = await import(base + '/scripts/legacy-replay/suppression-policy.ts');
+const ensemble = await import(base + '/lib/production-ensemble.ts');
 const editor = await import(base + '/prod/src/lib/cut-draft.ts');
-const readAsset = name => JSON.parse(fs.readFileSync(new URL(base + '/prod/public/runtime/' + name), 'utf8'));
+const readAsset = name => JSON.parse(fs.readFileSync(new URL(base + (name.startsWith('suppression-') ? '/scripts/legacy-replay/' : '/prod/public/runtime/') + name), 'utf8'));
 const times = Float64Array.from(input.times);
 const contextual = Float32Array.from(input.contextual);
 const previous = model.runOnDeviceModel(model.loadOnDeviceModelBundle(readAsset('model-9c92b8e9333f.json')), times, contextual, input.duration);
@@ -56,8 +63,8 @@ const union = ensemble.mergeProductionModelIntervals(components.allLabelsV2,comp
 const sup = suppression.runSuppressionModel(suppression.loadSuppressionModelBundle(readAsset('suppression-39eddf581639.json')),times,contextual,input.duration);
 const suggestions = policy.buildSuppressionSuggestions(components,tags('S',sup.intervals),input.duration);
 const seed={analysisId:input.id,recordingId:input.id,duration:input.duration,rallies:union,ignoredIntervals:input.ignoredIntervals,scoreTrackingEnabled:false};
-const fresh=editor.createCutDraft(seed);
-if(fresh.selectedSuppressionPolicy!=='aggressive'||editor.DEFAULT_SUPPRESSION_SCOPE!=='whole-rally')throw Error('fresh product default changed');
+const fresh=editor.createCutDraft({...seed,suppressionContractVersion:policy.SUPPRESSION_POLICY_CONTRACT_VERSION});
+if(fresh.selectedSuppressionPolicy!=='aggressive'||editor.DEFAULT_SUPPRESSION_SCOPE!=='whole-rally')throw Error('historical product default changed');
 const variants={};
 const clean = rows => rows.map(r=>({start:r.start,end:r.end}));
 const overlap=(a,b)=>a.start<b.end&&b.start<a.end;
@@ -177,14 +184,14 @@ def prepare(args: argparse.Namespace) -> dict:
         raise ValueError('baseline prediction scope mismatch')
     runtimes, runtime_ids = {}, {}
     for name, (filename, expected) in ASSETS.items():
-        path = REPO / 'prod/public/runtime' / filename
+        path = runtime_asset(filename)
         runtime_ids[name] = identity(path, expected)
         runtimes[name] = json.loads(path.read_text())
     android_ids = {}
     for name in ('previous', 'v2'):
         path = REPO / 'android/app/src/main/assets' / ASSETS[name][0]
         android_ids[name] = identity(path, ASSETS[name][1])
-    android_supp_path = REPO / 'android/app/src/main/assets/suppression-overlap-exclusion-retrained.json'
+    android_supp_path = REPO / 'scripts/legacy-replay/suppression-overlap-exclusion-retrained.json'
     android_ids['suppression'] = identity(android_supp_path, '02274d0f17b89cd54ea24da7d1665a6475e48dc0f554d06092e9ef892332d4f1')
     android_supp = json.loads(android_supp_path.read_text())
     for key in ('mean', 'scale', 'weights', 'bias'):
@@ -210,11 +217,12 @@ def prepare(args: argparse.Namespace) -> dict:
     source_paths = [
         'scripts/prepare-neural-production-comparison.py', 'analysis/features.py',
         'analysis/crop_evaluation.py', 'analysis/neural_production_baseline.py',
-        'prod/src/lib/on-device/model.ts', 'prod/src/lib/on-device/ensemble.ts',
-        'prod/src/lib/on-device/suppression-model.ts', 'prod/src/lib/on-device/suppression-policy.ts',
+        'prod/src/lib/on-device/model.ts', 'lib/production-ensemble.ts',
+        'prod/src/lib/on-device/saved-suppression.ts', 'prod/src/lib/on-device/suppression-policy.ts',
+        'scripts/legacy-replay/suppression-model.ts', 'scripts/legacy-replay/suppression-policy.ts',
         'prod/src/lib/cut-draft.ts', 'prod/src/lib/score-tracking.ts',
         'android/app/src/main/java/com/volleycut/nativeanalysis/EditorModels.kt',
-        'android/app/src/main/java/com/volleycut/nativeanalysis/ProductionEnsemble.java',
+        'android/app/src/testSupport/java/com/volleycut/nativeanalysis/ReferenceEnsemble.java',
         'android/app/src/main/java/com/volleycut/nativeanalysis/SuppressionPolicyEngine.java',
     ]
     sources = [identity(REPO / name) for name in source_paths]
@@ -298,14 +306,14 @@ def prepare(args: argparse.Namespace) -> dict:
         'metricInterpretation':{
             'primary':'Canonical pad/clip/merge/strict gap <3 seconds then ignored subtraction on core predictions.',
             'actualApp':'exactExportsByPadding uses checked-in browser editor, including millisecond rounding and suppression barriers; report separately where different.',
-            'policies':'All three fixed policies use one-model-only eligibility; whole-rally suppression matches fresh product default scope.',
+            'policies':'All three fixed policies use one-model-only eligibility; whole-rally suppression matches historical product default scope.',
         },
         'caveats':[
             'Shipped production weights have historical training exposure to all eight exact recordings; results are retrospective product replay, not held-out accuracy.',
             'Neural outer-fold predictions are source-group-held; direct shipped-vs-neural comparisons have asymmetric training exposure.',
             'Source-held refit weights/scalers exclude each outer group, but historical decoder settings and epoch caps retain historical selection exposure.',
             'Refits use historical allowlists intersected with these eight exact videos; later historical training additions and all auxiliary neural labels are excluded.',
-            'Suppression weights are shipped, historically exposed weights, with no refitted suppression claim.',
+            'Suppression weights are archived, historically exposed weights, with no refitted suppression claim.',
             'Browser TypeScript inference is replayed on existing audited Python feature caches; raw intervals must match prior baseline to 1e-9 seconds. This does not retest browser/native feature extraction from raw video.',
             'Browser and Android core bundles are byte-identical; suppression parameters/decoder are identical despite packaging differences. Android native float execution is not freshly replayed here.',
             'Stored user drafts can select different policies, initial behavior, manual edits, padding, and overrides. Current default describes a fresh unedited analysis only.',

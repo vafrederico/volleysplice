@@ -40,7 +40,6 @@ class DistilledRallyIntegrationTest {
         return requireNotNull(DistilledRallyModels.open(context, model, media, roi, cancelled::get, shared)).use { neural ->
             val result = AnalysisEngine(context, neural).analyze(uri, Int.MAX_VALUE,
                 AnalysisTypes.VideoDecoderOptions.defaults(), cacheMode, window, cancelled, listener, false, false)
-            assertNull("Ensemble cleanup must not suppress neural rallies", result.suppression())
             assertFalse("Neural analysis must skip legacy suppression", result.profileMilliseconds().containsKey("inference/suppression"))
             assertFalse("Neural analysis must skip the discarded ensemble merge", result.profileMilliseconds().containsKey("inference/ensemble_merge"))
             assertTrue("Score-support state heads must remain available", result.productionStateOutputs().allLabelsV2().times().isNotEmpty())
@@ -92,15 +91,6 @@ class DistilledRallyIntegrationTest {
         }
     }
 
-    @Test fun legacyAnalysisRetainsSuppressionAndEnsembleRallies() {
-        val result = cachedInference()
-        assertNotNull(result.suppression())
-        assertTrue(result.profileMilliseconds().containsKey("inference/suppression"))
-        assertTrue(result.profileMilliseconds().containsKey("inference/ensemble_merge"))
-        assertEquals(ProductionEnsemble.merge(result.productionComponents().allLabelsV2(),
-            result.productionComponents().previousProduction()), result.ranges())
-    }
-
     @Test fun selectedRallyOverrideSkipsLegacyPostprocessingAndRetainsScoreHeads() {
         val expected = listOf(AnalysisTypes.Interval(.25, .5, .9f, "neural"))
         var runs = 0
@@ -110,7 +100,6 @@ class DistilledRallyIntegrationTest {
         })
         assertEquals(1, runs)
         assertEquals(expected, result.ranges())
-        assertNull(result.suppression())
         assertFalse(result.profileMilliseconds().containsKey("inference/suppression"))
         assertFalse(result.profileMilliseconds().containsKey("inference/ensemble_merge"))
         assertTrue(result.productionServeOutputs().allLabelsV2().times().isNotEmpty())
@@ -219,7 +208,7 @@ class DistilledRallyIntegrationTest {
                 put("timingsMilliseconds", JSONObject(result.stageMilliseconds()))
                 put("servingSideReady", result.servingSide() != null)
                 put("sideSwitchReady", result.sideSwitch() != null)
-                put("suppressionApplied", result.suppression() != null)
+                put("suppressionApplied", result.profileMilliseconds().containsKey("inference/suppression"))
             }
         }
         val output = context.filesDir.resolve("integration-validation")

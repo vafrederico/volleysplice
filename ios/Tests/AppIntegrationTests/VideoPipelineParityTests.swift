@@ -62,18 +62,16 @@ final class VideoPipelineParityTests: XCTestCase {
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
 
         let targets = try VideoFrameSelection.targets(start: start, end: end, fps: 4)
-        let neural = try rallyModel.isNeural
-            ? NeuralRallyRuntime(
-                model: rallyModel,
-                media: media,
-                roi: roi,
-                start: start,
-                end: end,
-                sourceIdentity: "ref-\(UUID().uuidString)",
-                cacheFolder: cacheFolder
-            )
-            : nil
-        let neuralTargets = neural == nil ? [] : try VideoFrameSelection.targets(start: floor(start * 2) / 2, end: end, fps: 2)
+        let neural = try NeuralRallyRuntime(
+            model: rallyModel,
+            media: media,
+            roi: roi,
+            start: start,
+            end: end,
+            sourceIdentity: "ref-\(UUID().uuidString)",
+            cacheFolder: cacheFolder
+        )
+        let neuralTargets = try VideoFrameSelection.targets(start: floor(start * 2) / 2, end: end, fps: 2)
         let combinedTargets = Array(Set(targets + neuralTargets)).sorted()
 
         let asset = AVURLAsset(url: url)
@@ -98,7 +96,7 @@ final class VideoPipelineParityTests: XCTestCase {
         var visualRow = 0
 
         func consume(_ target: Double, _ pts: Double, _ buffer: CVPixelBuffer) throws {
-            if neuralRow < neuralTargets.count && target == neuralTargets[neuralRow], let neural {
+            if neuralRow < neuralTargets.count && target == neuralTargets[neuralRow] {
                 let frame = try MediaDecoder.sampleEmbeddingFrame(buffer, roi: roi, rotation: media.rotation)
                 try neural.encode(target: target, presentation: pts, rgb: frame.pixels, geometry: frame.geometry)
                 neuralRow += 1
@@ -153,33 +151,14 @@ final class VideoPipelineParityTests: XCTestCase {
         }
         let contextual = try FeatureMath.contextualize(times: times, base: base, names: FeatureSchema.base)
 
-        let allModel = try AnalysisPipeline.loadModel("model-1ca43e38eefc")
-        let previousModel = try AnalysisPipeline.loadModel("model-9c92b8e9333f")
-        let all = try neural == nil
-            ? allModel.run(times: times, contextual: contextual, duration: end)
-            : allModel.runEvidence(times: times, contextual: contextual, duration: end)
-        let prev = try neural == nil
-            ? previousModel.run(times: times, contextual: contextual, duration: end)
-            : previousModel.runEvidence(times: times, contextual: contextual, duration: end)
-
-        var merged = ProductionEnsemble.merge(allLabelsV2: all.intervals, previousProduction: prev.intervals).compactMap { interval -> Interval? in
-            let lower = max(start, interval.start), upper = min(end, interval.end)
-            return upper > lower ? Interval(start: lower, end: upper, confidence: interval.confidence, agreement: interval.agreement) : nil
-        }
-        var neuralScores: NeuralRallyScores?
-        if let neural {
-            let output = try neural.run(times: times, contextual: contextual, start: start, end: end) { _, _ in }
-            merged = output.intervals
-            neuralScores = output.scores
-        }
-
+        let output = try neural.run(times: times, contextual: contextual, start: start, end: end) { _, _ in }
         return ReferenceOutput(
             times: times,
             decodedTimes: decodedTimes,
             base: base,
             contextual: contextual,
-            intervals: merged,
-            neuralScores: neuralScores
+            intervals: output.intervals,
+            neuralScores: output.scores
         )
     }
 
@@ -257,7 +236,7 @@ final class VideoPipelineParityTests: XCTestCase {
         let root = try temporaryRoot("editor-models")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        for model in [RallyModel.legacy, .maximumCoverage, .balanced] {
+        for model in RallyModel.available {
             let recorder = StepRecorder()
             let actual = try await AnalysisPipeline.analyze(
                 url: url,
@@ -302,7 +281,7 @@ final class VideoPipelineParityTests: XCTestCase {
             let end = min(2.0, media.duration)
             let roi = AnalysisRegion()
 
-            for model in [RallyModel.legacy, .maximumCoverage] {
+            for model in RallyModel.available {
                 let actual = try await AnalysisPipeline.analyze(
                     url: url,
                     roi: roi,
@@ -334,21 +313,21 @@ final class VideoPipelineParityTests: XCTestCase {
         let root = try temporaryRoot("cache-parity")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let sharedCache = root.appendingPathComponent("shared")
-        let legacy = try await AnalysisPipeline.analyze(
-            url: url,
-            roi: .fullFrame,
-            start: 0,
-            end: end,
-            cacheFolder: sharedCache,
-            rallyModel: .legacy,
-            prepareScore: false,
-            generateSideSwitchMarkers: false,
-            progress: { _, _ in }
-        )
-        XCTAssertFalse(legacy.cacheHit)
+        for model in RallyModel.available {
+            let sharedCache = root.appendingPathComponent("shared-" + model.rawValue)
+            let seed = try await AnalysisPipeline.analyze(
+                url: url,
+                roi: .fullFrame,
+                start: 0,
+                end: end,
+                cacheFolder: sharedCache,
+                rallyModel: model == .balanced ? .maximumCoverage : .balanced,
+                prepareScore: false,
+                generateSideSwitchMarkers: false,
+                progress: { _, _ in }
+            )
+            XCTAssertFalse(seed.cacheHit)
 
-        for model in [RallyModel.maximumCoverage, .balanced] {
             let cold = try await AnalysisPipeline.analyze(
                 url: url,
                 roi: .fullFrame,
@@ -411,7 +390,7 @@ final class VideoPipelineParityTests: XCTestCase {
         let root = try temporaryRoot("partial-window")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        for model in [RallyModel.legacy, .maximumCoverage] {
+        for model in RallyModel.available {
             let actual = try await AnalysisPipeline.analyze(
                 url: url,
                 roi: AnalysisRegion(),

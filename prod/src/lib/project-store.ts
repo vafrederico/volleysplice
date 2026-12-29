@@ -4,7 +4,7 @@ import {
   fullAnalysisWindow,
   normalizeAnalysisWindow,
 } from "./on-device/analysis-window.ts";
-import { isNeuralModelId, isRallyModelSelection, RALLY_MODEL_OPTIONS, type RallyModelSelection } from "./on-device/rally-model.ts";
+import { DEFAULT_RALLY_MODEL, isNeuralModelId, isRallyModelSelection, RALLY_MODEL_OPTIONS, type RallyModelSelection } from "./on-device/rally-model.ts";
 import { PRODUCTION_ENSEMBLE_MODEL_ID } from "./on-device/ensemble.ts";
 import { isReusableServingSideOutput } from "./on-device/serving-side-cache.ts";
 import { retainNeuralServeCandidates } from "./on-device/serving-side-policy.ts";
@@ -14,7 +14,7 @@ import {
   SUPPRESSION_DECODER_VERSION,
   SUPPRESSION_MODEL_ID,
   SUPPRESSION_WEIGHTS_SHA256,
-} from "./on-device/suppression-model.ts";
+} from "./on-device/saved-suppression.ts";
 import { SUPPRESSION_POLICY_CONTRACT_VERSION } from "./on-device/suppression-policy.ts";
 import type {
   NormalizedRoi,
@@ -62,7 +62,8 @@ export type VolleySpliceProject = {
   /** Whether inference should generate team side-switch markers. */
   sideSwitchEnabled?: boolean;
   /** Frozen matched encoder, temporal model, scaler and decoder choice. */
-  rallyModel?: RallyModelSelection;
+  /** "ensemble" can occur in archived projects only. */
+  rallyModel?: RallyModelSelection | "ensemble";
   status: ProjectStatus;
   analysis: OnDeviceAnalysis | null;
   error: string | null;
@@ -315,13 +316,18 @@ export function projectId(
   source: ProjectSource,
   info: OnDeviceMediaInfo,
   requestedWindow: AnalysisWindow = fullAnalysisWindow(info.duration),
-  rallyModel: RallyModelSelection = "ensemble",
+  rallyModel: RallyModelSelection = DEFAULT_RALLY_MODEL,
   options: ProjectSetupOptions = DEFAULT_PROJECT_SETUP,
 ): string {
   // A separate namespace prevents collisions with any legacy full-frame ID.
   return `project-v2-${hashText(projectSetupIdentity({
     ...options, source, info, analysisWindow: requestedWindow, rallyModel,
   }))}`;
+}
+
+function projectModelChoice(project: Pick<VolleySpliceProject, "analysis" | "rallyModel">): RallyModelSelection {
+  const saved = RALLY_MODEL_OPTIONS.find(option => option.id === project.analysis?.modelId);
+  return saved?.value ?? (isRallyModelSelection(project.rallyModel) ? project.rallyModel : DEFAULT_RALLY_MODEL);
 }
 
 /** Resolve legacy and current projects by their saved inputs, without renaming
@@ -332,9 +338,9 @@ export function resolveProjectSetup(
 ): { id: string; existing?: VolleySpliceProject } {
   const identity = projectSetupIdentity(setup);
   const existing = projects.find((project) =>
-    !project.importedFeedback && projectSetupIdentity({
+    !project.importedFeedback && (!project.analysis || isNeuralModelId(project.analysis.modelId)) && projectSetupIdentity({
       ...project,
-      rallyModel: project.rallyModel ?? "ensemble",
+      rallyModel: projectModelChoice(project),
       // This is the same legacy default used by runProject.
       sideSwitchEnabled: project.sideSwitchEnabled !== false,
     }) === identity,
@@ -359,9 +365,8 @@ export function projectDisplayName(project: Pick<VolleySpliceProject,
 >): string {
   const model = project.analysis
     ? RALLY_MODEL_OPTIONS.find(option => option.id === project.analysis!.modelId)
-    : RALLY_MODEL_OPTIONS.find(option => option.value === (project.rallyModel ?? "ensemble"));
-  const label = model?.label ?? (project.analysis?.modelId === PRODUCTION_ENSEMBLE_MODEL_ID
-    ? "Legacy model" : "Saved model");
+    : RALLY_MODEL_OPTIONS.find(option => option.value === projectModelChoice(project));
+  const label = model?.label ?? "Saved model";
   const roi = canonicalProjectRoi(project.roi);
   const percent = (value: number) => `${Number((value * 100).toFixed(7))}%`;
   const crop = roi.x === 0 && roi.y === 0 && roi.width === 1 && roi.height === 1
@@ -720,7 +725,7 @@ function validProject(value: unknown): value is VolleySpliceProject {
     (project.analysisWindow === undefined ||
       validAnalysisWindow(project.analysisWindow, project.info.duration)) &&
     validRoi(project.roi) &&
-    (project.rallyModel === undefined || isRallyModelSelection(project.rallyModel)) &&
+    (project.rallyModel === undefined || project.rallyModel === "ensemble" || isRallyModelSelection(project.rallyModel)) &&
     (project.servingSideEnabled === undefined ||
       typeof project.servingSideEnabled === "boolean") &&
     (project.sideSwitchEnabled === undefined ||
@@ -752,6 +757,9 @@ function validProject(value: unknown): value is VolleySpliceProject {
 export function normalizeStoredProject(
   project: VolleySpliceProject,
 ): VolleySpliceProject {
+  if (!project.analysis && !isRallyModelSelection(project.rallyModel)) {
+    project = { ...project, rallyModel: DEFAULT_RALLY_MODEL };
+  }
   if (project.analysis?.servingSide && Array.isArray(project.analysis.servingSide.candidates) &&
       project.analysis.servingSide.candidates.every((candidate) => candidate && candidate.interval && Array.isArray(candidate.reviewReasons))) {
     const servingSide = retainNeuralServeCandidates(project.analysis.servingSide);
@@ -811,9 +819,10 @@ export function normalizeStoredProject(
     return {
       ...normalizedProject,
       status: "waiting",
+      rallyModel: projectModelChoice(normalizedProject),
       analysis: null,
       error:
-        "The production model ensemble changed. Reconnect the source to run current inference; compatible cached features will be reused.",
+        "The rally model changed. Reconnect the source to run current inference; compatible cached features will be reused.",
     };
   }
   if (

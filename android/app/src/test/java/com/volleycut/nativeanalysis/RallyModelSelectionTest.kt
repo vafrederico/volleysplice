@@ -39,7 +39,13 @@ class RallyModelSelectionTest {
     @Test fun selectionIsDefaultedAndNeverReusesAnotherModelsReviewedProject() {
         val recall = NativeProjectStore.newQueued(source, media)
         val f1 = NativeProjectStore.newQueued(source, media, rallyModelId = RallyModels.F1)
-        val ensemble = NativeProjectStore.newQueued(source, media, rallyModelId = FeatureSchema.MODEL_ID)
+        assertArrayEquals(arrayOf(RallyModels.F1, RallyModels.RECALL), RallyModels.OPTIONS)
+        assertEquals(listOf("Balanced", "Maximum coverage"), RallyModels.OPTIONS.map(RallyModels::label))
+        assertThrows(IllegalArgumentException::class.java) {
+            NativeProjectStore.newQueued(source, media, rallyModelId = FeatureSchema.MODEL_ID)
+        }
+        val ensemble = recall.copy(id = "old", modelId = FeatureSchema.MODEL_ID)
+        assertEquals(RallyModels.DEFAULT, NativeProjectStore.normalizeStored(ensemble).modelId)
         assertEquals(RallyModels.RECALL, recall.modelId)
         assertEquals(3, setOf(recall.id, f1.id, ensemble.id).size)
         assertFalse(NativeProjectStore.matchesAnalysis(recall, f1))

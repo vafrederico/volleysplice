@@ -19,7 +19,7 @@ class EditorMathTest {
             ranges = emptyList(),
         ))
 
-        assertEquals(SuppressionPolicyEngine.Policy.AGGRESSIVE, draft.selectedSuppressionPolicy)
+        assertEquals(SuppressionPolicyEngine.Policy.NONE, draft.selectedSuppressionPolicy)
         assertFalse(draft.scoreTracking.enabled)
         assertTrue(draft.renderScoreOverlay)
         assertTrue(draft.renderScoreTimeline)

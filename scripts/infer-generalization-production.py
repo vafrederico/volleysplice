@@ -36,7 +36,7 @@ def main():
     features = feature_entries(rows, args.features)
     assets = {}
     for name, (filename, expected_sha) in replay.ASSETS.items():
-        reference = identity(REPO/'prod/public/runtime'/filename)
+        reference = identity(replay.runtime_asset(filename))
         if reference['sha256'] != expected_sha:
             raise ValueError('Production assets changed; register the new baseline before replay')
         assets[name] = reference
@@ -44,8 +44,9 @@ def main():
     config = FeatureConfig.from_dict(runtimes['previous']['featureConfig'])
     source_paths = ['scripts/infer-generalization-production.py', 'scripts/prepare-neural-production-comparison.py',
         'analysis/features.py', 'analysis/neural_generalization_inputs.py',
-        'prod/src/lib/on-device/model.ts', 'prod/src/lib/on-device/ensemble.ts',
-        'prod/src/lib/on-device/suppression-model.ts', 'prod/src/lib/on-device/suppression-policy.ts',
+        'prod/src/lib/on-device/model.ts', 'lib/production-ensemble.ts',
+        'prod/src/lib/on-device/saved-suppression.ts', 'prod/src/lib/on-device/suppression-policy.ts',
+        'scripts/legacy-replay/suppression-model.ts', 'scripts/legacy-replay/suppression-policy.ts',
         'prod/src/lib/cut-draft.ts', 'prod/src/lib/score-tracking.ts']
     protocol = {'kind': 'blind-fixed-production-generalization-v1', 'manifest': identity(args.manifest),
                 'features': identity(args.features), 'assets': assets,

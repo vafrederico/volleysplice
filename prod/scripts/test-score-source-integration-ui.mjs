@@ -89,14 +89,7 @@ async function withApp(body) {
             finally { h.running--; }
           }`;
         if (id.endsWith("/src/lib/on-device/production-inference.ts")) return `
-          export async function augmentStoredAnalysisWithSuppression(...args) {
-            const h = globalThis.__scoreSourceIntegration;
-            if (!h.augmentBehavior) return null;
-            h.running++;
-            try { return await h.augmentBehavior(...args); }
-            finally { h.running--; }
-          }
-          export async function runProductionInferenceFromFeatures(...args) {
+          export async function scoreEvidenceFromFeatures(...args) {
             const h = globalThis.__scoreSourceIntegration; h.running++; h.evidenceRuns++;
             try { return await h.evidenceBehavior(...args); }
             finally { h.running--; }
@@ -112,12 +105,6 @@ async function withApp(body) {
     const { createCutDraft } = await server.ssrLoadModule("/src/lib/cut-draft.ts");
     const { addSideSwitchMarker } = await server.ssrLoadModule("/src/lib/score-tracking.ts");
     const { PRODUCTION_ENSEMBLE_MODEL_ID } = await server.ssrLoadModule("/src/lib/on-device/ensemble.ts");
-    const suppression = await server.ssrLoadModule("/src/lib/on-device/suppression-model.ts");
-    const { SUPPRESSION_POLICY_CONTRACT_VERSION } = await server.ssrLoadModule("/src/lib/on-device/suppression-policy.ts");
-    const emptySuppression = () => ({ modelId: suppression.SUPPRESSION_MODEL_ID,
-      artifactSha256: suppression.SUPPRESSION_ARTIFACT_SHA256, weightsSha256: suppression.SUPPRESSION_WEIGHTS_SHA256,
-      decoderVersion: suppression.SUPPRESSION_DECODER_VERSION, policyContractVersion: SUPPRESSION_POLICY_CONTRACT_VERSION,
-      probabilities: new Float32Array([0]), decodedIntervals: [], suggestions: [], identicalPolicyResults: true });
     const read = async id => (await store.listProjects()).find(project => project.id === id);
     const file = (name = "synthetic-score-source.mp4", bytes = "video") => new File([bytes], name, { type: "video/mp4", lastModified: 100 });
     const fixture = (id = "synthetic-source-project", sourceFile = file()) => ({ ...recoveryFixture(), id, source: store.projectSource(sourceFile) });
@@ -154,7 +141,7 @@ async function withApp(body) {
     h.behavior = async (request, options) => { const output = result(request); await options.onOutput?.(output); return output; };
     const generate = () => click("Generate missing score markers");
     await body({ h, store, read, file, fixture, draftFor, mount, attach, select, idle, result,
-      generate, gate, until, tick, click, button, addSideSwitchMarker, chooseSource, PRODUCTION_ENSEMBLE_MODEL_ID, emptySuppression, server });
+      generate, gate, until, tick, click, button, addSideSwitchMarker, chooseSource, PRODUCTION_ENSEMBLE_MODEL_ID, server });
   } finally {
     try {
       if (root) await act(async () => root.unmount());
@@ -366,53 +353,16 @@ for (const boundary of ["rally", "score output"]) await test(`regression: full a
   assert.deepEqual(await a.read(project.id), expected, "Full rally/score checkpoint, failure and ready finalization must retain the original instance fence");
 }));
 
-await test("regression: suppression augmentation rejects a same-instance source upgrade", { timeout: 20000 }, () => withApp(async a => {
-  const project = a.fixture(), held = a.gate(), refreshed = a.gate();
-  project.analysis = recoveryFixture({ modelId: a.PRODUCTION_ENSEMBLE_MODEL_ID }).analysis;
-  const evidence = structuredClone(project.analysis);
-  evidence.suppression = a.emptySuppression();
-  delete project.analysis.productionServeOutputs;
-  project.analysis.featureNames = ["synthetic-feature"]; project.analysis.featureValues = new Float32Array([0]);
-  let entered = 0;
-  a.h.augmentBehavior = async () => { const turn = ++entered; await (turn === 1 ? held : refreshed).promise; return evidence; };
-  await a.mount([project]); await a.until(() => entered === 1);
-  const current = await a.read(project.id);
-  await a.store.putProject({ ...current, source: { ...current.source, fingerprint: await a.store.sourceFileFingerprint(a.file()) } }, { expectedSource: current.source });
-  const expected = await a.read(project.id);
-  await held.release(); await a.until(() => /identity changed/.test(document.body.textContent));
-  assert.deepEqual(await a.read(project.id), expected, "An augmentation cannot adopt the upgraded source on completion");
-  assert.deepEqual(a.h.opened, []);
-}));
-
-await test("regression: old augmentation completion cannot erase a replacement's pending evidence", { timeout: 20000 }, () => withApp(async a => {
-  const sourceFile = a.file(), project = a.fixture(), oldGate = a.gate(), newGate = a.gate();
+await test("opening an older project does not compute missing evidence or change its cuts", () => withApp(async a => {
+  const project = a.fixture();
   project.analysis = recoveryFixture({ modelId: a.PRODUCTION_ENSEMBLE_MODEL_ID }).analysis;
   delete project.analysis.productionServeOutputs;
-  project.analysis.featureNames = ["synthetic-feature"]; project.analysis.featureValues = new Float32Array([0]);
-  let entered = 0;
-  a.h.augmentBehavior = async analysis => {
-    const turn = ++entered;
-    await (turn === 1 ? oldGate : newGate).promise;
-    const evidence = structuredClone(analysis);
-    evidence.suppression = a.emptySuppression();
-    evidence.productionServeOutputs = recoveryFixture({ modelId: a.PRODUCTION_ENSEMBLE_MODEL_ID }).analysis.productionServeOutputs;
-    return evidence;
-  };
-  a.h.evidenceBehavior = () => { throw new Error("The replacement's shared augmentation should supply score evidence"); };
-  await a.mount([project]); await a.until(() => entered === 1);
-  const replacement = await recreate(a, project.id);
-  await oldGate.release(); await a.until(() => entered === 2);
-  assert.deepEqual(await a.read(project.id), replacement, "Old completion must not persist into the replacement");
-  await a.attach(sourceFile); await a.generate();
-  await a.until(() => document.querySelector('[aria-label="Score prediction recovery"][aria-busy="true"]'));
-  await newGate.release(); await a.idle();
-  await a.until(async () => (await a.read(project.id)).analysis.servingSide);
-  const saved = await a.read(project.id);
-  assert.equal(saved.instanceId, replacement.instanceId);
-  assert.deepEqual(saved.analysis.intervals, replacement.analysis.intervals);
-  assert.deepEqual(saved.reviewDraft, replacement.reviewDraft);
-  assert.equal(a.h.evidenceRuns, 0, "Old Map cleanup must not evict the new instance's shared augmentation");
-  assert.equal(entered, 2);
+  project.analysis.featureNames = ["synthetic-feature"];
+  project.analysis.featureValues = new Float32Array([0]);
+  await a.mount([project]);
+  await a.idle();
+  assert.equal(a.h.evidenceRuns, 0);
+  assert.deepEqual((await a.read(project.id)).analysis.intervals, project.analysis.intervals);
 }));
 
 await test("control: active and queued same-instance jobs retain concurrent review/export metadata", { timeout: 20000 }, () => withApp(async a => {
