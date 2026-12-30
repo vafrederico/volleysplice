@@ -1,17 +1,19 @@
 import { rallyTrajectory } from "./joint-trajectory.ts";
 import type { PlayerObservation } from "./player-switch-model.ts";
 import type { AnalysisWindow } from "./analysis-window.ts";
+import type { ReplayProfile } from "./replay-profile.ts";
 
 export type Side = "near" | "far";
 export type ReviewedRally = AnalysisWindow & {
   id: string;
-  serves: { time: number; side: Side; countsPrevious: boolean }[];
+  serves: { id?: string; time: number; side: Side; countsPrevious: boolean }[];
   replayed?: boolean;
 };
 export type ReplayPlan = AnalysisWindow & { rallies: ReviewedRally[]; switches: number[] };
 export type Action = "serve" | "pass" | "set" | "attack" | "block" | "freeball";
 // The viewer's f and side boundaries share one clock. Here both use source seconds.
-export type Contact = { f: number; p: string; a: Action; side: Side; rally: string };
+type Prediction = { f: number; p: string; a: Action; side: Side };
+export type Contact = Prediction & { id: string; rally: string; predictionIndex: number | null; originalPlayer?: string };
 export type Box = Pick<PlayerObservation, "top" | "bottom" | "left" | "right"> & { p: string; side: Side };
 export type Point = { x: number; y: number; filled?: boolean };
 export type Group = ReviewedRally & {
@@ -22,7 +24,8 @@ export type Group = ReviewedRally & {
 };
 export type Sides = [number, string[]][];
 export type Roster = { players: string[]; sides: Sides; anchors: [number, string, number[]][]; ignored?: number[][] };
-export type Replay = { groups: Group[]; players: string[]; sides: Sides; frames: Map<number, Box[]> };
+export type Replay = Pick<ReplayData, "players" | "sides" | "first" | "tracks"> & { groups: Group[] };
+export type BoxVisibility = "always" | "play" | "contact";
 
 // Pass attribution can request samples anywhere in the inference window,
 // including outside the reviewed cores. Only decode missing triplets.
@@ -135,16 +138,30 @@ export function automaticRoster(people: PlayerObservation[], plan: ReplayPlan, f
   return { players, anchors, sides: [...changes] };
 }
 
-export function boxesAt(frames: Map<number, Box[]>, time: number) {
-  const tick = Math.round(time * 10), offset = time * 10 - tick;
-  const next = frames.get(tick + Math.sign(offset));
-  return (frames.get(tick) ?? []).map(box => {
-    const other = next?.find(b => b.p === box.p && b.side === box.side);
-    if (!other) return box;
-    const t = Math.abs(offset);
-    return { ...box, left: mix(box.left, other.left, t), right: mix(box.right, other.right, t),
-      top: mix(box.top, other.top, t), bottom: mix(box.bottom, other.bottom, t) };
+// Read only the visible samples from the saved 10 Hz tracks. Between-rally
+// boxes don't require expanding the whole recording into per-frame objects.
+export function boxesAt(game: Replay, time: number, visibility: BoxVisibility) {
+  const { players, sides, first, tracks } = game;
+  const group = visibility !== "always" ? game.groups.find(g => time >= g.start && time < g.end) : undefined;
+  if (visibility !== "always" && !group) return [];
+  const tick = Math.round(time * 10), delta = time * 10 - tick;
+  const next = tick + Math.sign(delta);
+  const near = nearAt(sides, tick / 10);
+  const nextNear = nearAt(sides, next / 10);
+  const boxes: Box[] = [];
+  players.forEach((p, index) => {
+    const offset = ((tick - first) * players.length + index) * 5;
+    if (!(tracks[offset + 4] > 0)) return;
+    if (visibility === "contact" && !group?.events.some(e => e.p === p && Math.abs(e.f - time) <= .35)) return;
+    const other = ((next - first) * players.length + index) * 5;
+    const isNear = near.includes(p);
+    const interpolate = delta !== 0 && tracks[other + 4] > 0 && nextNear.includes(p) === isNear;
+    const coordinate = (i: number) => interpolate
+      ? mix(tracks[offset + i], tracks[other + i], Math.abs(delta)) : tracks[offset + i];
+    boxes.push({ p, side: isNear ? "near" : "far", left: coordinate(0), top: coordinate(1),
+      right: coordinate(2), bottom: coordinate(3) });
   });
+  return boxes;
 }
 
 function smoothBall(rows: (Float32Array | undefined)[]) {
@@ -165,13 +182,18 @@ function smoothBall(rows: (Float32Array | undefined)[]) {
 }
 
 export type ReplayData = {
+  inference?: { fps: number; count: number; roster: Roster; profile: ReplayProfile };
   players: string[];
   sides: Sides;
   first: number;
   tracks: Float32Array;
-  events: Omit<Contact, "rally">[];
+  events: Prediction[];
   peaks: Map<number, Float32Array>;
 };
+
+export function playerSide(sides: Sides, player: string, time: number): Side {
+  return nearAt(sides, time).includes(player) ? "near" : "far";
+}
 
 export function modelData(roster: Roster, fps: number, start: number, peaks: Map<number, Float32Array>,
   result: { events: [number, string, Action][]; tracks: Float32Array }): ReplayData {
@@ -180,8 +202,7 @@ export function modelData(roster: Roster, fps: number, start: number, peaks: Map
     [...names, names.includes(players[0]) ? "?1" : "?2"]]);
   const events = result.events.map(([frame, p, a]) => {
     const f = start + frame / fps;
-    const side: Side = nearAt(sides, f).includes(p) ? "near" : "far";
-    return { f, p, a, side };
+    return { f, p, a, side: playerSide(sides, p, f) };
   });
   return { players, sides, first: Math.round(start * 10), tracks: result.tracks, events, peaks };
 }
@@ -189,39 +210,44 @@ export function modelData(roster: Roster, fps: number, start: number, peaks: Map
 /** Apply human review after inference. The same model stream can serve many edits. */
 export function applyReview(plan: ReplayPlan, data: ReplayData): Replay {
   const { players, sides, first: origin, tracks, peaks } = data;
-  const frames = new Map<number, Box[]>();
   const servers = new Set(data.events.filter(e => e.a === "serve"));
   const groups = plan.rallies.map((rally, i) => {
     const first = Math.ceil(rally.start * 10);
     const rows = Array.from({ length: Math.ceil(rally.end * 10) - first }, (_, i) => peaks.get(first + i));
-    for (let tick = first; tick < first + rows.length; tick++) {
-      const near = nearAt(sides, tick / 10);
-      const boxes: Box[] = [];
-      players.forEach((p, index) => {
-        const offset = ((tick - origin) * players.length + index) * 5;
-        if (!(tracks[offset + 4] > 0)) return;
-        boxes.push({ p, side: near.includes(p) ? "near" : "far", left: tracks[offset], top: tracks[offset + 1],
-          right: tracks[offset + 2], bottom: tracks[offset + 3] });
-      });
-      frames.set(tick, boxes);
-    }
-    const inside = data.events.filter(e => e.f >= rally.start && e.f < rally.end);
-    const events: Contact[] = inside.filter(e => e.a !== "serve").map(e => ({ ...e, rally: rally.id }));
+    // Key corrections to the saved prediction stream or reviewed serve marker.
+    // Trimming or removing a rally can change the displayed action indices.
+    const events: Contact[] = [];
+    data.events.forEach((e, index) => {
+      if (e.a !== "serve" && e.f >= rally.start && e.f < rally.end)
+        events.push({ ...e, id: "event:" + index, predictionIndex: index, rally: rally.id });
+    });
     // Replay refines timestamps at source-frame precision. A serve can land
     // a few frames before the core. Use it only for actor attribution.
     const earliest = Math.max(plan.rallies[i - 1]?.end ?? 0, rally.start - .3);
-    for (const { time: f, side } of rally.serves) {
+    for (const { id, time: f, side } of rally.serves) {
       const near = nearAt(sides, f);
       const team = near.includes(players[0]) === (side === "near") ? 1 : 2;
       const server = [...servers].filter(e => e.f >= earliest && e.f < rally.end && e.side === side
         && near.includes(e.p) === (side === "near") && Math.abs(e.f - f) <= 1.5)
         .sort((a,b) => Math.abs(a.f - f) - Math.abs(b.f - f))[0];
       if (server) servers.delete(server);
-      events.push({ f, side, p: server?.p ?? "?" + team, a: "serve", rally: rally.id });
+      events.push({ id: "serve:" + (id ?? f), predictionIndex: server ? data.events.indexOf(server) : null,
+        f, side, p: server?.p ?? "?" + team, a: "serve", rally: rally.id });
     }
     events.sort((a, b) => a.f - b.f);
     const group: Group = { ...rally, core: true, first, ball: smoothBall(rows), events };
     return group;
   });
-  return { groups, players, sides, frames };
+  return { groups, players, sides, first: origin, tracks };
+}
+
+export function withPlayerOverrides(game: Replay, players: Record<string, string>): Replay {
+  function corrected(event: Contact): Contact {
+    const p = players[event.id];
+    if (!p || p === event.p || !game.players.includes(p)) return event;
+    const side = playerSide(game.sides, p, event.f);
+    if (event.a === "serve" && event.side !== side) return event;
+    return { ...event, originalPlayer: event.p, p, side };
+  }
+  return { ...game, groups: game.groups.map(group => ({ ...group, events: group.events.map(corrected) })) };
 }

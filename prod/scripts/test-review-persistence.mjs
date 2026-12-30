@@ -481,12 +481,14 @@ test("replay cache merges shared observations and rejects writes after deletion"
   await saveTracking(instanceId, window, people, new Map([[1, new Float32Array(36)]]));
   await saveTracking(instanceId, window, [], new Map([[2, new Float32Array(36)]]));
   await updateReplay(instanceId, "names", () => ({ A: "Ari" }));
+  await updateReplay(instanceId, "actionPlayers", () => ({ runId: "test", players: { "event:0": "B" } }));
   const saved = await readTracking(instanceId, window);
   assert.equal(saved.peaks.size, 2);
   assert.deepEqual(saved.people, people);
   assert.equal(await readTracking(instanceId, { ...window, start: 1 }), undefined);
   await deleteProject(id, instanceId);
   assert.equal(await readReplay(instanceId, "names"), undefined);
+  assert.equal(await readReplay(instanceId, "actionPlayers"), undefined);
   assert.equal(await readTracking(instanceId, window), undefined);
   await assert.rejects(updateReplay(instanceId, "result", () => ({})), /no longer available/);
 });

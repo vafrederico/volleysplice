@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { gunzipSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 
@@ -533,6 +534,7 @@ try {
       origin: "manual", ignorePreviousPoint: false }] } }, "pending-serve"), null);
   const panelReady = await openAnalysis(checked, "reviewed");
   assert.equal(button("Process video", panelReady).disabled, false);
+  assert.equal(button("Export deep analysis", panelReady), undefined);
   assert.equal(panelReady.nextElementSibling.classList.contains("td-clip-inspector"), true);
   // Restore a completed analysis with no source attached. A saved name
   // should reach the action, the statistics matrix and the timeline.
@@ -558,9 +560,112 @@ try {
   assert.match(restoredPanel.querySelector(".da-actions").textContent, /SetAri/);
   assert.match(restoredPanel.querySelector(".da-stats").textContent, /Ari/);
   assert.ok(document.querySelectorAll('.da-markers button[aria-label*="Ari"]').length >= 1);
+  const stats = restoredPanel.querySelector(".da-stats");
+  assert.deepEqual([...stats.querySelectorAll('[role="tab"]')].map(tab => tab.textContent),
+    ["Set pairs", "Kill rate", "Serving", "Passing"]);
+  assert.equal(stats.querySelector("summary").textContent, "Statistics");
+  assert.match(stats.textContent, /Setter ↓Attacker →1 pair/);
+  assert.match(stats.textContent, /same rally/);
+  const pair = stats.querySelector('[data-pairs="1"] button');
+  assert.match(pair.getAttribute("aria-label"), /Setter Ari → Attacker B/);
+  assert.ok(pair.parentElement.style.background.includes("--td-accent"));
+  await click("Kill rate", stats);
+  assert.ok(stats.querySelector('table[aria-label="Kill rate"]'));
+  await act(async () => button("Kill rate", stats).dispatchEvent(
+    new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+  assert.equal(stats.querySelector('[aria-selected="true"]').textContent, "Serving");
+  assert.equal(document.activeElement, button("Serving", stats));
+  await click("Passing", stats);
+  assert.deepEqual([...stats.querySelectorAll('[scope="colgroup"]')].map(th => th.textContent), ["Digs", "Receives"]);
+  const boxes = restoredPanel.querySelector('[role="group"][aria-label="Player boxes"]');
+  const visibility = boxes.querySelector(".da-suboptions select");
+  assert.deepEqual([...visibility.options].map(option => option.textContent),
+    ["Always", "Only during play", "Only during contact"]);
+  assert.equal(visibility.value, "play");
+  await act(async () => {
+    visibility.value = "always";
+    visibility.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await act(async () => boxes.querySelector("input").click());
+  assert.equal(boxes.querySelector(".da-suboptions"), null);
+  await act(async () => boxes.querySelector("input").click());
+  assert.equal(boxes.querySelector("select").value, "always");
   const trace = [...restoredPanel.querySelectorAll("label")].find(node => node.textContent === "Set traces");
   await act(async () => trace.querySelector("input").click());
-  assert.equal(restoredPanel.querySelectorAll(".da-filters select").length, 3);
+  assert.equal(trace.parentElement.querySelectorAll(".da-suboptions select").length, 3);
+  const markers = document.querySelectorAll(".rd-timeline-rail .da-markers button");
+  assert.ok(markers.length >= 2);
+  for (const tick of markers) {
+    assert.equal(tick.textContent, "");
+    assert.equal(tick.hasAttribute("title"), false);
+    assert.ok(tick.getAttribute("aria-label"));
+  }
+  const set = document.querySelector('.rd-rally-focus-rail .da-markers button[data-action="set"]');
+  const attack = document.querySelector('.rd-rally-focus-rail .da-markers button[data-action="attack"]');
+  assert.equal(set.textContent, "AriSet");
+  assert.equal(set.dataset.above, "false");
+  assert.equal(attack.dataset.above, set.dataset.above);
+  await act(async () => [...markers].find(tick => tick.dataset.action === "attack").click());
+  assert.equal(attack.getAttribute("aria-current"), "true");
+  await act(async () => set.click());
+  assert.equal(set.getAttribute("aria-current"), "true");
+  await click("Set pairs", stats);
+  const setterSelector = '.da-actions select[aria-label="Player for Set at 0:12.0"]';
+  const setter = restoredPanel.querySelector(setterSelector);
+  const row = setter.closest(".da-action-row");
+  assert.equal(row.querySelector(".da-action-undo"), null);
+  assert.deepEqual([...setter.options].map(o => o.textContent), ["Ari (A)", "B", "C", "D"]);
+  const serverSelect = restoredPanel.querySelector('.da-actions select[aria-label^="Player for Serve"]');
+  assert.equal(serverSelect.value.startsWith("?"), true);
+  assert.equal([...serverSelect.options].filter(o => o.disabled).length, 2);
+  async function assign(player) {
+    await act(async () => {
+      setter.value = player;
+      setter.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+  }
+  await assign("C");
+  assert.equal(row.dataset.side, "far");
+  assert.equal(set.textContent, "CSet");
+  assert.equal(set.dataset.above, "true");
+  assert.equal(set.getAttribute("aria-current"), "true");
+  assert.equal(attack.textContent, "BAttack");
+  assert.match(stats.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter C → Attacker B/);
+  await assign("D");
+  assert.match(row.querySelector(".da-action-undo").title, /restore Ari/);
+  const reopened = await openAnalysis(checked, "corrected", { ...review, projectInstanceId: instanceId });
+  for (let i = 0; i < 20 && !reopened.querySelector(setterSelector); i++)
+    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  const savedSetter = reopened.querySelector(setterSelector);
+  assert.equal(savedSetter.value, "D");
+  // A legacy result remains exportable without a source or a tracking cache.
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+  let downloaded;
+  try {
+    window.HTMLAnchorElement.prototype.click = function() {
+      downloaded = { name: this.download, bytes: fetch(this.href).then(response => response.arrayBuffer()) };
+    };
+    await click("Export deep analysis", reopened);
+    for (let i = 0; i < 50 && !downloaded; i++)
+      await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
+    assert.equal(downloaded.name, "deep-analysis.json.gz");
+    const json = gunzipSync(await downloaded.bytes).toString();
+    assert.ok(!json.includes(instanceId) && !json.includes(review.sourceName) && !json.includes(review.projectId));
+    const exported = JSON.parse(json);
+    assert.equal(exported.inference, null);
+    assert.equal(exported.playerObservations2Hz, null);
+    assert.equal(exported.rawActions[0].frame, null);
+    assert.equal(exported.rawActions[0].time, 12);
+    assert.equal(exported.rawActions[0].actor, "A");
+    assert.equal(exported.names.A, "Ari");
+    assert.equal(exported.rallies[0].actions.find(e => e.action === "set").actor, "D");
+    assert.equal(exported.statistics.byPlayer.D.setsTo.B, 1);
+  } finally { window.HTMLAnchorElement.prototype.click = originalClick; }
+  await act(async () => reopened.querySelector(".da-action-undo").click());
+  assert.equal(savedSetter.value, "A");
+  assert.equal(reopened.querySelector(".da-action-undo"), null);
+  assert.match(reopened.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter Ari → Attacker B/);
+  assert.deepEqual((await store.readReplay(instanceId, "actionPlayers")).players, {});
   const detached = await openAnalysis(checked, "disconnected", review);
   assert.equal(button("Process video", detached).disabled, true);
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");

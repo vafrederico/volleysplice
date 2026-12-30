@@ -44,7 +44,7 @@ export function reviewedPlan(state: Review): ReplayPlan | null {
     const previous = reviewed[i - 1];
     const countsPrevious = !!previous && previous.serves.length === 1 && point?.status === "counted";
     if (previous && marker.ignorePreviousPoint && !reviewed[i].serves.length) previous.replayed = true;
-    reviewed[i].serves.push({ time: marker.timestamp, side: marker.side, countsPrevious });
+    reviewed[i].serves.push({ id: marker.id, time: marker.timestamp, side: marker.side, countsPrevious });
   }
   return { start: state.gameStart, end: state.gameEnd, rallies: reviewed, switches };
 }

@@ -8,6 +8,7 @@
   const urls = new Map(inventory.files.map(([path, hash]) => [new URL(path, root).href, hash]));
   const entry = new URL("index.html", root).href;
   const complete = new URL(".offline-complete", root).href;
+  const ready = { ready: true, version: inventory.version };
   const listeners = new Set();
   let saving;
 
@@ -34,8 +35,14 @@
       if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("") === expected)
         return response;
     }
-    throw new Error("Offline files changed during download.");
+    // A deployment can replace the entry page and remove fingerprinted
+    // scripts while this tab is open. Static hosts may return HTML with 200.
+    if (!localOnly && (url === entry || url.startsWith(new URL("assets/", root).href)))
+      throw new BuildChanged();
+    throw new Error("Offline files failed verification.");
   }
+
+  class BuildChanged extends Error {}
 
   async function save(localOnly) {
     const cache = await caches.open(cacheName);
@@ -50,9 +57,10 @@
       }
     }
     const workers = await Promise.allSettled([copy(), copy(), copy()]);
-    if (workers.some(w => w.status === "rejected")) {
+    const failure = workers.find(w => w.status === "rejected");
+    if (failure) {
       await caches.delete(cacheName);
-      throw new Error("Could not save the offline app.");
+      throw failure.reason;
     }
     await cache.put(complete, new Response("ready"));
     for (const name of await caches.keys()) {
@@ -65,15 +73,18 @@
     if (!port || event.data?.protocol !== "volleysplice-offline") return;
     event.waitUntil((async () => {
       try {
-        if (await hasAllFiles()) return port.postMessage({ ready: true });
+        if (event.data.clientAsset && !urls.has(event.data.clientAsset))
+          return port.postMessage({ changed: true });
+        if (await hasAllFiles()) return port.postMessage(ready);
         if (event.data.save || event.data.localOnly) {
           listeners.add(port);
           saving ??= save(!event.data.save).finally(() => { saving = undefined; });
           await saving;
-          port.postMessage({ ready: true });
+          port.postMessage(ready);
         } else port.postMessage({ ready: false });
-      } catch {
-        port.postMessage(event.data.localOnly ? { ready: false } : { error: true });
+      } catch (error) {
+        if (error instanceof BuildChanged) port.postMessage({ changed: true });
+        else port.postMessage(event.data.localOnly ? { ready: false } : { error: true });
       } finally {
         listeners.delete(port);
         port.close();

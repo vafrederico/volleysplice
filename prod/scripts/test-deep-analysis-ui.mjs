@@ -1,12 +1,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestServer } from "./ui-test-server.mjs";
-import { boxesAt, automaticRoster, applyReview, modelData, missingBallTicks } from "../src/lib/on-device/replay.ts";
+import { boxesAt, automaticRoster, applyReview, modelData, missingBallTicks, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
 import { ballPeaks } from "../src/lib/on-device/replay-ball.ts";
 import { decodeBatch } from "../src/lib/on-device/replay-pose.ts";
+import { placeMarkers } from "../src/designs/taste/replay-markers.ts";
+import { gunzipSync } from "node:zlib";
+import { compareReplay } from "./replay-parity.mjs";
+
+test("rally labels follow teams through switches and stay apart even on a narrow rail", () => {
+  const roster = ["A", "B", "?1"];
+  const lineup = ["A", "B", "A", "C", "D", "?2", "B", "A", "?1", "C", "D", "C", "A", "B", "C"];
+  const markers = [0, .05, .07, .12, .25, .26, .27, .28, .3, .49, .5, .75, .97, .99, 1]
+    .map((ratio, i) => ({
+      ratio, player: i % 3 === 0 ? "Long player name" : lineup[i], action: i % 2 ? "Pass" : "Attack",
+      event: { p: lineup[i], side: roster.includes(lineup[i]) === (ratio < .5) ? "near" : "far" },
+    }));
+  for (const width of [190, 300, 780]) {
+    const { placements, depth } = placeMarkers(markers, width, roster);
+    assert.ok(depth > 1);
+    const edges = new Map();
+    placements.forEach(({ above, lane, size, offset }, i) => {
+      assert.equal(above, ["C", "D", "?2"].includes(lineup[i]));
+      const stem = markers[i].ratio * width;
+      const left = stem + offset;
+      const right = left + size;
+      assert.ok(left >= 0 && right <= width && left <= stem && right >= stem);
+      const key = above + "/" + lane;
+      if (edges.has(key)) assert.ok(left >= edges.get(key) + 4);
+      edges.set(key, right);
+    });
+  }
+});
 
 const server = await createTestServer();
 const { reviewedPlan, summarize, playerName } = await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
+const { comparisonFile } = await server.ssrLoadModule("/src/designs/taste/replay-export.ts");
 await server.close();
 
 function review() {
@@ -76,7 +105,7 @@ test("reuses the contact stream across review edits without leaking removed cont
     [150,"B","pass"], [271,"D","serve"], [290,"C","block"], [290,"A","attack"]]);
   assert.deepEqual(game.groups[0].events.map(e => [e.f,e.p,e.a]), [[1,"A","serve"], [70/30,"B","set"]]);
   assert.deepEqual(game.groups[1].events.map(e => e.p), ["?1","C","A"]);
-  assert.equal(game.frames.has(50), false);
+  assert.deepEqual(boxesAt(game, 5, "play"), []);
   assert.equal(game.groups[1].events[1].side, "near");
   plan.rallies[0].serves = [];
   assert.deepEqual(fixture(plan, new Map(), [[31,"B","serve"]]).groups[0].events, []);
@@ -85,9 +114,50 @@ test("reuses the contact stream across review edits without leaking removed cont
 test("a retimed serve can identify a reviewed server without extending the rally", () => {
   const plan = reviewedPlan(review());
   const game = fixture(plan, new Map(), [[26,"B","serve"], [27,"A","pass"], [31,"D","serve"]]);
-  assert.deepEqual(game.groups[0].events, [{ f: 1, side: "near", p: "B", a: "serve", rally: "r0" }]);
+  assert.deepEqual(game.groups[0].events, [{ id: "serve:s0", predictionIndex: 0,
+    f: 1, side: "near", p: "B", a: "serve", rally: "r0" }]);
   assert.equal(game.groups[0].start, 1);
-  assert.equal(game.frames.has(9), false);
+  assert.deepEqual(boxesAt(game, .9, "play"), []);
+});
+
+test("player boxes can follow the full game, kept play or the corrected contact alone", () => {
+  const game = fixture(reviewedPlan(review()), new Map(), [[60,"A","pass"]]);
+  for (let tick = 0; tick < 180; tick++) game.tracks.set([420,200,500,390,.95], tick * 20 + 5);
+  const visible = (time, mode, replay = game) => boxesAt(replay, time, mode).map(box => box.p);
+  for (const time of [.9, 4, 5, 8.5]) {
+    assert.deepEqual(visible(time, "always"), ["A","B"]);
+    assert.deepEqual(visible(time, "play"), []);
+    assert.deepEqual(visible(time, "contact"), []);
+  }
+  assert.deepEqual(visible(2, "play"), ["A","B"]);
+  assert.deepEqual(visible(2.3, "contact"), ["A"]);
+  assert.deepEqual(visible(2.4, "contact"), []);
+  const pass = game.groups[0].events.find(e => e.a === "pass");
+  assert.deepEqual(visible(2, "contact", withPlayerOverrides(game, { [pass.id]: "B" })), ["B"]);
+  assert.deepEqual(visible(19, "always"), []);
+  game.tracks[51 * 20] = 270;
+  assert.ok(Math.abs(boxesAt(game, 5.05, "always")[0].left - 260) < .001);
+  game.tracks[90 * 20] = 350;
+  assert.equal(boxesAt(game, 8.94, "always")[0].left, 250);
+});
+
+test("action corrections follow the source contact and respect reviewed serving sides after switches", () => {
+  const plan = reviewedPlan(review());
+  const events = [[60,"A","pass"], [300,"C","set"], [330,"D","attack"]];
+  const original = fixture(plan, new Map(), events);
+  const [serve, set, attack] = original.groups[1].events;
+  const changes = { [serve.id]: "B", [set.id]: "A", [attack.id]: "invalid" };
+  const corrected = summarize(withPlayerOverrides(original, changes));
+  assert.deepEqual(corrected.groups[1].events.map(e => [e.p, e.side, e.originalPlayer]),
+    [["B","far","?1"], ["A","far","C"], ["D","near",undefined]]);
+  assert.equal(corrected.statSets[0].event.p, "A");
+  assert.equal(corrected.statSets[0].attack, attack);
+  assert.equal(set.p, "C");
+  assert.equal(serve.p, "?1");
+  plan.rallies.shift();
+  plan.rallies[0].serves[0].side = "near";
+  const regrouped = withPlayerOverrides(fixture(plan, new Map(), events), changes);
+  assert.deepEqual(regrouped.groups[0].events.map(e => e.p), ["?2", "A", "D"]);
 });
 
 test("low-confidence spectators do not promote a four-player team to sixes", () => {
@@ -104,8 +174,8 @@ test("reviewed serve and switch control team identity even without server identi
   const state = review();
   const plan = reviewedPlan(state);
   const game = fixture(plan);
-  assert.equal(boxesAt(game.frames, 1.1).find(b => b.p === "A").side, "near");
-  assert.equal(boxesAt(game.frames, 9).find(b => b.p === "A").side, "far");
+  assert.equal(boxesAt(game, 1.1, "play").find(b => b.p === "A").side, "near");
+  assert.equal(boxesAt(game, 9, "play").find(b => b.p === "A").side, "far");
   assert.equal(playerName({ A: "Ari" }, "A"), "Ari");
   assert.equal(playerName({ A: " " }, "A"), "A");
   assert.equal(playerName({}, game.groups[1].events[0].p), "Unknown");
@@ -156,6 +226,55 @@ test("ball path bridges brief gaps, preserves long gaps and never crosses a rall
   assert.equal(game.groups[0].ball[7], null);
   assert.equal(game.groups[0].events[0].p, "A");
   assert.equal(game.groups[1].ball[0], null);
+});
+
+test("comparison export preserves full tracking precision, model frames and reviewed outcomes separately", async () => {
+  const plan = reviewedPlan(review());
+  plan.start = .5;
+  plan.rallies[0].id = "private-rally";
+  plan.rallies[0].serves[0].id = "private-marker";
+  const observations = people();
+  const roster = automaticRoster(observations, plan, 30);
+  const events = [[12,"A","serve"], [45,"B","set"], [75,"A","attack"], [150,"B","pass"]];
+  const tracks = new Float32Array(175 * 4 * 5);
+  tracks.set([42.1,21,55,73,.98], 170 * 20 + 5);
+  const peaks = new Map();
+  for (const tick of [14, 13, 11, 10]) {
+    const row = new Float32Array(36);
+    row.set([280,270,.95]);
+    peaks.set(tick, row);
+  }
+  const data = modelData(roster, 30, .5, peaks, { events, tracks });
+  data.inference = { fps: 30, count: 525, roster, profile: { provider: "test" } };
+  const game = summarize(withPlayerOverrides(applyReview(plan, data), { "event:1": "A" }));
+  const file = await comparisonFile({ data, game, plan, names: { A: "Ari", Z: "unused" },
+    requestedTeamSize: 2, people: observations });
+  assert.equal(file.name, "deep-analysis.json.gz");
+  const json = gunzipSync(await file.arrayBuffer()).toString();
+  assert.doesNotMatch(json, /private-rally|private-marker|unused/);
+  const output = JSON.parse(json);
+  assert.deepEqual(output.inference.roster, roster);
+  assert.deepEqual(output.nearSideByTime, data.sides);
+  assert.deepEqual(output.playerObservations2Hz[0].descriptor, [...observations[0].descriptor]);
+  assert.equal(output.tracks.length, 175);
+  assert.equal(output.tracks[170].tick, 175);
+  assert.deepEqual(output.tracks[170].boxes[1], [...tracks.slice(3405,3410)]);
+  assert.deepEqual(output.ballPeaks.map(row => row.tick), [10,11,13,14]);
+  assert.deepEqual(output.ballPeaks[0].values, [...peaks.get(10)]);
+  const predicted = output.rawActions.map(({ frame, actor, action }) => [frame, actor, action]);
+  assert.deepEqual(predicted, events);
+  const tally = compareReplay(events, predicted, [[15,105]], 30, roster.sides);
+  assert.equal(tally.all.exactActionAndPlayer, 4);
+  assert.deepEqual(output.rallies[0].ball, game.groups[0].ball);
+  assert.equal(output.rallies[0].ball[2].filled, true);
+  assert.equal(output.rallies[0].actions[0].time, 1);
+  assert.equal(output.rallies[0].actions[0].rawActionIndex, 0);
+  assert.equal(output.rallies[0].actions[1].originalActor, "B");
+  assert.equal(output.rallies[0].actions[1].actor, "A");
+  assert.equal(output.rallies[0].actions[1].attackIndex, 2);
+  assert.equal(output.statistics.byPlayer.A.setsTo.A, 1);
+  assert.equal(output.statistics.total.passing.attempts, 0);
+  assert.equal(output.statistics.total.attacking.kills, 1);
 });
 
 test("ball heatmaps use pixel centers, 5x5 suppression and stable tied scores per frame", () => {

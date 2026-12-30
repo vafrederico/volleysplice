@@ -14,6 +14,7 @@ function path(group: Group, start: number, end: number) {
   return d;
 }
 const color = (side: string) => side === "near" ? "#36e0c3" : "#ffcf59";
+const pointStyle = (p: Point) => ({ left: p.x / 960 * 100 + "%", top: p.y / 540 * 100 + "%" });
 
 export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoElement | null> }) {
   const analysis = useReplay();
@@ -42,38 +43,40 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
   const time = frame !== undefined && !videoRef.current?.paused ? frame : analysis.time;
   const group = game.groups.find(g => time >= g.start && time < g.end);
   const ball = group?.ball[Math.round(time * 10) - group.first];
-  const boxes = options.boxes && group ? boxesAt(game.frames, time).filter(b => !options.contactOnly ||
-    group.events.some(e => e.p === b.p && Math.abs(e.f - time) <= .35)) : [];
-  return <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Deep analysis overlay">
-    {options.traces && game.sets.map(({ event, attack, group: rally }, i) => {
-      if (event.f > time || (options.side && options.side !== event.side) ||
-        (options.setter && options.setter !== event.p) ||
-        (options.attacker && options.attacker !== (attack?.p ?? "-"))) return null;
-      const next = rally.events[rally.events.indexOf(event) + 1];
-      const end = Math.min(time, next?.f ?? rally.end);
-      const dot = attack && attack.f <= time && rally.ball[Math.round(attack.f * 10) - rally.first];
-      const jump = () => seek(event.f - 2);
-      return <g key={i}>
-        <path d={path(rally, event.f, end)} fill="none" stroke={color(event.side)} strokeWidth="3" opacity=".85" />
-        {dot && <circle className="da-target" cx={dot.x} cy={dot.y} r="7" fill="#ff7058" stroke="#161a19" strokeWidth="2"
-          role="button" tabIndex={0} aria-label={"Replay set by " + playerName(names, event.p)}
-          onClick={jump} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); jump(); } }} />}
-      </g>;
-    })}
-    {boxes.map(b => {
-      const text = playerName(names, b.p);
-      const width = Math.min(220, 16 + text.length * 11);
-      const x = Math.min(960 - width, b.left), y = Math.max(0, b.top - 23);
-      return <g key={b.p}>
-        <rect x={b.left} y={b.top} width={b.right-b.left} height={b.bottom-b.top} fill="none" stroke={color(b.side)} strokeWidth="2" />
-        <rect x={x} y={y} width={width} height="23" rx="3" fill={color(b.side)} />
-        <text x={x + 6} y={y + 17} fill="#102120" fontSize="18" fontWeight="700">{text.length > 18 ? text.slice(0,17) + "…" : text}</text>
-      </g>;
-    })}
-    {options.ball && group && <>
-      <path d={path(group, time - .5, time)} fill="none" stroke="white" strokeWidth="3" opacity=".85" />
-      {ball && <circle cx={ball.x} cy={ball.y} r="13" fill="none" stroke="white" strokeWidth="3"
-        strokeDasharray={ball.filled ? "5 4" : undefined} />}
-    </>}
-  </svg>;
+  const boxes = options.boxes ? boxesAt(game, time, options.boxVisibility) : [];
+  const traces = options.traces ? game.sets.filter(({ event, attack }) =>
+    event.f <= time && (!options.side || options.side === event.side) &&
+    (!options.setter || options.setter === event.p) &&
+    (!options.attacker || options.attacker === (attack?.p ?? "-"))) : [];
+  return <>
+    <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Deep analysis overlay">
+      {traces.map(({ event, group: rally }, i) => {
+        const next = rally.events[rally.events.indexOf(event) + 1];
+        const end = Math.min(time, next?.f ?? rally.end);
+        return <path key={i} d={path(rally, event.f, end)} fill="none" stroke={color(event.side)}
+          strokeWidth="1.25" vectorEffect="non-scaling-stroke" opacity=".8" />;
+      })}
+      {boxes.map(b => <rect key={b.p} x={b.left} y={b.top} width={b.right-b.left} height={b.bottom-b.top}
+        fill="none" stroke={color(b.side)} strokeWidth="1" vectorEffect="non-scaling-stroke" />)}
+      {options.ball && group && <path d={path(group, time - .5, time)} fill="none" stroke="white"
+        strokeWidth="1.5" vectorEffect="non-scaling-stroke" opacity=".85" />}
+    </svg>
+    <div className="da-overlay da-detail-layer">
+      <div className="da-detail-frame">
+        {traces.map(({ event, attack, group: rally }, i) => {
+          const dot = attack && attack.f <= time && rally.ball[Math.round(attack.f * 10) - rally.first];
+          return dot && <button key={i} type="button" className="da-target" style={pointStyle(dot)}
+            aria-label={"Replay set by " + playerName(names, event.p)} onClick={() => seek(event.f - 2)} />;
+        })}
+        {options.ball && ball && <i className="da-ball" data-filled={ball.filled || undefined} style={pointStyle(ball)} />}
+        {boxes.map(b => <span key={b.p} style={{
+          background: color(b.side),
+          top: `max(0px, calc(${b.top / 540 * 100}% - var(--tag-height)))`,
+          ...(b.left > 720
+            ? { right: Math.max(0, 1 - b.right / 960) * 100 + "%" }
+            : { left: Math.max(0, b.left / 960) * 100 + "%" }),
+        }}>{playerName(names, b.p)}</span>)}
+      </div>
+    </div>
+  </>;
 }

@@ -13,11 +13,16 @@
 .da-content p[role="alert"] { color: var(--td-ink); }
 .da-content progress { width: 100%; accent-color: var(--td-accent); }
 .da-panel label { display: flex; gap: 6px; align-items: center; min-width: 0; font-size: 12px; }
-.da-toggles { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.da-toggles { display: grid; }
+.da-toggles > div { padding: 7px 0; border-top: 1px solid var(--td-line); }
+.da-toggles > div:last-child { border-bottom: 1px solid var(--td-line); }
+.da-toggles label { cursor: pointer; min-height: 22px; }
+.da-toggles > div > label { font-weight: 700; }
 .da-toggles input { margin: 0; accent-color: var(--td-accent); }
-.da-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.da-filters label:only-child { grid-column: 1 / -1; }
-.da-filters label { flex-direction: column; align-items: stretch; }
+.da-suboptions { margin: 5px 0 2px 6px; padding-left: 13px; border-left: 2px solid var(--td-line); }
+.da-filters { display: grid; gap: 6px; }
+.da-filters label { display: grid; grid-template-columns: 65px minmax(0, 1fr); }
+.da-filters label:only-child { grid-template-columns: auto minmax(0, 1fr); }
 .da-panel select, .da-names input, .da-content > button:not(.td-primary-button) {
   min-width: 0;
   border: 1px solid var(--td-line);
@@ -29,51 +34,188 @@
 }
 .da-names label { margin-top: 6px; }
 .da-names input { flex: 1; }
-.da-stats > label { font-weight: 750; justify-content: space-between; }
-.da-scroll, .da-actions { max-height: 200px; overflow: auto; margin: 6px 0; overscroll-behavior: contain; }
-.da-scroll table { width: 100%; border-spacing: 0; text-align: right; font-size: 12px; white-space: nowrap; }
-.da-scroll th, .da-scroll td { padding: 3px; border-bottom: 1px solid var(--td-line); }
-.da-scroll th:first-child { position: sticky; left: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; text-align: left; background: var(--td-panel); }
-.da-scroll thead { position: sticky; top: 0; z-index: 1; background: var(--td-panel); }
-.da-scroll button, .da-actions button { border: 0; background: transparent; color: inherit; font: inherit; padding: 4px; }
-.da-scroll button { min-width: 26px; text-align: right; font-weight: 700; }
+.da-stats { min-width: 0; border-block: 1px solid var(--td-line); padding: 10px 0; }
+.da-stats > summary { font-size: 13px; }
+.da-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 9px 0; padding: 3px; background: var(--td-panel-2); border-radius: var(--td-button-radius); }
+.da-tabs button { min-width: 0; min-height: 28px; padding: 3px 1px; color: var(--td-muted); border: 0; border-radius: 4px; background: transparent; font-size: 11px; font-weight: 700; }
+.da-tabs button:hover { color: var(--td-ink); }
+.da-tabs button[aria-selected="true"] { background: var(--td-accent); color: var(--td-accent-ink); }
+.da-pair-key { display: flex; align-items: center; gap: 12px; margin: 10px 0 5px; }
+.da-pair-key span { color: var(--td-muted); margin-left: auto; }
+.da-scroll, .da-actions { max-height: 200px; overflow: auto; margin: 6px 0; overscroll-behavior: contain; scrollbar-width: thin; }
+.da-scroll { max-height: 330px; scroll-padding: 48px 34px 32px 54px; }
+.da-scroll table { width: 100%; border-spacing: 0; font-size: 11px; text-align: right; line-height: 1.25; }
+.da-scroll th, .da-scroll td { padding: 4px 2px; border-bottom: 1px solid var(--td-line); background: var(--td-panel); }
+.da-scroll th[scope="row"], .da-scroll thead tr:first-child > th:first-child { position: sticky; left: 0; z-index: 1; text-align: left; }
+.da-scroll th[scope="row"] span { display: block; max-width: 64px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.da-scroll thead, .da-scroll tfoot { position: sticky; z-index: 2; }
+.da-scroll thead { top: 0; }
+.da-scroll tfoot { bottom: 0; font-weight: 800; }
+.da-scroll tfoot > tr > *, .da-scroll:not([data-matrix]) thead th { background: var(--td-panel-2); }
+.da-scroll button, .da-actions button { border: 0; background: transparent; color: inherit; font: inherit; padding: 2px; }
+.da-scroll button { display: block; width: 100%; min-height: 22px; text-align: inherit; padding: 0; }
 .da-scroll th button { text-decoration: underline dotted; text-underline-offset: 3px; }
-.da-scroll small { display: block; color: var(--td-muted); }
-.da-scroll tfoot { font-weight: bold; }
+.da-scroll td button:hover { text-decoration: underline; }
+.da-scroll button:focus-visible { outline-offset: -1px; outline-width: 2px; }
+.da-scroll small { display: block; color: var(--td-muted); font-size: 10px; }
+.da-scroll[data-passing] th[scope="colgroup"] { text-align: center; border-bottom: 0; }
+.da-scroll[data-passing] :is(th[scope="colgroup"], td:nth-child(3), td:nth-child(5), thead tr:nth-child(2) th:nth-child(odd)) { border-left: 1px solid var(--td-line); }
+.da-scroll[data-matrix] table { text-align: center; border-spacing: 2px; }
+.da-scroll[data-matrix] td, .da-scroll[data-matrix] th { padding: 1px; height: 25px; border: 0; }
+.da-scroll[data-matrix] th button { min-width: 21px; max-width: 56px; margin: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.da-scroll[data-matrix] td[data-pairs] { border-radius: 3px; font-weight: 800; font-size: 12px; }
+.da-scroll[data-matrix] td[data-pairs="0"] { font-weight: 500; color: var(--td-muted); background: var(--td-panel-2); }
+.da-scroll[data-matrix] tr > :last-child { position: sticky; right: 0; font-weight: 800; }
+.da-scroll[data-matrix] tbody td:last-child { background: color-mix(in srgb, var(--td-accent) 12%, var(--td-panel)); }
+.da-scroll[data-matrix] tfoot tr > * { background: color-mix(in srgb, var(--td-alert) 12%, var(--td-panel)); }
 .da-actions { position: relative; }
 .da-actions small { display: block; font-size: 11px; color: var(--td-muted); margin: 6px 0; }
-.da-actions button { width: 100%; display: grid; gap: 6px; grid-template-columns: auto auto minmax(0, 1fr) auto; padding: 7px 3px; text-align: left; }
-.da-actions b { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.da-actions button span:last-child { color: var(--td-muted); }
-.da-actions button[aria-current] { background: color-mix(in srgb, var(--td-accent) 24%, var(--td-panel)); }
-.da-scroll button:hover, .da-actions button:hover { background: var(--td-panel-2); }
+.da-action-row { position: relative; display: flex; align-items: center; gap: 3px; padding: 2px 3px; }
+.da-action-row > span { margin-left: auto; color: var(--td-muted); }
+.da-action-row .da-action-seek { display: flex; gap: 6px; padding: 0; white-space: nowrap; }
+.da-action-seek::after { content: ""; position: absolute; inset: 0; }
+.da-panel .da-action-player, .da-action-row .da-action-undo {
+  position: relative;
+  gap: 3px;
+  border-radius: 4px;
+  min-height: 28px;
+  padding: 0 4px;
+}
+.da-action-player b { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.da-action-player svg { flex: none; color: var(--td-muted); }
+.da-panel .da-action-player select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.da-action-player:focus-within { outline: 2px solid var(--td-ink); }
+.da-action-row .da-action-undo { display: grid; place-items: center; width: 28px; flex: none; }
+.da-scroll td:not([data-pairs]) button:hover, .da-action-row:hover { background: var(--td-panel-2); }
+.da-action-row[aria-current] { background: color-mix(in srgb, var(--td-accent) 24%, var(--td-panel)); }
+.da-action-player:hover, .da-action-undo:hover { background: var(--td-panel); }
 .da-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
-.da-overlay .da-target { pointer-events: auto; cursor: pointer; }
-.da-markers { position: relative; height: 36px; font-size: 10px; }
-.da-markers:empty { display: none; }
+/* Match the SVG's centered viewBox, keeping type and markers in screen pixels. */
+.da-detail-layer { container-type: size; display: grid; place-items: center; }
+.da-detail-frame { position: relative; width: min(100cqw, 1600cqh / 9); aspect-ratio: 16 / 9; }
+.da-detail-frame .da-target, .da-ball { position: absolute; translate: -50% -50%; border-radius: 50%; }
+.da-detail-frame .da-target {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+}
+.da-target::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ff7058; border: 1px solid #161a19; }
+.da-target:is(:hover, :focus-visible)::after { outline: 1px solid white; }
+.da-ball { width: 14px; height: 14px; border: 1.5px solid white; box-shadow: 0 0 1px #17201d; }
+.da-ball[data-filled] { border-style: dashed; }
+.da-detail-frame > span {
+  position: absolute;
+  --tag-height: 14px;
+  max-width: min(112px, 25%);
+  overflow: hidden;
+  padding: 0 4px;
+  border-radius: 3px 3px 0 0;
+  color: #14231f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: var(--tag-height);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.da-markers { position: relative; pointer-events: none; }
+/* Shared by the overview ticks, rally stems and player names. */
+.da-markers [data-action="serve"] { --da-action: #edc13f; }
+.da-markers [data-action="pass"] { --da-action: #65aff0; }
+.da-markers [data-action="set"] { --da-action: #38c7aa; }
+.da-markers [data-action="attack"] { --da-action: #f47b70; }
+.da-markers [data-action="block"] { --da-action: #ba98ef; }
+.da-markers [data-action="freeball"] { --da-action: #f69c48; }
 .da-markers button {
   position: absolute;
-  top: 0;
+  margin-left: -4px;
   width: 8px;
-  height: 100%;
-  transform: translateX(-50%);
+  min-height: 0;
   border: 0;
-  color: var(--td-ink);
-  background: transparent;
   padding: 0;
-  font-size: inherit;
+  background: transparent;
 }
-.da-markers button::before { display: block; width: 3px; height: 8px; background: #218980; content: ""; margin: 0 auto; position: absolute; top: 0; left: 3px; }
-.da-markers button[data-side="far"]::before { background: #c18c16; }
-.da-markers span { position: absolute; top: 9px; text-align: center; font-weight: 700; line-height: 1.2; white-space: nowrap; }
-.da-markers [aria-current] { z-index: 2; }
-.da-markers [aria-current] span { visibility: visible; color: var(--td-ink); background: var(--td-panel-2); }
-.da-markers small { display: block; overflow: hidden; max-width: 60px; text-overflow: ellipsis; font-size: inherit; font-weight: 500; }
-.da-markers [data-dense]:not([aria-current]) span { visibility: hidden; }
-.da-markers button:is(:hover,:focus-visible) { z-index: 8; }
-.da-markers button:is(:hover,:focus-visible) span { visibility: visible; background: var(--td-panel); }
-.da-markers button:is(:hover,:focus-visible) small { max-width: 112px; }
-.rd-rally-focus .da-markers { font-size: 10px; }
+/* The overview keeps the same height and editing targets with or without actions. */
+.rd-timeline-rail .da-markers { position: absolute; inset: 0; }
+.rd-timeline-rail .da-markers button {
+  top: 45px;
+  height: 12px;
+  width: 5px;
+  margin-left: -2.5px;
+  z-index: 4;
+  pointer-events: auto;
+}
+.rd-timeline-rail .da-markers button::before {
+  content: "";
+  position: absolute;
+  inset: 0 1px 1px;
+  background: var(--da-action);
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 .5px rgb(19 32 29 / 30%);
+}
+.rd-timeline-rail .da-markers button:is(:hover, :focus-visible, [aria-current])::before {
+  inset: 0;
+  box-shadow: 0 0 0 1px var(--td-ink);
+}
+
+/* Expand only the focused rally, keeping the core centered between teams. */
+.rd-rally-focus-rail:has(> .da-markers) { height: auto; }
+.rd-rally-focus-rail:has(> .da-markers) .rd-rally-focus-padding { top: calc(50% - 29px); }
+.rd-rally-focus-rail:has(> .da-markers) .rd-rally-focus-core { top: calc(50% - 16px); color: var(--td-accent-ink); }
+.rd-rally-focus-rail .da-markers button[data-above="true"] { bottom: calc(50% + 7px); }
+.rd-rally-focus-rail .da-markers button[data-above="false"] { top: calc(50% + 7px); }
+.rd-rally-focus-rail .da-markers button::before {
+  content: "";
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  background: linear-gradient(var(--da-action), var(--da-action)) center / 2px 100% no-repeat;
+  pointer-events: auto;
+}
+.rd-rally-focus-rail .da-markers button > span {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 4px 0 0;
+  overflow: hidden;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--da-action) 60%, var(--td-line));
+  background: var(--td-panel);
+  color: var(--td-ink);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.da-markers [data-above="true"] > span { bottom: 100%; }
+.da-markers [data-above="false"] > span { top: 100%; }
+.da-markers b {
+  align-self: stretch;
+  padding: 0 4px;
+  line-height: 16px;
+  font-weight: 800;
+  background: var(--da-action);
+  color: #14231f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rd-rally-focus-rail .da-markers button:is(:hover, :focus-visible, [aria-current]) > span {
+  z-index: 7;
+  border-color: var(--td-ink);
+  box-shadow: 0 0 0 1px var(--td-panel);
+}
+.rd-rally-focus-rail .da-markers button:focus-visible { outline: none; }
+.rd-rally-focus-rail .da-markers button:focus-visible > span { outline: 2px solid var(--td-ink); }
 @media (max-width: 600px) {
   .da-panel { padding: 14px; }
   .da-panel select, .da-names input { font-size: 16px; }

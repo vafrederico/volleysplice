@@ -10,8 +10,9 @@ import { readTracking } from "../src/lib/on-device/tracking-cache.ts";
 import { deleteProject, projectSource, putProject, readReplay, updateReplay } from "../src/lib/project-store.ts";
 
 const now = () => performance.now();
-const hash = async game => {
-  const input = JSON.stringify({ ...game, frames: [...game.frames] });
+const hash = async ({ tracks, ...game }) => {
+  const trackHash = await crypto.subtle.digest("SHA-256", tracks);
+  const input = JSON.stringify({ ...game, trackHash: Array.from(new Uint8Array(trackHash)) });
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)))).join(".");
 };
 

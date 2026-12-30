@@ -96,7 +96,38 @@ IndexedDB and are removed with the project. Keep/remove, boundary, serving-side
 and replay edits regroup existing observations. Changes to court switches, team
 size or the analysis window require another inference pass. Labels identify
 estimated player tracks and can be wrong when players cross or are occluded.
-Names and Replay results are excluded from exports and feedback files.
+In Actions, use the arrow beside a player's name to correct a single contact.
+For serves, choose a player on the reviewed serving side. Undo restores the
+original assignment. Corrections stay with the saved analysis on this device
+and reset when you run a new analysis. Names, corrections and Replay results
+are excluded from regular project exports and feedback files.
+
+### Temporary Rally Replay comparison export
+
+Under **Deep analysis → Actions**, select **Export deep analysis**. The browser
+saves `deep-analysis.json.gz` (plain JSON if gzip is unavailable). Keep this file
+private. It contains player names and cached appearance descriptors. It omits
+source media, filenames and project IDs. The export works without reconnecting
+the video and includes every player regardless of the overlay filters.
+
+- `rawActions` covers the whole analysis window before review. With a matching
+  inference window, map each row to `[frame, actor, action]` for `compareReplay`
+  in `scripts/replay-parity.mjs`. Model frames and roster anchors start at
+  `grid.originSeconds`. For a full-video reference, use
+  `Math.round(time * referenceFps)`. All times are absolute source seconds.
+- `inference` includes the frame rate, frame count, roster, identity anchors
+  and timing profile. Older results have null inference metadata and frame
+  indices. `nearSideByTime` lists the near players at each side change.
+- `tracks` contains 10 Hz box rows in `players` order, including between
+  rallies. A nonpositive confidence means no box. Divide absolute ticks by
+  10 for source seconds. `ballPeaks` stores flattened candidate triples in
+  descending confidence order. See `grid` for coordinate dimensions and
+  column order. `playerObservations2Hz` is null if its cache is unavailable.
+- `rallies` contains kept boundaries, reviewed serves, replay flags, action
+  assignments and outcomes. Each action references its zero-based
+  `rawActionIndex` when available. A set's `attackIndex` points into that
+  rally's actions. Ball paths start at `firstTick`, with null gaps and
+  `filled` on interpolated samples. `statistics` excludes replayed rallies.
 
 ## Testing
 

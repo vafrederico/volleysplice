@@ -44,6 +44,10 @@ export function supportsOpfsExport(): boolean {
 }
 
 export function downloadPreparedVideo({ file, fileName }: PreparedVideoExport): void {
+  downloadBlob(file, fileName);
+}
+
+export function downloadBlob(file: Blob, fileName: string): void {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;

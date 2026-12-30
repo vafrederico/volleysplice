@@ -1045,7 +1045,7 @@ export async function deleteProject(projectIdToDelete: string, expectedInstanceI
 }
 
 // Keep large observations out of project listings and routine draft saves.
-const replayKeys = ["tracking", "result", "names"] as const;
+const replayKeys = ["tracking", "result", "names", "actionPlayers"] as const;
 type ReplayKey = typeof replayKeys[number];
 
 export async function readReplay<T>(instance: string, key: ReplayKey): Promise<T | undefined> {

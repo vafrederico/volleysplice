@@ -1,18 +1,22 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ReadyDesignReview } from "../useDesignReview";
 import type { Prototype } from "./index";
-import { applyReview, type ReplayData } from "@/lib/on-device/replay";
+import { applyReview, playerSide, withPlayerOverrides, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
 import { readReplay, updateReplay } from "@/lib/project-store";
-import { trackingVersion } from "@/lib/on-device/tracking-cache";
+import { readTracking, trackingVersion } from "@/lib/on-device/tracking-cache";
+import { downloadBlob } from "@/lib/on-device/export-delivery";
+import { comparisonFile } from "./replay-export";
 import { actionLabel, clock, playerName, reviewedPlan, summarize, type Names } from "./replay-model";
 import { prepareAnalysisDownload } from "@/lib/offline-app";
 import { advanceReplayProgress, startReplayProgress, type ReplayStep } from "@/lib/on-device/replay-progress";
 import { ReplayProgress } from "./ReplayProgress";
+import { placeMarkers } from "./replay-markers";
 import { ReplayStats } from "./ReplayStats";
 import "./deep-analysis.css";
 
-type Saved = { key: string; data: ReplayData; size: number };
-const defaults = { boxes: true, ball: true, traces: false, contactOnly: false, side: "", setter: "", attacker: "" };
+type Saved = { key: string; data: ReplayData; size: number; runId?: string };
+type Overrides = { runId: string; players: Record<string, string> };
+const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility, side: "", setter: "", attacker: "" };
 function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const plan = useMemo(() => reviewedPlan(state), [state.provenance, state.reviewQueue, state.gameStart, state.gameEnd,
     state.activeScoreTracking]);
@@ -22,8 +26,11 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const [saved, setSaved] = useState<Saved>();
   const [loading, setLoading] = useState(true);
   const [names, setNames] = useState<Names>({});
+  const [overrides, setOverrides] = useState<Overrides>();
   const [options, setOptions] = useState(defaults);
   const [error, setError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [job, setJob] = useState<ReplayStep[]>();
   const [notice, setNotice] = useState("");
   const current = useRef<AbortController | null>(null);
@@ -33,12 +40,19 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     setLoading(true);
     setOptions(defaults);
     setNames({});
+    setOverrides(undefined);
     setSaved(undefined);
+    setExportError("");
     setSize(0);
     if (!instance) { setLoading(false); return; }
-    void Promise.all([readReplay<Saved>(instance, "result"), readReplay<Names>(instance, "names")])
-      .then(([result, labels]) => {
-        if (live) { setSaved(result); setSize(result?.size ?? 0); setNames(labels ?? {}); }
+    void Promise.all([readReplay<Saved>(instance, "result"), readReplay<Names>(instance, "names"),
+      readReplay<Overrides>(instance, "actionPlayers")])
+      .then(([result, labels, corrections]) => {
+        if (!live) return;
+        setSaved(result);
+        setSize(result?.size ?? 0);
+        setNames(labels ?? {});
+        setOverrides(corrections);
       }).catch(() => { if (live) setError("Local storage is unavailable. Results may only last until you close this page."); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
@@ -50,8 +64,27 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     return () => { current.current?.abort(); current.current = null; };
   }, [key, file]);
   // Boundary, keep/remove and scoring edits only regroup saved predictions.
-  const game = useMemo(() => plan && saved?.key === key
-    ? summarize(applyReview(plan, saved.data)) : undefined, [saved, key, plan]);
+  const reviewed = useMemo(() => plan && saved?.key === key
+    ? applyReview(plan, saved.data) : undefined, [saved, key, plan]);
+  // Previously saved results have no run ID. New runs can reuse the same
+  // settings while producing different contact indices.
+  const runId = saved?.runId ?? saved?.key;
+  const game = useMemo(() => reviewed && summarize(overrides && overrides.runId === runId
+    ? withPlayerOverrides(reviewed, overrides.players) : reviewed), [reviewed, overrides, runId]);
+
+  const correctPlayer = useCallback((event: Contact, player: string) => {
+    if (!runId) return;
+    const original = event.originalPlayer ?? event.p;
+    const edit = (previous?: Overrides): Overrides => {
+      const players = previous?.runId === runId ? { ...previous.players } : {};
+      if (player === original) delete players[event.id];
+      else players[event.id] = player;
+      return { runId, players };
+    };
+    setOverrides(edit);
+    if (instance) void updateReplay<Overrides>(instance, "actionPlayers", edit)
+      .catch(() => setError("Player corrections could not be saved on this device."));
+  }, [instance, runId]);
 
   async function run() {
     if (!plan || !file || current.current || loading) return;
@@ -73,7 +106,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
         if (!signal.aborted) setJob(previous => previous && advanceReplayProgress(previous, now, stage, progress, label));
       }, undefined, size || undefined);
       signal.throwIfAborted();
-      const next = { key, size, data: result };
+      const next = { key, size, data: result, runId: crypto.randomUUID() };
       const now = performance.now();
       setJob(previous => previous && advanceReplayProgress(previous, now, "save", 0.5));
       if (instance) await updateReplay(instance, "result", () => next).catch(() => {
@@ -93,7 +126,23 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  return { plan, game, size, setSize, names, rename, options, setOptions, error, job, run, loading, notice,
+  async function exportAnalysis() {
+    if (!plan || !game || !saved || exporting) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const cache = instance ? await readTracking(instance, plan).catch(() => undefined) : undefined;
+      const file = await comparisonFile({ data: saved.data, game, plan, names, requestedTeamSize: saved.size,
+        people: cache?.people });
+      downloadBlob(file, file.name);
+    } catch {
+      setExportError("Couldn’t prepare the Deep analysis export. Try again or free up browser memory.");
+    } finally {
+      setExporting(false);
+    }
+  }
+  return { plan, game, size, setSize, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
+    exportAnalysis, exporting, exportError,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
     seek: (time: number) => { state.setFinalPreview(false); state.setPlayhead(time); }, time: state.playhead };
 }
@@ -106,6 +155,36 @@ export function AnalysisProvider({ state, review, children }: { state: Prototype
   const value = useAnalysis(state, review);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
+
+const ActionPlayer = memo(function ActionPlayer({ event, players, sides, names, correctPlayer }: {
+  event: Contact;
+} & Pick<ReplayData, "players" | "sides"> & Pick<Analysis, "names" | "correctPlayer">) {
+  const original = event.originalPlayer ?? event.p;
+  const action = actionLabel[event.a] + " at " + clock(event.f);
+  const restore = "Undo player change for " + action + " — restore " + playerName(names, original);
+  return <>
+    <label className="da-action-player">
+      <b aria-hidden="true">{playerName(names, event.p)}</b>
+      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="m3 6 5 5 5-5" />
+      </svg>
+      <select aria-label={"Player for " + action} value={event.p} onChange={e => correctPlayer(event, e.target.value)}>
+        {original.startsWith("?") && <option value={original}>Unknown</option>}
+        {players.map(p => <option key={p} value={p}
+          disabled={event.a === "serve" && playerSide(sides, p, event.f) !== event.side}>
+          {playerName(names, p)}{playerName(names, p) !== p && " (" + p + ")"}
+        </option>)}
+      </select>
+    </label>
+    {event.originalPlayer && <button type="button" className="da-action-undo" title={restore} aria-label={restore}
+      onClick={() => correctPlayer(event, original)}>
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M6 2 2 6l4 4M2 6h8a4 4 0 0 1 0 8H8" />
+      </svg>
+    </button>}
+  </>;
+});
 
 function Actions({ analysis }: { analysis: Analysis }) {
   const { game, time, seek, names } = analysis;
@@ -126,10 +205,14 @@ function Actions({ analysis }: { analysis: Analysis }) {
       {!events.length && <p>No contacts detected in the kept rallies.</p>}
       {game!.groups.map((group, i) => <div key={i}>
         <small>Rally {i + 1} · {clock(group.start)}{group.replayed && " · Replay"}</small>
-        {group.events.map((e, j) => <button type="button" key={j} aria-current={events[active] === e || undefined}
-          onClick={() => seek(e.f)} data-side={e.side}>
-          <time>{clock(e.f)}</time><span>{actionLabel[e.a]}</span><b>{playerName(names, e.p)}</b><span>{e.side}</span>
-        </button>)}
+        {group.events.map(e => <div className="da-action-row" key={e.id} aria-current={events[active] === e || undefined}
+          data-side={e.side}>
+          <button type="button" className="da-action-seek" onClick={() => seek(e.f)}>
+            <time>{clock(e.f)}</time><span>{actionLabel[e.a]}</span>
+          </button>
+          <ActionPlayer event={e} names={names} players={game!.players} sides={game!.sides} correctPlayer={analysis.correctPlayer} />
+          <span>{e.side}</span>
+        </div>)}
       </div>)}
     </div>
   </section>;
@@ -137,7 +220,7 @@ function Actions({ analysis }: { analysis: Analysis }) {
 
 function Controls({ analysis }: { analysis: Analysis }) {
   const { game, options, names, rename, setOptions } = analysis;
-  const toggle = (key: "boxes" | "ball" | "traces" | "contactOnly", label: string) =>
+  const toggle = (key: "boxes" | "ball" | "traces", label: string) =>
     <label><input type="checkbox" checked={options[key]}
       onChange={e => setOptions({ ...options, [key]: e.target.checked })} />{label}</label>;
   const filter = (key: "setter" | "attacker", label: string) =>
@@ -148,15 +231,28 @@ function Controls({ analysis }: { analysis: Analysis }) {
     </select></label>;
   return <>
     <div className="da-toggles">
-      {toggle("boxes", "Player boxes")}{toggle("ball", "Ball trail")}{toggle("traces", "Set traces")}
-      {options.boxes && toggle("contactOnly", "Contact only")}
+      <div role="group" aria-label="Player boxes">
+        {toggle("boxes", "Player boxes")}
+        {options.boxes && <div className="da-suboptions da-filters">
+          <label>Show<select value={options.boxVisibility}
+            onChange={e => setOptions({ ...options, boxVisibility: e.target.value as BoxVisibility })}>
+            <option value="always">Always</option>
+            <option value="play">Only during play</option>
+            <option value="contact">Only during contact</option>
+          </select></label>
+        </div>}
+      </div>
+      <div>{toggle("ball", "Ball trail")}</div>
+      <div role="group" aria-label="Set traces">
+        {toggle("traces", "Set traces")}
+        {options.traces && <div className="da-suboptions da-filters">
+          <label>Side<select value={options.side} onChange={e => setOptions({ ...options, side: e.target.value })}>
+            <option value="">Both</option><option value="near">Near</option><option value="far">Far</option>
+          </select></label>
+          {filter("setter", "Setter")}{filter("attacker", "Attacker")}
+        </div>}
+      </div>
     </div>
-    {options.traces && <div className="da-filters">
-      <label>Side<select value={options.side} onChange={e => setOptions({ ...options, side: e.target.value })}>
-        <option value="">Both</option><option value="near">Near</option><option value="far">Far</option>
-      </select></label>
-      {filter("setter", "Setter")}{filter("attacker", "Attacker")}
-    </div>}
     <details className="da-names"><summary>Player names</summary>
       {game!.players.map(p => <label key={p}>{p}
         <input aria-label={"Name for player " + p} placeholder={"Player " + p} maxLength={32}
@@ -184,6 +280,11 @@ export function DeepAnalysis() {
         <Controls analysis={analysis} />
         <ReplayStats game={game} names={names} seek={seek} />
         <Actions analysis={analysis} />
+        <button type="button" disabled={analysis.exporting} onClick={analysis.exportAnalysis}>
+          {analysis.exporting ? "Preparing export…" : "Export deep analysis"}
+        </button>
+        {analysis.exportError ? <p role="alert">{analysis.exportError}</p> :
+          <p>For Rally Replay comparison. Includes player names and tracking data. Video and audio stay out of the file.</p>}
       </> : job ? <>
         <ReplayProgress steps={job} duration={plan.end - plan.start} />
         <button type="button" disabled={job.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
@@ -199,36 +300,41 @@ export function DeepAnalysis() {
   </details>;
 }
 
-export function ActionMarkers({ start, end }: { start: number; end: number }) {
+export function ActionMarkers({ start, end, rallyId }: { start: number; end: number; rallyId?: string }) {
   const analysis = useReplay();
   const rail = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const game = analysis?.game;
-  useEffect(() => {
-    if (!rail.current || typeof ResizeObserver === "undefined") return;
+  const names = analysis?.names;
+  const markers = useMemo(() => game && names && end > start
+    ? game.events.filter(e => e.f >= start && e.f < end && (!rallyId || e.rally === rallyId)).map(e => ({
+      event: e, ratio: (e.f - start) / (end - start), player: playerName(names, e.p), action: actionLabel[e.a],
+    })) : [], [game, names, start, end, rallyId]);
+  const labeled = !!rallyId && markers.length > 0;
+  useLayoutEffect(() => {
+    if (!labeled || !rail.current) return;
+    setWidth(rail.current.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(rail.current);
     return () => observer.disconnect();
-  }, [game]);
-  const events = useMemo(() => game?.events.filter(e => e.f >= start && e.f < end) ?? [], [game, start, end]);
-  if (!analysis || !game) return null;
-  const { names, seek, time } = analysis;
-  let lastEdge = -Infinity;
-  return <div ref={rail} className="da-markers" role="group" aria-label="Action markers">
-    {events.map((e,i) => {
-      const label = actionLabel[e.a], name = playerName(names, e.p);
-      const title = label + " · " + name + " · " + e.side + " · " + clock(e.f);
-      const ratio = (e.f - start) / (end - start);
-      const size = Math.min(64, Math.max(label.length, name.length) * 6 + 6);
-      const x = width * ratio;
-      const left = Math.max(0, Math.min(width - size, x - size / 2));
-      const dense = left < lastEdge;
-      if (!dense) lastEdge = left + size;
-      const active = time >= e.f && time < Math.min(e.f + 1, events[i + 1]?.f ?? end);
-      return <button key={i} type="button" title={title} aria-label={title} data-side={e.side}
-        style={{ left: ratio * 100 + "%" }} aria-current={active || undefined}
-        data-dense={dense || undefined} onClick={() => seek(e.f)}>
-        <span style={{ left: 4 + left - x, width: size }}>{label}<small>{name}</small></span>
+  }, [labeled]);
+  const layout = useMemo(() => labeled && game ? placeMarkers(markers, width || 300, game.sides[0][1]) : null,
+    [markers, width, labeled, game]);
+  if (!analysis || !markers.length) return null;
+  const { seek, time } = analysis;
+  return <div ref={rail} className="da-markers" role="group" aria-label="Action markers"
+    style={layout ? { height: 40 + layout.depth * 42 } : undefined}>
+    {markers.map(({ event: e, ratio, player, action }, i) => {
+      const label = layout?.placements[i];
+      const title = action + " · " + player + " · " + e.side + " · " + clock(e.f);
+      const active = time >= e.f && time < Math.min(e.f + 1, markers[i + 1]?.event.f ?? end);
+      return <button key={i} type="button" title={label ? title : undefined} aria-label={title} data-action={e.a}
+        style={{ left: ratio * 100 + "%", height: label ? 13 + label.lane * 21 : undefined }}
+        data-above={label?.above} aria-current={active || undefined}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => { event.stopPropagation(); seek(e.f); }}>
+        {label && <span style={{ left: 4 + label.offset, width: label.size }}><b>{player}</b>{action}</span>}
       </button>;
     })}
   </div>;

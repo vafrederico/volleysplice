@@ -27,6 +27,7 @@ import {
   type EditableCut,
 } from "@/lib/cut-draft";
 import { AnalysisProvider, DeepAnalysis, ActionMarkers } from "./DeepAnalysis";
+import { downloadBlob } from "@/lib/on-device/export-delivery";
 import { ReplayOverlay } from "./ReplayOverlay";
 import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
 import { timelinesHaveMatchingDuration } from "@/lib/on-device/export-math";
@@ -1446,15 +1447,6 @@ function usePrototype(
     }
   }
 
-  function downloadBlob(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-
   async function prepareExport() {
     if (exportKind === "xml" || exportKind === "fcpxml") {
       if (readingTimeline) return;
@@ -2185,8 +2177,8 @@ function RallyFocusTimeline({ state, clip }: { state: Prototype; clip: Clip }) {
         <span className="rd-rally-focus-padding" data-included={state.effectiveKeptIds.has(clip.id) || undefined} style={position(cut.keepStart, cut.keepEnd)} />
         <span className="rd-rally-focus-core" data-included={state.effectiveKeptIds.has(clip.id) || undefined} style={position(cut.coreStart, cut.coreEnd)}><small>{clip.origin === "manual" ? "ADDED RALLY" : "RALLY"}</small></span>
         {state.playhead >= start && state.playhead <= end && <span className="rd-rally-focus-playhead" style={{ left: `${timelinePercent(state.playhead - start, windowDuration)}%` }} />}
+        <ActionMarkers start={start} end={end} rallyId={clip.id} />
       </div>
-      <ActionMarkers start={start} end={end} />
       <div className="rd-rally-focus-key"><span>Padding</span><span>Rally core</span><em>Click or drag to seek</em></div>
     </section>
   );
@@ -2882,7 +2874,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
           onPointerCancel={cancelSeek}
           onLostPointerCapture={cancelSeek}
           onClickCapture={(event) => {
-            if (Date.now() > suppressClickUntilRef.current) return;
+            if ((event.target as Element).closest(".da-markers") || Date.now() > suppressClickUntilRef.current) return;
             event.preventDefault();
             event.stopPropagation();
             suppressClickUntilRef.current = 0;
@@ -2978,8 +2970,8 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
           ))}
           {state.selected && inRow((state.selected.start + state.selected.end) / 2) && <span className="rw-list-marker" role="img" aria-label="Selected rally location" data-rally-location={state.selected.id} style={{ left: `${timelinePercent((state.selected.start + state.selected.end) / 2 - start, duration)}%` }} />}
           {playheadInRow && <span className="rd-timeline-playhead" style={{ left: `${timelinePercent(state.playhead - start, duration)}%` }} />}
+          <ActionMarkers start={start} end={end} />
         </div>
-        <ActionMarkers start={start} end={end} />
         <div className="rd-timeline-times"><span>{formatTime(start)}</span><span>{formatTime((start + end) / 2)}</span><span>{formatTime(end)}</span></div>
       </div>
     );

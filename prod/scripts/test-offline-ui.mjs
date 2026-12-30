@@ -7,10 +7,10 @@ import { runInNewContext } from "node:vm";
 const scope = "https://example.invalid/app/";
 const source = await readFile(new URL("offline-worker.js", import.meta.url), "utf8");
 
-function fixture() {
+function fixture(script = "assets/worker.js") {
   const handlers = {};
   const storage = new Map();
-  const files = ["index.html", "assets/worker.js", "runtime/model.onnx"].map(path => [
+  const files = ["index.html", script, "runtime/model.onnx"].map(path => [
     path, createHash("sha256").update(scope + path).digest("hex"),
   ]);
   const network = { online: true, corrupt: false, cached: false, requests: 0 };
@@ -26,6 +26,8 @@ function fixture() {
         if (!network.online) throw new Error("Offline");
       }
       const url = input.url ?? input;
+      if (network.htmlFallback && url.endsWith(".js"))
+        return new Response("<html>New build</html>", { headers: { "Content-Type": "text/html" } });
       return new Response(network.corrupt && url.endsWith(".onnx") ? "invalid" : url);
     },
     caches: {
@@ -88,6 +90,13 @@ test("corrupt offline assets cannot mark the installation complete", async () =>
   assert.equal((await message(true)).ready, true);
 });
 
+test("a 200 HTML fallback for a removed script reports a changed build and never completes the cache", async () => {
+  const { message, network, storage } = fixture();
+  network.htmlFallback = true;
+  assert.deepEqual({ ...await message(true) }, { changed: true });
+  assert.equal(storage.size, 0);
+});
+
 test("a local probe can install from HTTP cache without downloading any missing files", async () => {
   const { message, network, storage } = fixture();
   assert.equal((await message(false, true)).ready, false);
@@ -104,7 +113,13 @@ test("a local probe can install from HTTP cache without downloading any missing 
 
 test("Deep Analysis requires consent and a verified download before returning ready", async t => {
   const { createTestServer } = await import("./ui-test-server.mjs");
-  const server = await createTestServer();
+  const server = await createTestServer({ plugins: [{
+    name: "simulate-built-module-url",
+    transform(code, id) {
+      if (id.endsWith("/offline-app.ts"))
+        return code.replace("import.meta.url", JSON.stringify(scope + "assets/worker.js"));
+    },
+  }] });
   t.after(() => server.close());
   const { prepareAnalysisDownload } = await server.ssrLoadModule("/src/lib/offline-app.ts");
   const { handlers, network } = fixture();
@@ -115,7 +130,16 @@ test("Deep Analysis requires consent and a verified download before returning re
     addEventListener() {}, removeEventListener() {},
     postMessage(data, ports) { handlers.message({ data, ports, waitUntil() {} }); },
   };
-  const serviceWorker = { getRegistration: async () => ({ active: worker }) };
+  const stale = fixture("assets/old.js");
+  const oldWorker = { ...worker,
+    postMessage(data, ports) { stale.handlers.message({ data, ports, waitUntil() {} }); },
+  };
+  let updates = 0;
+  const registration = {
+    active: oldWorker,
+    async update() { updates++; this.active = worker; return this; },
+  };
+  const serviceWorker = { getRegistration: async () => registration };
   const confirm = text => { prompts.push(text); return accepted; };
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", {
@@ -129,6 +153,8 @@ test("Deep Analysis requires consent and a verified download before returning re
   });
   const check = () => prepareAnalysisDownload(new AbortController().signal, value => notices.push(value));
   assert.equal(await check(), false);
+  assert.equal(updates, 1);
+  assert.equal(stale.network.requests, 0);
   assert.equal(network.requests, 0);
   assert.match(prompts[0], /models and dependencies.*100 MB/s);
   assert.doesNotMatch(prompts[0], /\bapp\b/i);
@@ -141,7 +167,17 @@ test("Deep Analysis requires consent and a verified download before returning re
   const requests = network.requests;
   assert.equal(prompts.length, 3);
   network.online = false;
+  const beforeOffline = updates;
   assert.equal(await check(), true);
+  assert.equal(updates, beforeOffline);
   assert.equal(prompts.length, 3);
   assert.equal(network.requests, requests);
+
+  // The open tab itself is stale. Never download a different build or
+  // silently reload a tab that may still have a local video attached.
+  registration.active = oldWorker;
+  registration.update = async () => registration;
+  await assert.rejects(check(), /Refresh this tab/);
+  assert.equal(prompts.length, 3);
+  assert.equal(stale.network.requests, 0);
 });

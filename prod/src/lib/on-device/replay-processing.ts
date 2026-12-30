@@ -60,7 +60,9 @@ export async function processReplay(file: File, instance: string | undefined, pl
       if (instance) await saveTracking(instance, window, people, peaks)
         .catch(error => console.warn("Tracking cache unavailable.", error));
       profile.cacheWriteMs = performance.now() - writing;
-      return modelData(roster, fps, origin, peaks, result);
+      const data = modelData(roster, fps, origin, peaks, result);
+      data.inference = { fps, count, roster, profile };
+      return data;
     } finally { media.input.dispose(); }
   } finally { await release(); profile.totalMs = performance.now() - start; }
 }
