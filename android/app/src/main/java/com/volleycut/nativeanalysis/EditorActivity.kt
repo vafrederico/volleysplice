@@ -347,7 +347,7 @@ internal val TimelineKeptPaddingColor = Color(0xFFC8D6CA)
 internal val TimelineJoinedGapColor = Color(0xFFAAA9A2)
 private val SoftPanel = Color(0xFFF5F8E9)
 internal val Danger = Color(0xFFB3261E)
-private val SuppressionRed = Color(0xFFD1242F)
+private val ExclusionRed = Color(0xFFD1242F)
 internal val Warning = Color(0xFFE8A317)
 
 internal enum class EditorLayoutMode { COMPACT, DESKTOP }
@@ -500,10 +500,8 @@ private data class EditorProjectSummary(
     val outputDurationMs: Long,
     val kept: Int,
     val needsReview: Int,
-    val cleanupReviewCount: Int,
     val clipReviewCount: Int,
     val serveReviewCount: Int,
-    val onReviewCleanup: () -> Unit,
     val onReviewClips: () -> Unit,
     val onReviewServes: () -> Unit,
     val desktopTab: DesktopEditorTab,
@@ -1670,12 +1668,6 @@ private fun ProjectHeaderBar(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (editorSummary.cleanupReviewCount > 0) HeaderReviewQueue(
-                        label = "Review cleanup",
-                        count = editorSummary.cleanupReviewCount,
-                        onClick = editorSummary.onReviewCleanup,
-                        condensed = condensed,
-                    )
                     HeaderReviewQueue(
                         label = "Review clips",
                         count = editorSummary.clipReviewCount,
@@ -3284,7 +3276,6 @@ private fun EditorScreen(
     var feedbackSaveError by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
     var showRatingPrompt by remember { mutableStateOf(AppRating.hasPendingPrompt(context)) }
-    var selectedSuggestionId by remember { mutableStateOf<String?>(null) }
     var showEditorSettings by remember { mutableStateOf(false) }
     var selectedScoreMarkerId by remember { mutableStateOf<String?>(null) }
     var showYouTubeChapters by remember { mutableStateOf(false) }
@@ -3365,11 +3356,6 @@ private fun EditorScreen(
     val scoreRallyRanges = derived.scoreRallyRanges
     val preparedScoreOverlay = derived.preparedScoreOverlay
     val visibleIgnoredIntervals = derived.visibleIgnoredIntervals
-    val activeSuggestions = derived.activeSuggestions
-    val appliedSuggestionIds = derived.appliedSuggestionIds
-    val userRemovedSuggestionIds = derived.userRemovedSuggestionIds
-    val userRemovedCleanupCutIds = derived.userRemovedCleanupCutIds
-    val pendingCleanupReview = derived.pendingCleanupReview
     val lowConfidence = derived.lowConfidence
     val pendingReview = derived.pendingReview
     val reviewableServeReviews = derived.reviewableServeReviews
@@ -3411,26 +3397,8 @@ private fun EditorScreen(
     LaunchedEffect(scoreEffectiveServeId) {
         if (scoreEffectiveServeId != null) selectedScoreMarkerId = scoreEffectiveServeId
     }
-    val selectedSuggestion = activeSuggestions.firstOrNull { it.fragmentId() == selectedSuggestionId }
-        .takeIf { selectedRally?.cuts?.none { it.editableGroupId != null } != false }
-    val selectedClipSuggestion = selectedSuggestion ?: selectedRally?.takeIf { rally ->
-        rally.cuts.none { it.editableGroupId != null }
-    }?.let { rally ->
-        activeSuggestions.firstOrNull { suggestion ->
-            rally.cuts.any { cut ->
-                cut.coreStartMs < suggestion.endMs() && suggestion.startMs() < cut.coreEndMs
-            }
-        }
-    }
     val exportPending = exportState.status == "queued" || exportState.status == "running"
-    val detailWindow = selectedSuggestion?.let { suggestion ->
-        val span = max(24_000L, suggestion.endMs() - suggestion.startMs() + 10_000L)
-        val center = (suggestion.startMs() + suggestion.endMs()) / 2
-        var start = max(seed.gameStartMs, center - span / 2)
-        val end = min(seed.gameEndMs, start + span)
-        start = max(seed.gameStartMs, end - span)
-        DetailWindow(start, end)
-    } ?: EditorMath.detailWindow(
+    val detailWindow = EditorMath.detailWindow(
         selected, playbackPositionMs, seed.durationMs, seed.gameStartMs, seed.gameEndMs,
     )
 
@@ -3467,6 +3435,10 @@ private fun EditorScreen(
         }
     }
 
+    fun decideRally(rally: EditableRallyGroup, included: Boolean) {
+        updateDraft { EditorMath.decideRally(it, rally, included, seed.suppression) }
+    }
+
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceIn(seed.gameStartMs, seed.gameEndMs)
         playbackPositionMs = target
@@ -3474,7 +3446,6 @@ private fun EditorScreen(
     }
 
     fun selectRally(id: String, positionMs: Long? = null) {
-        selectedSuggestionId = null
         selectedId = id
         positionMs?.let(::seekTo)
     }
@@ -3491,23 +3462,6 @@ private fun EditorScreen(
             }
             player.play()
         }
-    }
-
-    fun selectSuggestion(suggestion: AnalysisTypes.SuppressionSuggestion) {
-        player.pause()
-        previewEndMs = null
-        selectedSuggestionId = suggestion.fragmentId()
-        val parent = sortedCuts.firstOrNull { cut ->
-            cut.coreStartMs < suggestion.endMs() && suggestion.startMs() < cut.coreEndMs
-        }
-        parent?.let { selectedId = it.id }
-        val reviewStart = max(seed.gameStartMs, suggestion.startMs() - 2_000)
-        val reviewTime = EditorMath.firstReviewableTime(
-            reviewStart,
-            suggestion.endMs(),
-            visibleIgnoredIntervals,
-        ) ?: reviewStart
-        seekTo(reviewTime)
     }
 
     fun setScoreTrackingEnabled(enabled: Boolean) {
@@ -3542,16 +3496,9 @@ private fun EditorScreen(
         seekTo(timestampMs)
     }
 
-    fun seekOverview(timeMs: Long, cutId: String?, suggestionId: String?) {
-        if (suggestionId != null) {
-            activeSuggestions.firstOrNull { it.fragmentId() == suggestionId }?.let(::selectSuggestion)
-        } else {
-            cutId?.let {
-                selectedSuggestionId = null
-                selectedId = editableRallies.firstOrNull { rally -> it in rally.cutIds }?.id ?: it
-            }
-            seekTo(timeMs)
-        }
+    fun seekOverview(timeMs: Long, cutId: String?) {
+        cutId?.let { selectedId = editableRallies.firstOrNull { rally -> it in rally.cutIds }?.id ?: it }
+        seekTo(timeMs)
     }
 
     var boardPreview by remember(project.id) { mutableStateOf<ScoreOverlaySnapshot?>(null) }
@@ -3561,7 +3508,7 @@ private fun EditorScreen(
     val previewEnabled = remember(draft.portableUi, draft.renderScoreOverlay) { PortableReviewPreferences.previewEnabled(draft) }
     fun seekChange(change: ScoreChange) {
         val rally = change.anchorIn(editableRallies)
-        seekOverview(rally?.coreStartMs ?: change.timestampMs, rally?.id, null)
+        seekOverview(rally?.coreStartMs ?: change.timestampMs, rally?.id)
     }
     fun openBoard(request: ScoreRequest = ScoreRequest("menu")) {
         player.pause()
@@ -3638,7 +3585,6 @@ private fun EditorScreen(
         if (created == null) {
             message = "Move the playhead inside the rally before splitting"
         } else {
-            selectedSuggestionId = null
             selectRally(created.id)
             message = "Split ${cut.id} at ${preciseTime(playbackPositionMs)}; both parts can now be trimmed independently"
         }
@@ -3655,7 +3601,6 @@ private fun EditorScreen(
         if (next == null) {
             message = "Clip review complete"
         } else {
-            selectedSuggestionId = null
             selectedId = next.id
             val reviewTime = EditorMath.firstReviewableTime(
                 next.keepStartMs,
@@ -3665,14 +3610,6 @@ private fun EditorScreen(
             seekTo(reviewTime)
             message = "Check this suggested clip, then keep or remove it"
         }
-    }
-
-    fun reviewNextCleanup() {
-        EditorMath.nextSuppressionSuggestion(
-            pendingCleanupReview,
-            playbackPositionMs,
-            selectedSuggestionId,
-        )?.let(::selectSuggestion)
     }
 
     fun reviewNextServe() {
@@ -3966,7 +3903,6 @@ private fun EditorScreen(
                 TextButton(onClick = {
                     persistence.update(PortableReviewPreferences.reset(seed, draft))
                     selectedId = draft.cuts.firstOrNull()?.id.orEmpty()
-                    selectedSuggestionId = null
                     confirmReset = false
                     message = "Started the edit over from the suggested clips"
                 }) { Text("Reset") }
@@ -4016,10 +3952,8 @@ private fun EditorScreen(
         outputDurationMs = totalFinalMs,
         kept = effectiveRallies.size,
         needsReview = reviewAttentionCount,
-        cleanupReviewCount = pendingCleanupReview.size,
         clipReviewCount = pendingReview.size,
         serveReviewCount = reviewableServeReviews.size,
-        onReviewCleanup = ::reviewNextCleanup,
         onReviewClips = ::reviewNextClip,
         onReviewServes = ::reviewNextServe,
         desktopTab = desktopTab,
@@ -4210,8 +4144,6 @@ private fun EditorScreen(
                                     }
                                     EditorHeaderValue(editorSummary.kept.toString(), "clips\nincluded", Modifier.testTag("header-included"))
                                     EditorHeaderValue(compactTime(editorSummary.outputDurationMs), "total\ntime", Modifier.testTag("header-total-time"))
-                                    if (editorSummary.cleanupReviewCount > 0) EditorHeaderReview("Review cleanup", editorSummary.cleanupReviewCount,
-                                        { review(editorSummary.onReviewCleanup) }, Modifier.testTag("header-review-cleanup"))
                                     EditorHeaderReview("Review clips", editorSummary.clipReviewCount,
                                         { review(editorSummary.onReviewClips) }, Modifier.testTag("header-review-clips"))
                                     EditorHeaderReview("Review serves", editorSummary.serveReviewCount,
@@ -4276,14 +4208,12 @@ private fun EditorScreen(
                             // Preserve playback intent, including while a previous seek buffers.
                             previewEndMs = item.endMs.takeIf { player.playWhenReady }
                             player.setScrubbingModeEnabled(false)
-                            selectedSuggestionId = null
                             item.rallyId?.let { selectedId = it }
                             seekTo(EditorMath.firstReviewableTime(item.startMs, item.endMs, visibleIgnoredIntervals) ?: item.startMs)
                         },
                         onSelectRally = { rally ->
                             previewEndMs = rally.keepEndMs.takeIf { player.playWhenReady }
                             player.setScrubbingModeEnabled(false)
-                            selectedSuggestionId = null
                             selectedId = rally.id
                             seekTo(rally.keepStartMs)
                         },
@@ -4312,19 +4242,7 @@ private fun EditorScreen(
                         },
                         onPlaybackRateChange = { rate -> updateDraft { it.copy(playbackRate = rate) } },
                         onDecision = { item, included ->
-                            val rally = editableRallies.firstOrNull { item.rallyId in it.cutIds }
-                            updateDraft { current ->
-                                val cleanupIds = item.cleanupIds + activeSuggestions.filter { suggestion ->
-                                    rally?.cuts?.any { it.coreStartMs < suggestion.endMs() && suggestion.startMs() < it.coreEndMs } == true
-                                }.map { it.logicalId() }
-                                current.copy(
-                                    cuts = current.cuts.map { if (it.id in rally?.cutIds.orEmpty()) it.copy(included = included) else it },
-                                    reviewedCutIds = current.reviewedCutIds + rally?.cutIds.orEmpty(),
-                                    suppressionDecisionOverrides = current.suppressionDecisionOverrides + cleanupIds.associateWith {
-                                        if (included) SuppressionDecision.KEEP else SuppressionDecision.SUPPRESS
-                                    },
-                                )
-                            }
+                            editableRallies.firstOrNull { item.rallyId in it.cutIds }?.let { decideRally(it, included) }
                         },
                         onServe = { marker, side ->
                             updateDraft { current -> current.copy(scoreTracking =
@@ -4391,7 +4309,7 @@ private fun EditorScreen(
                             } else {
                                 val cut = EditorMath.newManualCut(draft, start, end,
                                     seed.gameStartMs, seed.gameEndMs)
-                                player.pause(); previewEndMs = null; selectedSuggestionId = null
+                                player.pause(); previewEndMs = null
                                 updateDraft { current -> current.copy(
                                     cuts = current.cuts + cut,
                                     reviewedCutIds = current.reviewedCutIds + cut.id,
@@ -4541,7 +4459,6 @@ private fun EditorScreen(
                                 reviewedIds = draft.reviewedCutIds,
                                 lowConfidenceIds = lowConfidence.mapTo(mutableSetOf()) { it.id },
                                 onSelect = { rally ->
-                                    selectedSuggestionId = null
                                     selectedId = rally.id
                                     seekTo(rally.keepStartMs)
                                 },
@@ -4641,7 +4558,6 @@ private fun EditorScreen(
                                     draft = draft,
                                     derived = derived,
                                     selectedCutIds = selectedRally?.cutIds.orEmpty(),
-                                    selectedSuggestionId = selectedSuggestionId,
                                     playheadMs = playbackPositionMs,
                                     selectedScoreMarkerId = selectedScoreMarkerId,
                                     onMarkerSelect = ::selectScoreMarker,
@@ -4686,55 +4602,17 @@ private fun EditorScreen(
                                     Text("Add a missed rally at the current playhead to begin.", color = Muted, fontSize = 11.sp)
                                 } else {
                                     val activeRally = requireNotNull(selectedRally)
-                                    val needsReview = activeRally.cuts.any { cut ->
-                                        cut.origin == CutOrigin.INFERRED &&
-                                            (cut.isModelDisagreement() || cut.confidence < draft.confidenceReviewThreshold)
-                                    }
-                                    if (selectedClipSuggestion == null && needsReview) {
+                                    val needsReview = activeRally in pendingReview
+                                    if (needsReview) {
                                         ReviewNotice(
                                             title = "CHECK THIS RALLY",
-                                            text = if (activeRally.cutIds.all { it in draft.reviewedCutIds }) {
-                                                "Checked · your keep/remove choice is saved."
-                                            } else {
-                                                "VolleySplice is less certain about this rally."
-                                            },
-                                            warning = true,
+                                            text = "VolleySplice is less certain about this rally.",
                                         )
                                     }
-                                    selectedClipSuggestion?.let { suggestion ->
-                                        val decision = EditorMath.suggestionEffectiveDecision(draft, suggestion)
-                                        KeepRemoveToggle(
-                                            keepSelected = decision == SuppressionDecision.KEEP,
-                                            removeSelected = decision == SuppressionDecision.SUPPRESS,
-                                            automaticRemove = decision == SuppressionDecision.SUPPRESS &&
-                                                draft.suppressionDecisionOverrides[suggestion.logicalId()] == null,
-                                            onKeep = {
-                                                updateDraft { current -> current.copy(
-                                                    suppressionDecisionOverrides = current.suppressionDecisionOverrides +
-                                                        (suggestion.logicalId() to SuppressionDecision.KEEP),
-                                                    reviewedCutIds = current.reviewedCutIds + activeRally.cutIds,
-                                                ) }
-                                            },
-                                            onRemove = {
-                                                updateDraft { current -> current.copy(
-                                                    suppressionDecisionOverrides = current.suppressionDecisionOverrides +
-                                                        (suggestion.logicalId() to SuppressionDecision.SUPPRESS),
-                                                    reviewedCutIds = current.reviewedCutIds + activeRally.cutIds,
-                                                ) }
-                                            },
-                                        )
-                                    } ?: KeepRemoveToggle(
-                                        keepSelected = selected.included,
-                                        removeSelected = !selected.included,
-                                        automaticRemove = false,
-                                        onKeep = {
-                                            updateRallyCuts(activeRally.cutIds) { it.copy(included = true) }
-                                            updateDraft { it.copy(reviewedCutIds = it.reviewedCutIds + activeRally.cutIds) }
-                                        },
-                                        onRemove = {
-                                            updateRallyCuts(activeRally.cutIds) { it.copy(included = false) }
-                                            updateDraft { it.copy(reviewedCutIds = it.reviewedCutIds + activeRally.cutIds) }
-                                        },
+                                    KeepRemoveToggle(
+                                        keepSelected = activeRally.cutIds.any { it in effectiveIds },
+                                        onKeep = { decideRally(activeRally, true) },
+                                        onRemove = { decideRally(activeRally, false) },
                                     )
                                     TimelineLabels(
                                         detailWindow.startMs,
@@ -4747,45 +4625,34 @@ private fun EditorScreen(
                                             window = detailWindow,
                                             playheadMs = playbackPositionMs,
                                             effective = activeRally.cutIds.any { it in effectiveIds },
-                                            lowConfidence = needsReview &&
-                                                activeRally.cutIds.any { it !in draft.reviewedCutIds },
-                                            suggestions = activeSuggestions,
-                                            appliedSuggestionIds = appliedSuggestionIds,
-                                            userRemovedSuggestionIds = userRemovedSuggestionIds,
-                                            userRemoved = activeRally.cutIds.any { it in userRemovedCleanupCutIds },
-                                            handlesEnabled = selectedSuggestion == null,
+                                            lowConfidence = needsReview,
                                             onSeek = ::seekTo,
-                                            onSuggestionSelect = { id ->
-                                                activeSuggestions.firstOrNull { it.fragmentId() == id }?.let(::selectSuggestion)
-                                            },
                                             onStartChange = { setKeepBoundary("start", it) },
                                             onEndChange = { setKeepBoundary("end", it) },
                                             onCoreStartChange = { setCoreBoundary("start", it) },
                                             onCoreEndChange = { setCoreBoundary("end", it) },
                                         )
                                     }
-                                    if (selectedSuggestion == null) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            OutlinedButton(
-                                                enabled = playbackPositionMs <= selected.coreEndMs - MIN_MARK_MS,
-                                                onClick = { setCoreBoundary("start", playbackPositionMs) },
-                                                modifier = Modifier.weight(1f),
-                                            ) { Text("Set start", fontSize = 10.sp) }
-                                            OutlinedButton(
-                                                enabled = playbackPositionMs >= selected.coreStartMs + MIN_MARK_MS,
-                                                onClick = { setCoreBoundary("end", playbackPositionMs) },
-                                                modifier = Modifier.weight(1f),
-                                            ) { Text("Set end", fontSize = 10.sp) }
-                                        }
-                                        Button(
-                                            enabled = activeRally.cuts.any { cut ->
-                                                playbackPositionMs >= cut.coreStartMs + MIN_MARK_MS &&
-                                                    playbackPositionMs <= cut.coreEndMs - MIN_MARK_MS
-                                            },
-                                            onClick = ::splitSelectedAtPlayhead,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { Text("Split at playhead") }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            enabled = playbackPositionMs <= selected.coreEndMs - MIN_MARK_MS,
+                                            onClick = { setCoreBoundary("start", playbackPositionMs) },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("Set start", fontSize = 10.sp) }
+                                        OutlinedButton(
+                                            enabled = playbackPositionMs >= selected.coreStartMs + MIN_MARK_MS,
+                                            onClick = { setCoreBoundary("end", playbackPositionMs) },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("Set end", fontSize = 10.sp) }
                                     }
+                                    Button(
+                                        enabled = activeRally.cuts.any { cut ->
+                                            playbackPositionMs >= cut.coreStartMs + MIN_MARK_MS &&
+                                                playbackPositionMs <= cut.coreEndMs - MIN_MARK_MS
+                                        },
+                                        onClick = ::splitSelectedAtPlayhead,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Split at playhead") }
                                 }
                             }
                             MarkingTools(
@@ -5014,11 +4881,9 @@ private fun EditorScreen(
             }
 
             ReviewQueueControls(
-                cleanupCount = pendingCleanupReview.size,
                 clipCount = pendingReview.size,
                 serveCount = reviewableServeReviews.size,
                 scoreTrackingEnabled = draft.scoreTracking.enabled,
-                onReviewCleanup = ::reviewNextCleanup,
                 onReviewClips = ::reviewNextClip,
                 onReviewServes = ::reviewNextServe,
                 modifier = Modifier.guidedTourTarget("editor-review-queues", guidedTourTargets),
@@ -5035,7 +4900,6 @@ private fun EditorScreen(
                     draft = draft,
                     derived = derived,
                     selectedCutIds = selectedRally?.cutIds.orEmpty(),
-                    selectedSuggestionId = selectedSuggestionId,
                     playheadMs = playbackPositionMs,
                     selectedScoreMarkerId = selectedScoreMarkerId,
                     onMarkerSelect = ::selectScoreMarker,
@@ -5074,75 +4938,17 @@ private fun EditorScreen(
                     Text("Add a missed rally at the current playhead to begin.", color = Muted)
                 } else {
                     val selectedRally = requireNotNull(selectedRally)
-                    val selectedNeedsConfidenceReview = selectedRally.cuts.any { cut ->
-                        cut.origin == CutOrigin.INFERRED &&
-                            (cut.isModelDisagreement() || cut.confidence < draft.confidenceReviewThreshold)
-                    }
-                    if (selectedClipSuggestion == null && selectedNeedsConfidenceReview) {
+                    val needsReview = selectedRally in pendingReview
+                    if (needsReview) {
                         ReviewNotice(
                             title = "LOW-CONFIDENCE CLIP",
-                            text = if (selectedRally.cutIds.all { it in draft.reviewedCutIds }) {
-                                "Checked · your keep/remove choice is saved."
-                            } else {
-                                "VolleySplice is less certain about this rally. Check it, then choose Keep or Remove."
-                            },
-                            warning = true,
+                            text = "VolleySplice is less certain about this rally. Check it, then choose Keep or Remove.",
                         )
                     }
-                    selectedClipSuggestion?.let { suggestion ->
-                        val cleanupDecision = EditorMath.suggestionEffectiveDecision(draft, suggestion)
-                        val explicitDecision = draft.suppressionDecisionOverrides[suggestion.logicalId()]
-                        ReviewNotice(
-                            title = "AUTOMATIC CLEANUP",
-                            text = when {
-                                cleanupDecision == SuppressionDecision.KEEP ->
-                                    "Kept · ${preciseTime(suggestion.startMs())}–${preciseTime(suggestion.endMs())} stays in the video."
-                                explicitDecision == SuppressionDecision.SUPPRESS ->
-                                    "Removed by you · this cleanup section will be left out."
-                                else ->
-                                    "Suggested removal · VolleySplice will leave out this likely non-play section unless you keep it."
-                            },
-                            removal = cleanupDecision == SuppressionDecision.SUPPRESS,
-                        )
-                        KeepRemoveToggle(
-                            keepSelected = cleanupDecision == SuppressionDecision.KEEP,
-                            removeSelected = cleanupDecision == SuppressionDecision.SUPPRESS,
-                            automaticRemove = cleanupDecision == SuppressionDecision.SUPPRESS && explicitDecision == null,
-                            onKeep = {
-                                updateDraft { current -> current.copy(
-                                    suppressionDecisionOverrides = current.suppressionDecisionOverrides +
-                                        (suggestion.logicalId() to SuppressionDecision.KEEP),
-                                    reviewedCutIds = current.reviewedCutIds + selectedRally.cutIds,
-                                ) }
-                            },
-                            onRemove = {
-                                updateDraft { current -> current.copy(
-                                    suppressionDecisionOverrides = current.suppressionDecisionOverrides +
-                                        (suggestion.logicalId() to SuppressionDecision.SUPPRESS),
-                                    reviewedCutIds = current.reviewedCutIds + selectedRally.cutIds,
-                                ) }
-                            },
-                        )
-                    } ?: KeepRemoveToggle(
-                        keepSelected = selected.included,
-                        removeSelected = !selected.included,
-                        automaticRemove = false,
-                        onKeep = {
-                            updateDraft { current -> current.copy(
-                                cuts = current.cuts.map { cut ->
-                                    if (cut.id in selectedRally.cutIds) cut.copy(included = true) else cut
-                                },
-                                reviewedCutIds = current.reviewedCutIds + selectedRally.cutIds,
-                            ) }
-                        },
-                        onRemove = {
-                            updateDraft { current -> current.copy(
-                                cuts = current.cuts.map { cut ->
-                                    if (cut.id in selectedRally.cutIds) cut.copy(included = false) else cut
-                                },
-                                reviewedCutIds = current.reviewedCutIds + selectedRally.cutIds,
-                            ) }
-                        },
+                    KeepRemoveToggle(
+                        keepSelected = selectedRally.cutIds.any { it in effectiveIds },
+                        onKeep = { decideRally(selectedRally, true) },
+                        onRemove = { decideRally(selectedRally, false) },
                     )
                     TimelineLabels(detailWindow.startMs, (detailWindow.startMs + detailWindow.endMs) / 2, detailWindow.endMs)
                     Box(Modifier.guidedTourTarget("editor-trim", guidedTourTargets)) {
@@ -5151,28 +4957,15 @@ private fun EditorScreen(
                             window = detailWindow,
                             playheadMs = playbackPositionMs,
                             effective = selectedRally.cutIds.any { it in effectiveIds },
-                            lowConfidence = selectedNeedsConfidenceReview &&
-                                selectedRally.cutIds.any { it !in draft.reviewedCutIds },
-                            suggestions = activeSuggestions,
-                            appliedSuggestionIds = activeSuggestions.filter {
-                                EditorMath.suggestionEffectiveDecision(draft, it) == SuppressionDecision.SUPPRESS
-                            }.map { it.fragmentId() }.toSet(),
-                            userRemovedSuggestionIds = userRemovedSuggestionIds,
-                            userRemoved = selectedRally.cutIds.any { it in userRemovedCleanupCutIds },
-                            handlesEnabled = selectedSuggestion == null,
+                            lowConfidence = needsReview,
                             halfHeightCoreHandles = true,
                             onSeek = ::seekTo,
-                            onSuggestionSelect = { id ->
-                                activeSuggestions.firstOrNull { it.fragmentId() == id }
-                                    ?.let(::selectSuggestion)
-                            },
                             onStartChange = { setKeepBoundary("start", it) },
                             onEndChange = { setKeepBoundary("end", it) },
                             onCoreStartChange = { setCoreBoundary("start", it) },
                             onCoreEndChange = { setCoreBoundary("end", it) },
                         )
                     }
-                    if (selectedSuggestion == null) {
                     Text(
                         "Orange outer handles adjust padding · green inner handles adjust rally length.",
                         fontSize = 12.sp,
@@ -5201,16 +4994,15 @@ private fun EditorScreen(
                         onClick = ::splitSelectedAtPlayhead,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Split at playhead") }
-                        if (selected.origin == CutOrigin.MANUAL) {
-                            OutlinedButton(onClick = {
-                                val remaining = editableRallies.filterNot { it.id == selectedRally.id }
-                                updateDraft { it.copy(
-                                    cuts = it.cuts.filterNot { cut -> cut.id in selectedRally.cutIds },
-                                    reviewedCutIds = it.reviewedCutIds - selectedRally.cutIds,
-                                ) }
-                                selectRally(remaining.getOrNull((selectedIndex - 1).coerceAtLeast(0))?.id.orEmpty())
-                            }) { Text("Delete", color = Danger) }
-                        }
+                    if (selected.origin == CutOrigin.MANUAL) {
+                        OutlinedButton(onClick = {
+                            val remaining = editableRallies.filterNot { it.id == selectedRally.id }
+                            updateDraft { it.copy(
+                                cuts = it.cuts.filterNot { cut -> cut.id in selectedRally.cutIds },
+                                reviewedCutIds = it.reviewedCutIds - selectedRally.cutIds,
+                            ) }
+                            selectRally(remaining.getOrNull((selectedIndex - 1).coerceAtLeast(0))?.id.orEmpty())
+                        }) { Text("Delete", color = Danger) }
                     }
                 }
             }
@@ -5442,12 +5234,11 @@ private fun EditorOverview(
     draft: EditorDraft,
     derived: EditorDerivedState,
     selectedCutIds: Set<String>,
-    selectedSuggestionId: String?,
     playheadMs: Long,
     selectedScoreMarkerId: String?,
     onMarkerSelect: (String, Long) -> Unit,
     onEditChange: (ScoreChange) -> Unit,
-    onSeek: (Long, String?, String?) -> Unit,
+    onSeek: (Long, String?) -> Unit,
     heightScale: Float = 1f,
 ) {
     val midpoint = (seed.gameStartMs + seed.gameEndMs) / 2
@@ -5460,11 +5251,6 @@ private fun EditorOverview(
             cuts = derived.sortedCuts,
             joinedGaps = derived.joinedGaps,
             ignored = derived.visibleIgnoredIntervals,
-            suggestions = derived.activeSuggestions,
-            appliedSuggestionIds = derived.appliedSuggestionIds,
-            userRemovedSuggestionIds = derived.userRemovedSuggestionIds,
-            userRemovedCleanupCutIds = derived.userRemovedCleanupCutIds,
-            selectedSuggestionId = selectedSuggestionId,
             selectedCutIds = selectedCutIds,
             effectiveIds = derived.effectiveIds,
             confidenceThreshold = draft.confidenceReviewThreshold,
@@ -6717,11 +6503,9 @@ internal fun PlayerControls(
 
 @Composable
 private fun ReviewQueueControls(
-    cleanupCount: Int,
     clipCount: Int,
     serveCount: Int,
     scoreTrackingEnabled: Boolean,
-    onReviewCleanup: () -> Unit,
     onReviewClips: () -> Unit,
     onReviewServes: () -> Unit,
     modifier: Modifier = Modifier,
@@ -6730,7 +6514,6 @@ private fun ReviewQueueControls(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (cleanupCount > 0) ReviewQueueButton("Review cleanup", cleanupCount, onReviewCleanup, Modifier.weight(1f))
         ReviewQueueButton("Review clips", clipCount, onReviewClips, Modifier.weight(1f))
         ReviewQueueButton(
             "Review serves",
@@ -6812,7 +6595,7 @@ private fun TimelineLegend() {
                 var x = -size.height
                 while (x < size.width) {
                     drawLine(
-                        color = SuppressionRed,
+                        color = ExclusionRed,
                         start = Offset(x, size.height),
                         end = Offset(x + size.height, 0f),
                         strokeWidth = 2.dp.toPx(),
@@ -6881,11 +6664,6 @@ internal fun WholeTimeline(
     cuts: List<EditableCut>,
     joinedGaps: List<JoinedGap>,
     ignored: List<IgnoredSourceInterval>,
-    suggestions: List<AnalysisTypes.SuppressionSuggestion>,
-    appliedSuggestionIds: Set<String>,
-    userRemovedSuggestionIds: Set<String>,
-    userRemovedCleanupCutIds: Set<String>,
-    selectedSuggestionId: String?,
     selectedCutIds: Set<String>,
     effectiveIds: Set<String>,
     confidenceThreshold: Float,
@@ -6897,7 +6675,7 @@ internal fun WholeTimeline(
     onMarkerSelect: (String, Long) -> Unit,
     scoreChanges: List<ScoreChange> = emptyList(),
     onEditChange: (ScoreChange) -> Unit = {},
-    onSeek: (Long, String?, String?) -> Unit,
+    onSeek: (Long, String?) -> Unit,
     heightScale: Float = 1f,
     onScrubbingChange: (Boolean) -> Unit = {},
 ) {
@@ -6937,23 +6715,13 @@ internal fun WholeTimeline(
                     setProgress { value ->
                         if (!value.isFinite()) false else {
                             val time = value.toLong().coerceIn(windowStartMs, windowEndMs)
-                            onSeek(time, cuts.lastOrNull { time in it.keepStartMs..it.keepEndMs }?.id,
-                                suggestions.lastOrNull { time >= it.startMs() && time <= it.endMs() }?.fragmentId())
+                            onSeek(time, cuts.lastOrNull { time in it.keepStartMs..it.keepEndMs }?.id)
                             true
                         }
                     }
-                    contentDescription = if (suggestions.isEmpty()) "Game timeline"
-                    else "Game timeline with ${suggestions.size} cleanup suggestions: " +
-                        suggestions.joinToString { suggestion ->
-                            "${preciseTime(suggestion.startMs())} to ${preciseTime(suggestion.endMs())}, " +
-                                when (suggestion.fragmentId()) {
-                                    in userRemovedSuggestionIds -> "removed by you"
-                                    in appliedSuggestionIds -> "left out"
-                                    else -> "included"
-                                }
-                        }
+                    contentDescription = "Game timeline"
                 }
-                .pointerInput(windowStartMs, windowEndMs, cuts, suggestions, serveMarkers, sideSwitchMarkers, scoreChanges) {
+                .pointerInput(windowStartMs, windowEndMs, cuts, serveMarkers, sideSwitchMarkers, scoreChanges) {
                     detectTapGestures { offset ->
                         val time = timeAt(offset.x)
                         val markerHitRadius = with(density) { 14.dp.toPx() }
@@ -6978,26 +6746,21 @@ internal fun WholeTimeline(
                             onMarkerSelect(marker.first, marker.second)
                             return@detectTapGestures
                         }
-                        val suggestion = suggestions.lastOrNull {
-                            time >= it.startMs() && time <= it.endMs()
-                        }
                         val cut = cuts.lastOrNull { time in it.keepStartMs..it.keepEndMs }
-                        onSeek(time, cut?.id, suggestion?.fragmentId())
+                        onSeek(time, cut?.id)
                     }
                 }
                 .pointerInput(windowStartMs, windowEndMs) {
                     detectHorizontalDragGestures(
-                        onDragStart = { scrub(true); onSeek(timeAt(it.x), null, null) },
+                        onDragStart = { scrub(true); onSeek(timeAt(it.x), null) },
                         onDragEnd = { scrub(false) },
                         onDragCancel = { scrub(false) },
-                        onHorizontalDrag = { change, _ -> change.consume(); onSeek(timeAt(change.position.x), null, null) },
+                        onHorizontalDrag = { change, _ -> change.consume(); onSeek(timeAt(change.position.x), null) },
                     )
                 },
         ) {
             val cutTop = (16.dp * resolvedHeightScale).toPx()
             val cutHeight = (36.dp * resolvedHeightScale).toPx()
-            val suppressionTop = (8.dp * resolvedHeightScale).toPx()
-            val suppressionHeight = (52.dp * resolvedHeightScale).toPx()
             ignored.forEach { interval ->
                 val clippedStart = max(interval.startMs, windowStartMs)
                 val clippedEnd = min(interval.endMs, windowEndMs)
@@ -7023,7 +6786,7 @@ internal fun WholeTimeline(
                     (cut.isModelDisagreement() || cut.confidence < confidenceThreshold)
                 val needsReview = timelineNeedsReview(low, cut.id, reviewedCutIds)
                 val color = when {
-                    !cut.included || cut.id in userRemovedCleanupCutIds -> Muted.copy(alpha = .55f)
+                    !cut.included -> Muted.copy(alpha = .55f)
                     cut.id !in effectiveIds -> Danger.copy(alpha = .65f)
                     needsReview -> Warning
                     else -> TimelineKeptPaddingColor
@@ -7036,7 +6799,7 @@ internal fun WholeTimeline(
                     val coreWidth = max(1f, xAt(clippedCoreEnd) - coreX)
                     drawRoundRect(
                         when {
-                            !cut.included || cut.id in userRemovedCleanupCutIds -> Muted
+                            !cut.included -> Muted
                             needsReview -> Orange
                             else -> Green
                         },
@@ -7076,55 +6839,6 @@ internal fun WholeTimeline(
                         ),
                         CornerRadius(7f),
                         style = Stroke(2.dp.toPx()),
-                    )
-                }
-            }
-            suggestions.forEach { suggestion ->
-                val clippedStart = max(suggestion.startMs(), windowStartMs)
-                val clippedEnd = min(suggestion.endMs(), windowEndMs)
-                if (clippedEnd <= clippedStart) return@forEach
-                val x = xAt(clippedStart)
-                val width = max(2f, xAt(clippedEnd) - x)
-                val applied = suggestion.fragmentId() in appliedSuggestionIds
-                val removedByUser = suggestion.fragmentId() in userRemovedSuggestionIds
-                val suggestionColor = if (removedByUser) Muted else SuppressionRed
-                if (applied) {
-                    drawRect(
-                        suggestionColor.copy(alpha = .62f),
-                        Offset(x, suppressionTop),
-                        Size(width, suppressionHeight),
-                    )
-                } else {
-                    drawRect(
-                        suggestionColor.copy(alpha = .2f),
-                        Offset(x, suppressionTop),
-                        Size(width, suppressionHeight),
-                    )
-                    drawRect(
-                        suggestionColor,
-                        Offset(x, suppressionTop),
-                        Size(width, suppressionHeight),
-                        style = Stroke(2.dp.toPx()),
-                    )
-                }
-                clipRect(x, suppressionTop, x + width, suppressionTop + suppressionHeight) {
-                    var hatch = x - suppressionHeight
-                    while (hatch < x + width) {
-                        drawLine(
-                            suggestionColor.copy(alpha = if (applied) .95f else .55f),
-                            Offset(hatch, suppressionTop + suppressionHeight),
-                            Offset(hatch + suppressionHeight, suppressionTop),
-                            2f,
-                        )
-                        hatch += 10f
-                    }
-                }
-                if (suggestion.fragmentId() == selectedSuggestionId) {
-                    drawRect(
-                        Color.White,
-                        Offset(x, suppressionTop + (2.dp * resolvedHeightScale).toPx()),
-                        Size(width, suppressionHeight - (4.dp * resolvedHeightScale).toPx()),
-                        style = Stroke(1.5.dp.toPx()),
                     )
                 }
             }
@@ -7206,33 +6920,21 @@ internal fun WholeTimeline(
 private fun ReviewNotice(
     title: String,
     text: String,
-    warning: Boolean = false,
-    removal: Boolean = false,
 ) {
-    val borderColor = when {
-        removal -> Color(0xFFD69B8D)
-        warning -> Warning
-        else -> Rail
-    }
-    val backgroundColor = when {
-        removal -> Color(0xFFFFF1F2)
-        warning -> Color(0xFFFFF7E6)
-        else -> SoftPanel
-    }
     Surface(
-        color = backgroundColor,
+        color = Color(0xFFFFF7E6),
         shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(8.dp)),
+        modifier = Modifier.fillMaxWidth().border(1.dp, Warning, RoundedCornerShape(8.dp)),
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 title,
-                color = if (removal) SuppressionRed else Orange,
+                color = Orange,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = .7.sp,
             )
-            Text(text, color = if (removal) Color(0xFF651019) else Muted, fontSize = 11.sp)
+            Text(text, color = Muted, fontSize = 11.sp)
         }
     }
 }
@@ -7240,11 +6942,10 @@ private fun ReviewNotice(
 @Composable
 private fun KeepRemoveToggle(
     keepSelected: Boolean,
-    removeSelected: Boolean,
-    automaticRemove: Boolean,
     onKeep: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val removeSelected = !keepSelected
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(
             onClick = onKeep,
@@ -7258,22 +6959,14 @@ private fun KeepRemoveToggle(
         OutlinedButton(
             onClick = onRemove,
             modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("editor-rally-remove"),
-            border = BorderStroke(1.dp, if (removeSelected) SuppressionRed else Rail),
+            border = BorderStroke(1.dp, if (removeSelected) ExclusionRed else Rail),
             colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = when {
-                    !removeSelected -> Color.White
-                    automaticRemove -> Color(0xFFFFE5E7)
-                    else -> Color(0xFFBD1826)
-                },
-                contentColor = if (removeSelected && !automaticRemove) Color.White else SuppressionRed,
+                containerColor = if (removeSelected) Color(0xFFBD1826) else Color.White,
+                contentColor = if (removeSelected) Color.White else ExclusionRed,
             ),
         ) {
             Text(
-                when {
-                    removeSelected && automaticRemove -> "Remove · auto"
-                    removeSelected -> "✓ Remove"
-                    else -> "Remove"
-                },
+                if (removeSelected) "✓ Remove" else "Remove",
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -7287,14 +6980,8 @@ private fun FocusTimeline(
     playheadMs: Long,
     effective: Boolean,
     lowConfidence: Boolean,
-    suggestions: List<AnalysisTypes.SuppressionSuggestion>,
-    appliedSuggestionIds: Set<String>,
-    userRemovedSuggestionIds: Set<String>,
-    userRemoved: Boolean,
-    handlesEnabled: Boolean,
     halfHeightCoreHandles: Boolean = false,
     onSeek: (Long) -> Unit,
-    onSuggestionSelect: (String) -> Unit,
     onStartChange: (Long) -> Unit,
     onEndChange: (Long) -> Unit,
     onCoreStartChange: (Long) -> Unit,
@@ -7312,21 +6999,11 @@ private fun FocusTimeline(
                 .clip(RoundedCornerShape(10.dp))
                 .background(TimelineTrackColor)
                 .semantics {
-                    contentDescription = "Focused timeline. " + suggestions.joinToString {
-                        "Cleanup suggestion ${preciseTime(it.startMs())} to ${preciseTime(it.endMs())}, " +
-                            when (it.fragmentId()) {
-                                in userRemovedSuggestionIds -> "removed by you"
-                                in appliedSuggestionIds -> "left out"
-                                else -> "included"
-                            }
-                    }
+                    contentDescription = "Focused timeline"
                 }
-                .pointerInput(window, suggestions) {
+                .pointerInput(window) {
                     detectTapGestures { offset ->
-                        val time = timeAt(offset.x)
-                        suggestions.lastOrNull {
-                            time >= it.startMs() && time <= it.endMs()
-                        }?.let { onSuggestionSelect(it.fragmentId()) } ?: onSeek(time)
+                        onSeek(timeAt(offset.x))
                     }
                 }
                 .pointerInput(window) {
@@ -7337,7 +7014,7 @@ private fun FocusTimeline(
                 },
         ) {
             val keptColor = when {
-                !cut.included || userRemoved -> Muted.copy(alpha = .6f)
+                !cut.included -> Muted.copy(alpha = .6f)
                 !effective -> Danger.copy(alpha = .6f)
                 lowConfidence -> Warning.copy(alpha = .8f)
                 else -> TimelineKeptPaddingColor
@@ -7350,7 +7027,7 @@ private fun FocusTimeline(
             )
             drawRoundRect(
                 when {
-                    !cut.included || userRemoved -> Muted
+                    !cut.included -> Muted
                     lowConfidence -> Orange
                     else -> Green
                 },
@@ -7358,35 +7035,9 @@ private fun FocusTimeline(
                 Size(max(2f, xAt(cut.coreEndMs) - xAt(cut.coreStartMs)), size.height - 66f),
                 CornerRadius(5f),
             )
-            suggestions.forEach { suggestion ->
-                val clippedStart = max(suggestion.startMs(), window.startMs)
-                val clippedEnd = min(suggestion.endMs(), window.endMs)
-                if (clippedEnd <= clippedStart) return@forEach
-                val x = xAt(clippedStart)
-                val width = max(2f, xAt(clippedEnd) - x)
-                val applied = suggestion.fragmentId() in appliedSuggestionIds
-                val removedByUser = suggestion.fragmentId() in userRemovedSuggestionIds
-                val suggestionColor = if (removedByUser) Muted else SuppressionRed
-                drawRect(
-                    suggestionColor.copy(alpha = if (applied) .62f else .18f),
-                    Offset(x, 0f), Size(width, size.height),
-                )
-                drawRect(
-                    suggestionColor, Offset(x, 1f), Size(width, size.height - 2f),
-                    style = Stroke(if (applied) 1f else 3f),
-                )
-                clipRect(x, 0f, x + width, size.height) {
-                    var hatch = x - size.height
-                    while (hatch < x + width) {
-                        drawLine(suggestionColor.copy(alpha = .75f), Offset(hatch, size.height), Offset(hatch + size.height, 0f), 2f)
-                        hatch += 10f
-                    }
-                }
-            }
             val playheadX = xAt(playheadMs).coerceIn(0f, size.width)
             drawLine(Orange, Offset(playheadX, 0f), Offset(playheadX, size.height), 4f)
         }
-        if (handlesEnabled) {
         val handleWidth = 20.dp
         val handlePx = with(density) { handleWidth.toPx() }
         val deltaToMs = { delta: Float -> (delta / widthPx * span).roundToLong() }
@@ -7457,7 +7108,6 @@ private fun FocusTimeline(
         ) {
             if (halfHeightCoreHandles) Box(Modifier.padding(bottom = 2.dp).width(10.dp).height(20.dp)
                 .background(Green, RoundedCornerShape(4.dp)).border(2.dp, Color.White, RoundedCornerShape(4.dp)))
-        }
         }
     }
 }

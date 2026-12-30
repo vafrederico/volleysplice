@@ -291,7 +291,7 @@ internal object ModelFeedbackImporter {
                 suppression.getJSONObject("timestamps"),
                 intArrayOf(rows),
             ).contentEquals(timestamps)) {
-                "Feedback suppression timestamps do not match its features"
+                "Saved exclusion timestamps do not match the project data"
             }
         }
 
@@ -430,7 +430,7 @@ internal object ModelFeedbackImporter {
             buildMap {
                 values.keys().forEach { id ->
                     put(id, requireNotNull(SuppressionDecision.fromWireName(values.getString(id))) {
-                        "Invalid suppression decision for $id"
+                        "Invalid saved exclusion decision for $id"
                     })
                 }
             }
@@ -440,7 +440,7 @@ internal object ModelFeedbackImporter {
                 values.keys().forEach { id ->
                     val raw = values.getString(id)
                     require(raw in SuppressionScope.entries.map { it.wireName }) {
-                        "Invalid suppression scope for $id"
+                        "Invalid saved exclusion scope for $id"
                     }
                     put(id, SuppressionScope.fromWireName(raw))
                 }
@@ -449,13 +449,13 @@ internal object ModelFeedbackImporter {
         val touchedJson = suppression?.optJSONArray("userTouchedCutIds") ?: JSONArray()
         val selectedPolicyName = suppression?.optString("selectedPolicy", "none") ?: "none"
         require(selectedPolicyName in SuppressionPolicyEngine.Policy.entries.map { it.wireName }) {
-            "Invalid suppression policy"
+            "Invalid saved exclusion policy"
         }
         val initialBehavior = if (corrections.has("suppressionInitialBehavior")) {
             val raw = corrections.get("suppressionInitialBehavior")
-            require(raw is String) { "Invalid suppression initial behavior" }
+            require(raw is String) { "Invalid default for saved exclusions" }
             requireNotNull(SuppressionInitialBehavior.entries.firstOrNull { it.wireName == raw }) {
-                "Invalid suppression initial behavior"
+                "Invalid default for saved exclusions"
             }
         } else SuppressionInitialBehavior.DISABLE_INITIALLY
         val draft = EditorDraft(
@@ -603,16 +603,16 @@ internal object ModelFeedbackImporter {
         require(json.optInt("policyContractVersion") == 1)
         val timestamps = decodeNumeric(json.getJSONObject("timestamps"))
         val probabilities = decodeNumeric(json.getJSONObject("probabilities"))
-            .toProbabilityFloats("Feedback suppression probabilities")
+            .toProbabilityFloats("Saved exclusion probabilities")
         require(probabilities.size == timestamps.size)
         val retainedProbabilities = json.optJSONObject("retainedProbabilities")?.let { retained ->
             require(timestamps.isEmpty() && probabilities.isEmpty()) {
-                "Retained suppression probabilities require an absent trace timeline"
+                "Archived exclusion probabilities require an absent trace timeline"
             }
             val shape = retained.getJSONArray("shape")
             require(shape.length() == 1)
             decodeNumeric(retained, intArrayOf(shape.getInt(0)))
-                .toProbabilityFloats("Retained suppression probabilities")
+                .toProbabilityFloats("Archived exclusion probabilities")
         } ?: probabilities
         val suggestions = json.getJSONArray("suggestions")
         return AnalysisTypes.SuppressionAnalysis(

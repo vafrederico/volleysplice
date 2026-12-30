@@ -15,8 +15,7 @@ enum EditorPalette {
     static let warning = Color(red: 0.91, green: 0.639, blue: 0.09)
     static let danger = Color(red: 179 / 255.0, green: 38 / 255.0, blue: 30 / 255.0)
     static let muted = Color(red: 101 / 255.0, green: 118 / 255.0, blue: 111 / 255.0)
-    static let suppression = Color(red: 209 / 255.0, green: 36 / 255.0, blue: 47 / 255.0)
-    static let cleanupReview = Color(red: 244 / 255.0, green: 220 / 255.0, blue: 120 / 255.0)
+    static let exclusion = Color(red: 209 / 255.0, green: 36 / 255.0, blue: 47 / 255.0)
     static let clipReview = Color(red: 243 / 255.0, green: 180 / 255.0, blue: 63 / 255.0)
     static let joinedGap = Color(red: 170 / 255.0, green: 169 / 255.0, blue: 162 / 255.0)
 }
@@ -177,7 +176,6 @@ struct EditorWorkspace: View {
     @State private var resetConfirmation = false
     @State private var deleteConfirmation = false
     @State private var allSuggestions: [SuppressionRegion] = []
-    @State private var selectedSuggestionId: String?
     @State private var selectedRallyId: String?
     @State private var presentation = EditorPresentation(draft: .init(sourceRevision: ""), suggestions: [], bounds: .init(startMs: 0, endMs: 1), durationMs: 1)
     @State private var boardRequest: BoardRequest?
@@ -237,7 +235,6 @@ struct EditorWorkspace: View {
     private let clock = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     private var draft: EditorDraft { project.draft }
     private var bounds: TimeRange { project.gameWindow }
-    private var suggestions: [SuppressionRegion] { presentation.activeSuggestions }
     private var intervals: [FinalCutInterval] { presentation.intervals }
     private var keptIds: Set<String> { presentation.keptIds }
     private var orderedCuts: [EditableCut] { presentation.orderedCuts }
@@ -250,8 +247,6 @@ struct EditorWorkspace: View {
         }
         if !playing, let selectedRallyId, let selected = rallyGroups.first(where: { $0.cutIds.contains(selectedRallyId) }),
            selected.cuts.contains(where: { $0.editableGroupId != nil }) { return selected }
-        if let selected = suggestions.first(where: { $0.id == selectedSuggestionId }),
-           let group = rallyGroups.first(where: { $0.cuts.contains { $0.coreStartMs < selected.endMs && selected.startMs < $0.coreEndMs } }) { return group }
         return EditorMath.rallySelectionAtPlayhead(groups: rallyGroups, selectedId: selectedRallyId, positionMs: playheadMs, playing: playing)
     }
     private var currentCut: EditableCut? { currentGroup?.asEditableCut() }
@@ -283,13 +278,6 @@ struct EditorWorkspace: View {
         return visibleScore.serveMarkers.first { $0.id == id } ?? visibleScore.serveMarkers.first
     }
     private var reviewServes: [ServeMarker] { presentation.reviewServes }
-    private var selectedCleanup: SuppressionRegion? {
-        suggestions.first { $0.id == selectedSuggestionId } ?? currentGroup.flatMap { group in
-            guard !group.cuts.contains(where: { $0.editableGroupId != nil }) else { return nil }
-            return suggestions.first { suggestion in group.cuts.contains { $0.coreStartMs < suggestion.endMs && suggestion.startMs < $0.coreEndMs } }
-        }
-    }
-
     var body: some View {
         GeometryReader { geometry in
             let safeWidth = geometry.size.width - landscapeInsets.leading - landscapeInsets.trailing
@@ -297,9 +285,8 @@ struct EditorWorkspace: View {
             VStack(spacing: 0) {
                 CourtsideWorkspaceBar(name: project.sourceName, stage: $stage, width: safeWidth,
                     portrait: geometry.size.height > safeWidth, included: keptRallyCount,
-                    duration: time(EditorMath.totalFinalMs(intervals)), layoutDescription: desktop ? "Wide workspace" : "Compact workspace", cleanup: presentation.pendingCleanup.count,
+                    duration: time(EditorMath.totalFinalMs(intervals)), layoutDescription: desktop ? "Wide workspace" : "Compact workspace",
                     clips: reviewCuts.count, serves: score.enabled ? reviewServes.count : 0,
-                    onCleanup: { nextCleanup(); revealCompactReview("compact-current-rally") },
                     onClips: { nextReview(); revealCompactReview("compact-current-rally") },
                     onServes: { nextServeReview(); revealCompactReview("compact-review") },
                     onSettings: { settings = true }, onDelete: { deleteConfirmation = true }, projectItems: { projectMenuItems })
@@ -415,11 +402,7 @@ struct EditorWorkspace: View {
                 edit { $0.playbackRate = rate }
                 if playing { player.playImmediately(atRate: Float(rate)) }
             }, onDecision: { keep in
-                let cleanup = suggestions.filter { suggestion in
-                    deck.focus?.cleanupIds.contains(suggestion.id) == true ||
-                        currentGroup.map { $0.coreStartMs < suggestion.endMs && suggestion.startMs < $0.coreEndMs } == true
-                }
-                replaceDraft(RallyReview.decide(draft, rally: currentGroup, cleanup: cleanup, keep: keep))
+                if let group = currentGroup { decideRally(group, keep: keep) }
             }, onServe: deckServe, onTrim: deckTrim, onSetBoundary: { start in
                 guard let group = currentGroup else { return }
                 applyCoreTrim(selectedCutIds: group.cutIds, isStart: start, valueMs: playheadMs,
@@ -553,7 +536,6 @@ struct EditorWorkspace: View {
         }
         split.reviewedCutIds.remove(member.id)
         guard replaceDraft(split) else { return }
-        selectedSuggestionId = nil
         let left = split.cuts[leftIndex]
         if stage == .rallies {
             player.pause(); playing = false; setPlaybackEnd(nil)
@@ -670,9 +652,6 @@ struct EditorWorkspace: View {
                     VolleySpliceLegalFooter()
                 }.padding(.horizontal, 16).padding(.vertical, 12)
             }
-                .onChange(of: selectedSuggestionId) { _, id in
-                    if !isPhone, id != nil { proxy.scrollTo("compact-current-rally", anchor: .top) }
-                }
                 .onChange(of: compactReviewReveal) { _, _ in proxy.scrollTo(compactReviewTarget, anchor: .top) }
                 .onChange(of: tourState) { _, _ in revealTutorial(using: proxy) }
                 .onAppear { revealTutorial(using: proxy) }
@@ -819,10 +798,8 @@ struct EditorWorkspace: View {
         VStack(spacing: 3) {
             TimelineTrack(cuts: draft.cuts, ignored: draft.ignoredIntervals, intervals: intervals,
                 reviewIds: pendingConfidenceIds, serves: score.enabled ? visibleScore.serveMarkers : [], switches: score.enabled ? visibleScore.sideSwitchMarkers : [],
-                suggestions: suggestions, appliedSuggestionIds: presentation.appliedSuggestionIds,
-                removedSuggestionIds: presentation.userRemovedSuggestionIds, removedCutIds: presentation.userRemovedCleanupCutIds,
-                keptIds: keptIds, selectedCutIds: currentGroup?.cutIds ?? [], selectedSuggestionId: selectedSuggestionId, selectedServeId: currentServe?.id,
-                range: range, playheadMs: playheadMs, onSeek: seek, onSelectCleanup: selectCleanup,
+                keptIds: keptIds, selectedCutIds: currentGroup?.cutIds ?? [], selectedServeId: currentServe?.id,
+                range: range, playheadMs: playheadMs, onSeek: seek,
                 scoreChanges: score.scoreChanges, onChangeSelected: editBoardChange)
                 .frame(height: trackHeight).accessibilityIdentifier(identifier)
             HStack { Text(time(range.startMs)); Spacer(); Text(time(range.endMs)) }.font(.system(.caption2, design: .monospaced))
@@ -862,7 +839,6 @@ struct EditorWorkspace: View {
                 Button(desktop ? "›" : "Next") { navigateRally(1) }.disabled(currentGroupIndex < 0 || currentGroupIndex >= rallyGroups.count - 1).accessibilityLabel("Next rally").accessibilityIdentifier("nextRally")
             }.buttonStyle(EditorActionButtonStyle(background: EditorPalette.paper, foreground: EditorPalette.ink)).font(isPhone ? .system(size: 11) : .caption)
             }
-            if let cleanup = selectedCleanup { cleanupControls(cleanup) }
             if let cut = currentCut {
                 if desktop && !isPhone {
                     Text("\(time(cut.keepStartMs, precise: true))–\(time(cut.keepEndMs, precise: true))")
@@ -871,14 +847,14 @@ struct EditorWorkspace: View {
                     Text("\(time(cut.coreStartMs, precise: true)) – \(time(cut.coreEndMs, precise: true)) · \(Int(cut.confidence * 100))%")
                         .font(.system(.caption, design: .monospaced)).accessibilityIdentifier("currentRallyRange")
                 }
-                if !keptIds.contains(cut.id) { Text(cut.included ? "Removed by cleanup or ignored time" : "Removed by you").font(.caption.bold()).foregroundStyle(EditorPalette.danger) }
-                if selectedCleanup == nil { HStack(spacing: 6) {
+                if !keptIds.contains(cut.id) { Text(cut.included ? "Left out of the final cut" : "Removed by you").font(.caption.bold()).foregroundStyle(EditorPalette.danger) }
+                HStack(spacing: 6) {
                     Button(keptIds.contains(cut.id) ? "✓ Keep" : "Keep") { include(cut, true) }.frame(maxWidth: .infinity)
                         .buttonStyle(EditorActionButtonStyle(background: keptIds.contains(cut.id) ? EditorPalette.kept : .white, foreground: keptIds.contains(cut.id) ? EditorPalette.green : EditorPalette.ink, expand: true, border: keptIds.contains(cut.id) ? EditorPalette.green : EditorPalette.rail)).accessibilityIdentifier("keepRally")
-                        .accessibilityValue(!cut.included ? "removed" : keptIds.contains(cut.id) ? "included" : "automatically excluded")
+                        .accessibilityValue(!cut.included ? "removed" : keptIds.contains(cut.id) ? "included" : "excluded")
                     Button(!cut.included ? "✓ Remove" : "Remove") { include(cut, false) }.frame(maxWidth: .infinity)
-                        .buttonStyle(EditorActionButtonStyle(background: !cut.included ? EditorPalette.removed : .white, foreground: !cut.included ? .white : EditorPalette.suppression, expand: true, border: !cut.included ? EditorPalette.suppression : EditorPalette.rail)).accessibilityIdentifier("removeRally")
-                } }
+                        .buttonStyle(EditorActionButtonStyle(background: !cut.included ? EditorPalette.removed : .white, foreground: !cut.included ? .white : EditorPalette.exclusion, expand: true, border: !cut.included ? EditorPalette.exclusion : EditorPalette.rail)).accessibilityIdentifier("removeRally")
+                }
                 focusedTimeline(cut, desktop: desktop)
                 HStack {
                     Button(desktop ? "Set start" : "Set rally start here") { trim(cut, start: playheadMs, end: cut.coreEndMs) }.disabled(playheadMs > cut.coreEndMs - 100).accessibilityIdentifier("setRallyStart")
@@ -902,27 +878,7 @@ struct EditorWorkspace: View {
                     Button("Delete manual rally", role: .destructive) { replaceDraft(EditorMath.deleteManualCuts(draft, cutIds: currentGroup?.cutIds ?? [cut.id])) }
                         .buttonStyle(EditorActionButtonStyle(background: EditorPalette.paper, foreground: EditorPalette.ink)).accessibilityIdentifier("deleteManualRally")
                 }
-            } else if selectedCleanup == nil { Text("No rallies. Add a clip below.").font(.callout) }
-        }
-    }
-    private func cleanupControls(_ suggestion: SuppressionRegion) -> some View {
-        let removed = EditorMath.effectiveDecision(draft, suggestion: suggestion) == "suppress"
-        let explicit = draft.suppressionDecisionOverrides[suggestion.logicalId] != nil
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("AUTOMATIC CLEANUP").font(.caption.bold()).foregroundStyle(EditorPalette.suppression)
-                .accessibilityIdentifier("cleanupSelection").accessibilityValue(suggestion.id)
-            Text(!removed ? "Kept · \(time(suggestion.startMs))–\(time(suggestion.endMs)) stays in the video." : explicit ?
-                 "Removed by you · this cleanup section will be left out." :
-                 "Suggested removal · VolleySplice will leave out this likely non-play section unless you keep it.").font(isPhone ? .system(size: 11) : .caption)
-            HStack(spacing: 6) {
-                Button(!removed ? "✓ Keep" : "Keep") { decideCleanup(suggestion, keep: true) }
-                    .buttonStyle(EditorActionButtonStyle(background: !removed ? EditorPalette.kept : .white, foreground: !removed ? EditorPalette.green : EditorPalette.ink, expand: true, border: !removed ? EditorPalette.green : EditorPalette.rail))
-                    .accessibilityIdentifier("keepRally").accessibilityValue(removed ? (explicit ? "removed" : "automatically excluded") : "included")
-                Button(removed && !explicit ? "Remove · auto" : removed ? "✓ Remove" : "Remove") { decideCleanup(suggestion, keep: false) }
-                    .buttonStyle(EditorActionButtonStyle(background: removed ? (explicit ? EditorPalette.removed : Color(red: 1, green: 229 / 255.0, blue: 231 / 255.0)) : .white,
-                                                        foreground: removed && explicit ? .white : EditorPalette.suppression, expand: true, border: removed ? EditorPalette.suppression : EditorPalette.rail))
-                    .accessibilityIdentifier("removeRally")
-            }
+            } else { Text("No rallies. Add a clip below.").font(.callout) }
         }
     }
     private func focusedTimeline(_ cut: EditableCut, desktop: Bool) -> some View {
@@ -952,10 +908,8 @@ struct EditorWorkspace: View {
     private func focusedTrack(_ cut: EditableCut, window: TimeRange) -> some View {
         TimelineTrack(cuts: [cut], ignored: draft.ignoredIntervals, intervals: intervals,
             reviewIds: Set(reviewCuts.map(\.id)), serves: score.enabled ? visibleScore.serveMarkers : [], switches: score.enabled ? visibleScore.sideSwitchMarkers : [],
-            suggestions: suggestions, appliedSuggestionIds: presentation.appliedSuggestionIds,
-            removedSuggestionIds: presentation.userRemovedSuggestionIds, removedCutIds: presentation.userRemovedCleanupCutIds,
-            keptIds: keptIds, selectedCutIds: currentGroup?.cutIds ?? [], selectedSuggestionId: selectedSuggestionId, selectedServeId: currentServe?.id,
-            range: window, playheadMs: playheadMs, onSeek: seek, onSelectCleanup: selectCleanup)
+            keptIds: keptIds, selectedCutIds: currentGroup?.cutIds ?? [], selectedServeId: currentServe?.id,
+            range: window, playheadMs: playheadMs, onSeek: seek)
             .padding(.horizontal, RallyTrimScale.handleWidth / 2)
     }
     private var rangeTools: some View {
@@ -1110,8 +1064,7 @@ struct EditorWorkspace: View {
                                     }.buttonStyle(.plain).accessibilityIdentifier("clip-\(cut.id)")
                                         .accessibilityValue(status)
                                     Button {
-                                        // Android ledger toggles inclusion only; it does not
-                                        // resolve an independent cleanup or review decision.
+                                        // The register changes inclusion without marking the rally reviewed.
                                         edit { state in
                                             for index in state.cuts.indices where group.cutIds.contains(state.cuts[index].id) {
                                                 state.cuts[index].included = !included
@@ -1451,14 +1404,11 @@ struct EditorWorkspace: View {
         }
     }
     private func include(_ cut: EditableCut, _ keep: Bool) {
-        let members = rallyGroups.first { $0.cutIds.contains(cut.id) }?.cuts ?? [cut]
-        var value = draft
-        for member in members { value = EditorMath.setIncluded(value, cutId: member.id, included: keep) }
-        value.reviewedCutIds.formUnion(members.filter { $0.origin == .inferred }.map(\.id))
-        replaceDraft(value)
+        let group = rallyGroups.first { $0.cutIds.contains(cut.id) } ?? EditableRallyGroup(cuts: [cut])
+        decideRally(group, keep: keep)
     }
-    private func decideCleanup(_ suggestion: SuppressionRegion, keep: Bool) {
-        replaceDraft(EditorReview.decideCleanup(draft, suggestion: suggestion, keep: keep, reviewedCutIds: currentGroup?.cutIds ?? []))
+    private func decideRally(_ group: EditableRallyGroup, keep: Bool) {
+        replaceDraft(RallyReview.decide(draft, rally: group, suggestions: allSuggestions, keep: keep))
     }
     private func trim(_ cut: EditableCut, start: Int64, end: Int64) {
         if start != cut.coreStartMs {
@@ -1495,16 +1445,6 @@ struct EditorWorkspace: View {
         if let group = rallyGroups.first(where: { $0.id == next.id }) { selectRally(group, at: timestamp) }
         else { seek(timestamp) }
     }
-    private func nextCleanup() {
-        guard let suggestion = EditorReview.nextCleanup(presentation.pendingCleanup, positionMs: playheadMs, selectedId: selectedSuggestionId) else { return }
-        selectCleanup(suggestion)
-    }
-    private func selectCleanup(_ suggestion: SuppressionRegion) {
-        player.pause(); playing = false; exportTab = false
-        let start = max(bounds.startMs, suggestion.startMs - 2_000)
-        seek(EditorReview.firstReviewableTime(startMs: start, endMs: suggestion.endMs, ignored: draft.ignoredIntervals) ?? start)
-        selectedSuggestionId = suggestion.id
-    }
     private func nextServeReview() {
         guard !reviewServes.isEmpty else { return }
         let next: ServeMarker
@@ -1513,7 +1453,6 @@ struct EditorWorkspace: View {
         exportTab = false; seek(next.timestampMs); serveReviewReveal += 1
     }
     private func seek(_ value: Int64) {
-        selectedSuggestionId = nil
         selectedRallyId = nil
         // Context footage remains seekable for inspection. Play always restores
         // the selected rally's current retained boundary, including in All rallies.
@@ -1564,8 +1503,6 @@ struct EditorWorkspace: View {
         if playing != isPlaying { playing = isPlaying }
         if playing, stage != .rallies,
            let rally = RallyReview.at(playheadMs, in: rallyGroups), deck.selectedId != rally.id { deck.selectedId = rally.id }
-        if playing, let selected = suggestions.first(where: { $0.id == selectedSuggestionId }),
-           playheadMs < max(bounds.startMs, selected.startMs - 2_000) || playheadMs > selected.endMs { selectedSuggestionId = nil }
         if playing, stage == .rallies, playheadMs >= deckPlaybackRange.endMs {
             let end = deckPlaybackRange.endMs
             player.pause(); playing = false; seek(end); return
@@ -1689,7 +1626,7 @@ private struct SidebarMarkerList: View {
                                         Text(row.detail).font(phone ? .system(size: 9) : .caption2).foregroundStyle(EditorPalette.muted).lineLimit(1)
                                     }.frame(maxWidth: .infinity, minHeight: phone ? 32 : 44, alignment: .leading).padding(.horizontal, phone ? 2 : 6).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier(row.isServe ? "serve-\(row.id)" : "switch-\(row.id)")
-                                Button("Remove") { onRemove(row.id, row.isServe) }.font(phone ? .system(size: 9) : .caption2).buttonStyle(.plain).foregroundStyle(EditorPalette.suppression)
+                                Button("Remove") { onRemove(row.id, row.isServe) }.font(phone ? .system(size: 9) : .caption2).buttonStyle(.plain).foregroundStyle(EditorPalette.exclusion)
                                     .frame(minWidth: phone ? 34 : 44, minHeight: phone ? 32 : 44).accessibilityIdentifier("removeMarker-\(row.id)")
                             }.background(selectedId == row.id ? EditorPalette.acid.opacity(0.35) : row.needsReview ? EditorPalette.clipReview.opacity(0.14) : Color.clear)
                             Divider()
@@ -1720,7 +1657,7 @@ private struct TimelineLegend: View {
                         var x = -size.height
                         while x < size.width {
                             var line = Path(); line.move(to: CGPoint(x: x, y: size.height)); line.addLine(to: CGPoint(x: x + size.height, y: 0))
-                            context.stroke(line, with: .color(EditorPalette.suppression), lineWidth: 2); x += 6
+                            context.stroke(line, with: .color(EditorPalette.exclusion), lineWidth: 2); x += 6
                         }
                     }.frame(width: 20, height: 10).clipped()
                 }
@@ -1773,18 +1710,12 @@ private struct TimelineTrack: View {
     let reviewIds: Set<String>
     let serves: [ServeMarker]
     let switches: [SideSwitchMarker]
-    let suggestions: [SuppressionRegion]
-    let appliedSuggestionIds: Set<String>
-    let removedSuggestionIds: Set<String>
-    let removedCutIds: Set<String>
     let keptIds: Set<String>
     let selectedCutIds: Set<String>
-    let selectedSuggestionId: String?
     let selectedServeId: String?
     let range: TimeRange
     let playheadMs: Int64
     let onSeek: (Int64) -> Void
-    let onSelectCleanup: (SuppressionRegion) -> Void
     var scoreChanges: [ScoreChange] = []
     var onChangeSelected: ((ScoreChange) -> Void)?
     var body: some View {
@@ -1792,7 +1723,6 @@ private struct TimelineTrack: View {
             Canvas { context, size in
                 // Preserve complete outlines on the shorter phone overview rows.
                 let laneHeight = max(1, min(30, size.height - 24))
-                let suppressionHeight = max(1, size.height - 16)
                 func x(_ time: Int64) -> Double { Double(time - range.startMs) / Double(max(1, range.endMs - range.startMs)) * size.width }
                 func rectangle(_ start: Int64, _ end: Int64, y: Double, height: Double, color: Color) {
                     let a = max(0, x(start)); let b = min(size.width, x(end))
@@ -1800,7 +1730,7 @@ private struct TimelineTrack: View {
                 }
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(EditorPalette.rail.opacity(0.32)))
                 for cut in cuts {
-                    let userRemoved = !cut.included || removedCutIds.contains(cut.id)
+                    let userRemoved = !cut.included
                     let needsReview = reviewIds.contains(cut.id)
                     let padding = userRemoved ? EditorPalette.muted.opacity(0.55) : !keptIds.contains(cut.id) ? EditorPalette.danger.opacity(0.65) : needsReview ? EditorPalette.warning : EditorPalette.rail
                     let core = userRemoved ? EditorPalette.muted : needsReview ? EditorPalette.orange : EditorPalette.green
@@ -1813,23 +1743,6 @@ private struct TimelineTrack: View {
                     context.stroke(RoundedRectangle(cornerRadius: 4).path(in: CGRect(x: max(0, x(start)), y: 15, width: max(1, min(size.width, x(end)) - max(0, x(start))), height: laneHeight + 6)), with: .color(EditorPalette.orange), lineWidth: 2)
                 }
                 for region in ignored { rectangle(region.startMs, region.endMs, y: 0, height: size.height, color: EditorPalette.muted.opacity(0.5)) }
-                for suggestion in suggestions where suggestion.startMs < range.endMs && suggestion.endMs > range.startMs {
-                    let a = max(0, x(suggestion.startMs)), b = min(size.width, x(suggestion.endMs))
-                    let rect = CGRect(x: a, y: 8, width: max(2, b - a), height: suppressionHeight)
-                    let applied = appliedSuggestionIds.contains(suggestion.id)
-                    let color = removedSuggestionIds.contains(suggestion.id) ? EditorPalette.muted : EditorPalette.suppression
-                    context.fill(Path(rect), with: .color(color.opacity(applied ? 0.62 : 0.2)))
-                    if !applied { context.stroke(Path(rect), with: .color(color), lineWidth: 2) }
-                    var hatch = context
-                    hatch.clip(to: Path(rect))
-                    var position = a - suppressionHeight
-                    while position < b {
-                        var line = Path(); line.move(to: CGPoint(x: position, y: rect.maxY)); line.addLine(to: CGPoint(x: position + suppressionHeight, y: 8))
-                        hatch.stroke(line, with: .color(color.opacity(applied ? 0.95 : 0.55)), lineWidth: 2)
-                        position += 10
-                    }
-                    if selectedSuggestionId == suggestion.id { context.stroke(Path(rect.insetBy(dx: 1, dy: 2)), with: .color(.white), lineWidth: 1.5) }
-                }
                 if playheadMs >= range.startMs && playheadMs <= range.endMs {
                     context.fill(Path(CGRect(x: x(playheadMs) - 1, y: 0, width: 2, height: size.height)), with: .color(EditorPalette.orange))
                 }
@@ -1851,7 +1764,6 @@ private struct TimelineTrack: View {
                 let tolerance = Int64(10 / max(1, Double(geometry.size.width)) * Double(range.endMs - range.startMs))
                 let markers = serves.map(\.timestampMs) + switches.map(\.timestampMs)
                 if event.location.y <= 24, let marker = markers.min(by: { abs($0 - time) < abs($1 - time) }), abs(marker - time) <= tolerance { onSeek(marker) }
-                else if let suggestion = suggestions.first(where: { $0.startMs <= time && time < $0.endMs }) { onSelectCleanup(suggestion) }
                 else { onSeek(time) }
             }).accessibilityLabel("Source timeline, tap or drag to seek")
                 .accessibilityChildren {
@@ -1860,9 +1772,6 @@ private struct TimelineTrack: View {
                     }
                     ForEach(switches.filter { $0.timestampMs >= range.startMs && $0.timestampMs <= range.endMs }) { marker in
                         Button("Side switch at \(marker.timestampMs / 1000) seconds") { onSeek(marker.timestampMs) }.accessibilityIdentifier("timelineSwitch-\(marker.id)")
-                    }
-                    ForEach(suggestions.filter { $0.startMs < range.endMs && $0.endMs > range.startMs }, id: \.id) { region in
-                        Button("Cleanup at \(region.startMs / 1000) seconds") { onSelectCleanup(region) }.accessibilityIdentifier("timelineCleanup-\(region.id)")
                     }
                 }
             ForEach(scoreChanges) { event in

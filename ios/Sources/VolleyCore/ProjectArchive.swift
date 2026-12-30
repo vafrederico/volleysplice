@@ -305,12 +305,12 @@ public enum ProjectArchive {
     public static func suppressionRegions(_ bundle: JSONValue) throws -> [SuppressionRegion] {
         let duration = try ms(bundle["source"]?["media"]?["duration"], "source duration")
         return try (bundle["initialInference"]?["suppression"]?["suggestions"]?.array ?? []).map { region in
-            guard let id = region["id"]?.string, let logicalId = region["logicalId"]?.string else { throw ProjectError.invalid("Invalid suppression suggestion identity") }
-            let result = SuppressionRegion(id: id, logicalId: logicalId, startMs: try ms(region["start"], "suppression start"),
-                                     endMs: try ms(region["end"], "suppression end"),
+            guard let id = region["id"]?.string, let logicalId = region["logicalId"]?.string else { throw ProjectError.invalid("Invalid saved exclusion identifier") }
+            let result = SuppressionRegion(id: id, logicalId: logicalId, startMs: try ms(region["start"], "saved exclusion start"),
+                                     endMs: try ms(region["end"], "saved exclusion end"),
                                      eligiblePolicyIds: region["eligiblePolicyIds"]?.array?.compactMap(\.string) ?? [])
             guard !id.isEmpty, !logicalId.isEmpty, result.startMs < result.endMs, result.endMs <= duration,
-                  result.eligiblePolicyIds.allSatisfy({ ["conservative", "balanced", "aggressive"].contains($0) }) else { throw ProjectError.invalid("Invalid suppression suggestion range or policies") }
+                  result.eligiblePolicyIds.allSatisfy({ ["conservative", "balanced", "aggressive"].contains($0) }) else { throw ProjectError.invalid("Invalid saved exclusion range or settings") }
             return result
         }
     }

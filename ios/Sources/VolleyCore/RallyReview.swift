@@ -7,7 +7,7 @@ public enum EditorPlaybackPolicy {
     }
 }
 
-/// Source-time review stops. Cleanup and serve evidence outside detected rallies
+/// Source-time review stops. Serve markers outside detected rallies
 /// remain reachable; visiting a stop never resolves it.
 public struct RallyReviewStop: Equatable, Identifiable, Sendable {
     public var id: String
@@ -15,7 +15,6 @@ public struct RallyReviewStop: Equatable, Identifiable, Sendable {
     public var startMs: Int64
     public var endMs: Int64
     public var clipReview = false
-    public var cleanupIds: Set<String> = []
     public var serveIds: Set<String> = []
 }
 
@@ -26,7 +25,7 @@ public enum RallyReview {
         queue.first { $0.rallyId.map(rally.cutIds.contains) == true }
     }
 
-    /// A review remains pending until its clip, cleanup and serve decisions are
+    /// A review remains pending until its clip and serve decisions are
     /// resolved. Match the selected group's current membership as well as the
     /// visited stop, so opening a rally from the browser cannot bypass the gate.
     public static func canAdvance(focus: RallyReviewStop?, selected: EditableRallyGroup?, queue: [RallyReviewStop]) -> Bool {
@@ -61,19 +60,12 @@ public enum RallyReview {
                 startMs: rally?.keepStartMs ?? stop.startMs, endMs: rally?.keepEndMs ?? stop.endMs)
             value.startMs = min(value.startMs, stop.startMs); value.endMs = max(value.endMs, stop.endMs)
             value.clipReview = value.clipReview || stop.clipReview
-            value.cleanupIds.formUnion(stop.cleanupIds); value.serveIds.formUnion(stop.serveIds)
+            value.serveIds.formUnion(stop.serveIds)
             stops[key] = value
         }
         for cut in p.reviewCuts {
             let rally = p.groups.first { $0.cutIds.contains(cut.id) }
             add(rally, .init(id: "clip-" + cut.id, startMs: cut.keepStartMs, endMs: cut.keepEndMs, clipReview: true))
-        }
-        for cleanup in p.pendingCleanup {
-            let rally = p.groups.filter { $0.coreStartMs < cleanup.endMs && cleanup.startMs < $0.coreEndMs }.max {
-                min($0.coreEndMs, cleanup.endMs) - max($0.coreStartMs, cleanup.startMs) <
-                min($1.coreEndMs, cleanup.endMs) - max($1.coreStartMs, cleanup.startMs)
-            }
-            add(rally, .init(id: "cleanup-" + cleanup.id, startMs: cleanup.startMs, endMs: cleanup.endMs, cleanupIds: [cleanup.id]))
         }
         for serve in p.reviewServes {
             let rally = p.groups.first { $0.cutIds.contains(serve.rallyId ?? "") } ??
@@ -135,7 +127,7 @@ public enum RallyReview {
     }
     /// A pending serve does not invalidate the rally's current Keep/Remove choice.
     public static func selectedDecision(for rally: EditableRallyGroup, queue: [RallyReviewStop], effectiveIds: Set<String>) -> Bool? {
-        if let stop = pending(for: rally, queue: queue), stop.clipReview || !stop.cleanupIds.isEmpty { return nil }
+        if let stop = pending(for: rally, queue: queue), stop.clipReview { return nil }
         return retained(rally, effectiveIds: effectiveIds)
     }
     public static func neighbor(of rally: EditableRallyGroup, direction: Int, rallies: [EditableRallyGroup]) -> EditableRallyGroup? {
@@ -172,7 +164,7 @@ public enum RallyReview {
     /// A trim pauses for inspection, retaining the viewed frame unless excluded.
     public static func frameAfterTrim(_ frame: Int64, range: TimeRange) -> Int64 { min(max(frame, range.startMs), range.endMs) }
 
-    /// Apply the edit and reconcile all grouping, cleanup and score boundaries
+    /// Apply the edit and reconcile all grouping and score boundaries
     /// before finding the selected group's retained bounds. Old group membership
     /// chooses the edited cut only; it must never choose the post-edit clamp.
     public static func trimBoundary(_ draft: EditorDraft, selectedCutIds: Set<String>, isStart: Bool, valueMs: Int64,
@@ -207,12 +199,18 @@ public enum RallyReview {
         return .init(startMs: start, endMs: end)
     }
 
-    /// Explicit Keep/Remove resolves clip and cleanup work, never serve work.
-    public static func decide(_ draft: EditorDraft, rally: EditableRallyGroup?, cleanup: [SuppressionRegion], keep: Bool) -> EditorDraft {
+    /// Keep and Remove resolve the rally only. Serve decisions stay independent.
+    public static func decide(_ draft: EditorDraft, rally: EditableRallyGroup, suggestions: [SuppressionRegion] = [], keep: Bool) -> EditorDraft {
         var result = draft
-        for cut in rally?.cuts ?? [] { result = EditorMath.setIncluded(result, cutId: cut.id, included: keep) }
-        result.reviewedCutIds.formUnion((rally?.cuts ?? []).filter { $0.origin == .inferred }.map(\.id))
-        for suggestion in cleanup { result.suppressionDecisionOverrides[suggestion.logicalId] = keep ? "keep" : "suppress" }
+        for cut in rally.cuts { result = EditorMath.setIncluded(result, cutId: cut.id, included: keep) }
+        result.reviewedCutIds.formUnion(rally.cuts.filter { $0.origin == .inferred }.map(\.id))
+        // Keep can restore a rally excluded by an older saved project.
+        if keep {
+            for region in suggestions where region.eligiblePolicyIds.contains(draft.selectedSuppressionPolicy)
+                && rally.cuts.contains(where: { $0.coreStartMs < region.endMs && region.startMs < $0.coreEndMs }) {
+                result.suppressionDecisionOverrides[region.logicalId] = "keep"
+            }
+        }
         return result
     }
 }

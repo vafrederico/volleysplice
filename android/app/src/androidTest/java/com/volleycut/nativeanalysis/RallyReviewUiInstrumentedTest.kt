@@ -550,6 +550,18 @@ class RallyReviewUiInstrumentedTest {
     }
 
     @Test
+    fun editorClearsTheReviewNoticeAfterKeepingARally() = withProject { f ->
+        pill("Editor").performClick()
+        val notice = compose.onNodeWithText("VolleySplice is less certain", substring = true)
+        notice.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("editor-rally-keep").performScrollTo().performClick()
+        awaitDraft(f) { "R001" in it.reviewedCutIds }
+        notice.assertDoesNotExist()
+        compose.onNodeWithText("Checked · your keep/remove choice is saved.").assertDoesNotExist()
+        compose.onNodeWithText("AUTOMATIC CLEANUP").assertDoesNotExist()
+    }
+
+    @Test
     fun defaultRalliesKeepsProjectControlsTogether() = withProject(sourceName = "Match", legacyEditorPreference = true) { f ->
         compose.onNodeWithTag("workspace-rallies-tab").assertIsSelected()
         val rallyTab = compose.onNodeWithTag("workspace-rallies-tab").fetchSemanticsNode().boundsInRoot

@@ -13,8 +13,8 @@ struct CourtsideWorkspaceBar<ProjectItems: View>: View {
     let included: Int
     let duration: String
     let layoutDescription: String
-    let cleanup: Int, clips: Int, serves: Int
-    let onCleanup: () -> Void, onClips: () -> Void, onServes: () -> Void
+    let clips: Int, serves: Int
+    let onClips: () -> Void, onServes: () -> Void
     let onSettings: () -> Void, onDelete: () -> Void
     @ViewBuilder var projectItems: () -> ProjectItems
     #if DEBUG
@@ -103,7 +103,6 @@ struct CourtsideWorkspaceBar<ProjectItems: View>: View {
         }.frame(maxWidth: 314).defaultScrollAnchor(.trailing).guidedTourTarget("editor-review-queues")
     }
     @ViewBuilder private func reviewCounters(expanded: Bool) -> some View {
-        if cleanup > 0 { counter(cleanup, "cleanup", expanded: expanded, onCleanup) }
         counter(clips, "clips", expanded: expanded, onClips)
         counter(serves, "serves", expanded: expanded, onServes)
     }
@@ -361,7 +360,7 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                     }
                 }
                 CourtsideTimeline(rallies: rallies, effectiveIds: presentation.keptIds,
-                    reviewIds: presentation.pendingConfidenceIds, removedIds: presentation.userRemovedCleanupCutIds, ignored: draft.ignoredIntervals,
+                    reviewIds: presentation.pendingConfidenceIds, ignored: draft.ignoredIntervals,
                     bounds: bounds, playhead: playhead, selected: rally,
                     reviewServes: score.enabled ? presentation.reviewServes : [], sideSwitches: sideSwitches,
                     switchTime: sideSwitchPlacement?.timestampMs, onSeek: onSeek, onTrim: onTrim)
@@ -383,9 +382,8 @@ struct CourtsideDeckWorkspace<Video: View>: View {
                 .accessibilityIdentifier("deckEditingToolsDisclosure")
             }
         } else if let focus = navigation.focus {
-            Text(focus.cleanupIds.isEmpty ? "Serve review" : "Cleanup review").font(.headline)
+            Text("Serve review").font(.headline)
             Text("\(deckTime(focus.startMs)) – \(deckTime(focus.endMs))").monospacedDigit()
-            decisions
             serveChoices
         } else {
             Text("No rallies yet").font(.headline)
@@ -667,7 +665,6 @@ struct CourtsideTimeline: View {
     let rallies: [EditableRallyGroup]
     let effectiveIds: Set<String>
     var reviewIds: Set<String> = []
-    var removedIds: Set<String> = []
     let ignored: [IgnoredSourceInterval]
     let bounds: TimeRange
     let playhead: Int64
@@ -713,7 +710,7 @@ struct CourtsideTimeline: View {
             ForEach([previous, selected, next].compactMap { $0 }, id: \.id) { rally in
                 let active = rally.id == selected.id
                 ForEach(rally.cuts, id: \.id) { cut in
-                    let removed = !cut.included || removedIds.contains(cut.id)
+                    let removed = !cut.included
                     let review = reviewIds.contains(cut.id)
                     let padding = removed ? EditorPalette.muted.opacity(0.55) : !effectiveIds.contains(cut.id) ? EditorPalette.danger.opacity(0.65) : review ? EditorPalette.warning : EditorPalette.rail
                     let core = removed ? EditorPalette.muted : review ? EditorPalette.orange : EditorPalette.green

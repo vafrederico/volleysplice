@@ -93,11 +93,6 @@ class ScoreTrackingUiInstrumentedTest {
                             cuts = emptyList(),
                             joinedGaps = emptyList(),
                             ignored = emptyList(),
-                            suggestions = emptyList(),
-                            appliedSuggestionIds = emptySet(),
-                            userRemovedSuggestionIds = emptySet(),
-                            userRemovedCleanupCutIds = emptySet(),
-                            selectedSuggestionId = null,
                             selectedCutIds = emptySet(),
                             effectiveIds = emptySet(),
                             confidenceThreshold = .5f,
@@ -109,7 +104,7 @@ class ScoreTrackingUiInstrumentedTest {
                             sideSwitchMarkers = emptyList(),
                             selectedScoreMarkerId = null,
                             onMarkerSelect = { id, _ -> selectedId = id },
-                            onSeek = { timestamp, _, _ -> seekTimestamp = timestamp },
+                            onSeek = { timestamp, _ -> seekTimestamp = timestamp },
                         )
                     }
                 }

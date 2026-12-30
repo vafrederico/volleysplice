@@ -793,25 +793,22 @@ internal object EditorMath {
         return candidate.takeIf { it < endMs }
     }
 
-    fun nextSuppressionSuggestion(
-        suggestions: List<AnalysisTypes.SuppressionSuggestion>,
-        positionMs: Long,
-        selectedFragmentId: String?,
-        reviewPrerollMs: Long = 2_000,
-    ): AnalysisTypes.SuppressionSuggestion? {
-        if (suggestions.isEmpty()) return null
-        val ordered = suggestions.sortedWith(
-            compareBy<AnalysisTypes.SuppressionSuggestion> { it.startMs() }
-                .thenBy { it.endMs() },
+    fun decideRally(
+        draft: EditorDraft,
+        rally: EditableRallyGroup,
+        included: Boolean,
+        suppression: AnalysisTypes.SuppressionAnalysis?,
+    ): EditorDraft {
+        val ids = rally.cutIds
+        // Keep can restore a rally excluded by an older saved project.
+        val restored = if (included) activeSuggestions(draft, suppression).filter { region ->
+            rally.cuts.any { it.coreStartMs < region.endMs() && region.startMs() < it.coreEndMs }
+        }.associate { it.logicalId() to SuppressionDecision.KEEP } else emptyMap()
+        return draft.copy(
+            cuts = draft.cuts.map { if (it.id in ids) it.copy(included = included) else it },
+            reviewedCutIds = draft.reviewedCutIds + rally.cuts.filter { it.origin == CutOrigin.INFERRED }.map { it.id },
+            suppressionDecisionOverrides = draft.suppressionDecisionOverrides + restored,
         )
-        val selectedIndex = ordered.indexOfFirst { it.fragmentId() == selectedFragmentId }
-        if (selectedIndex >= 0) {
-            val selected = ordered[selectedIndex]
-            if (positionMs in (selected.startMs() - reviewPrerollMs).coerceAtLeast(0)..selected.endMs()) {
-                return ordered[(selectedIndex + 1) % ordered.size]
-            }
-        }
-        return ordered.firstOrNull { it.startMs() >= positionMs } ?: ordered.first()
     }
 
     fun detailWindow(

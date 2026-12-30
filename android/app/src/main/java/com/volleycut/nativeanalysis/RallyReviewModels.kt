@@ -1,23 +1,19 @@
 package com.volleycut.nativeanalysis
 
-/** One review stop can contain a clip decision, cleanup decisions and several serves. */
+/** One review stop can contain a clip decision and several serves. */
 internal data class RallyReviewItem(
     val key: String,
     val rallyId: String?,
     val startMs: Long,
     val endMs: Long,
     val clipReview: Boolean = false,
-    val cleanupIds: Set<String> = emptySet(),
     val serveIds: Set<String> = emptySet(),
 )
 
-internal data class RallyReviewCleanup(val id: String, val startMs: Long, val endMs: Long)
-
-/** Group related decisions without dropping cleanup/serve evidence outside detected rallies. */
+/** Group related decisions without dropping serve markers outside detected rallies. */
 internal fun rallyReviewQueue(
     rallies: List<EditableRallyGroup>,
     pendingClipIds: Set<String>,
-    cleanup: List<RallyReviewCleanup>,
     serves: List<ServeMarker>,
     ignored: List<IgnoredSourceInterval>,
 ): List<RallyReviewItem> {
@@ -31,7 +27,6 @@ internal fun rallyReviewQueue(
             startMs = minOf(existing?.startMs ?: Long.MAX_VALUE, rally?.keepStartMs ?: item.startMs, item.startMs),
             endMs = maxOf(existing?.endMs ?: 0, rally?.keepEndMs ?: item.endMs, item.endMs),
             clipReview = existing?.clipReview == true || item.clipReview,
-            cleanupIds = existing?.cleanupIds.orEmpty() + item.cleanupIds,
             serveIds = existing?.serveIds.orEmpty() + item.serveIds,
         )
     }
@@ -39,15 +34,6 @@ internal fun rallyReviewQueue(
         if (EditorMath.firstReviewableTime(rally.keepStartMs, rally.keepEndMs, ignored) != null) {
             add(rally, RallyReviewItem("", rally.id, rally.keepStartMs, rally.keepEndMs, clipReview = true))
         }
-    }
-    cleanup.forEach { suggestion ->
-        if (EditorMath.firstReviewableTime(suggestion.startMs, suggestion.endMs, ignored) == null) return@forEach
-        val rally = rallies.filter { it.coreStartMs < suggestion.endMs && suggestion.startMs < it.coreEndMs }
-            .maxByOrNull { minOf(it.coreEndMs, suggestion.endMs) - maxOf(it.coreStartMs, suggestion.startMs) }
-        add(rally, RallyReviewItem(
-            "cleanup-${suggestion.id}", rally?.id, suggestion.startMs, suggestion.endMs,
-            cleanupIds = setOf(suggestion.id),
-        ))
     }
     serves.filter { it.side == ServingSide.REVIEW && !EditorMath.isTimestampIgnored(it.timestampMs, ignored) }
         .forEach { marker ->
@@ -63,7 +49,7 @@ internal fun rallyReviewQueue(
     return items.values.sortedWith(reviewOrder(rallies))
 }
 
-// A stop may start before its rally (padding, cleanup, or an early serve).
+// A stop may start before its rally (padding or an early serve).
 // Match the list's order, using source time for reviews outside rallies.
 private fun reviewOrder(rallies: List<EditableRallyGroup>): Comparator<RallyReviewItem> {
     val byId = rallies.withIndex().associateBy { it.value.id }
