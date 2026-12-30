@@ -95,7 +95,9 @@ export async function processReplay(file: File, instance: string | undefined, pl
     const peaks = cached?.peaks ?? new Map<number, Float32Array>();
     report("prepare", 1 / 3);
     const opening = performance.now();
-    const media = await openLocalMedia(file, { analyzeAudio: false, signal });
+    // Match Insights reads the audio track before tracking, just like rally
+    // analysis. Let the shared reader reuse file streams on macOS Chrome.
+    const media = await openLocalMedia(file, { analyzeAudio: true, signal });
     profile.openMs = performance.now() - opening;
     try {
       report("prepare", 2 / 3);

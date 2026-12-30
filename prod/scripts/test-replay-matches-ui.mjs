@@ -4,17 +4,19 @@ import { createTestServer } from "./ui-test-server.mjs";
 import { applyReview, boxesAt, playersAt, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
 import { replayProfile } from "../src/lib/on-device/replay-profile.ts";
 
-// Only replace the expensive model invocation. Exercise the actual planning,
-// clock selection, cache slicing, roster mapping and review code.
+// Keep planning, clock selection, cache slicing, roster mapping and review real.
 const server = await createTestServer({ plugins: [{
   name: "record-tracking-calls", enforce: "pre",
   load(id) {
+    if (id.endsWith("/on-device/media.ts")) return `
+      export const openLocalMedia = (file, options) => file.open(options);
+    `;
     if (id.endsWith("/replay-inference.ts")) return `
       export const predict = (media, ...args) => media.predict(...args);
     `;
   },
 }] });
-const { trackMatches } = await server.ssrLoadModule("/src/lib/on-device/replay-processing.ts");
+const { processReplay, trackMatches } = await server.ssrLoadModule("/src/lib/on-device/replay-processing.ts");
 const { contactFrame } = await server.ssrLoadModule("/src/lib/on-device/replay-core/finish.ts");
 const { reviewedPlan, summarize } =
   await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
@@ -55,6 +57,20 @@ function fixture() {
     } };
   return { state, calls, media };
 }
+
+test("Match Insights opts into the shared audio reader and releases it after all matches", async () => {
+  const { state, calls, media } = fixture();
+  const { signal } = new AbortController();
+  let disposed = false;
+  const file = { open(options) {
+    assert.equal(options.analyzeAudio, true);
+    assert.equal(options.signal, signal);
+    return { ...media, input: { dispose() { disposed = true; } } };
+  } };
+  await processReplay(file, undefined, reviewedPlan(state), signal, () => {});
+  assert.equal(calls.length, 2);
+  assert.equal(disposed, true);
+});
 
 test("sets reuse tracking, matches start fresh at the file cut and keep separate cache context", async () => {
   const { state, calls, media } = fixture();

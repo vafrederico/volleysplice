@@ -9,7 +9,7 @@ export async function benchmarkReplay(file, config, report = () => {}) {
   const profile = replayProfile();
   const signal = new AbortController().signal;
   const start = performance.now();
-  const media = await openLocalMedia(file, { analyzeAudio: false, signal });
+  const media = await openLocalMedia(file, { analyzeAudio: true, signal });
   try {
     if (config.verifyFeatures && !config.fps) {
       const end = Math.min(media.info.duration, config.end ?? Infinity);
