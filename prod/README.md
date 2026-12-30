@@ -77,9 +77,20 @@ game duration covered by a step divided by its elapsed time. ETA is the
 remaining time for that step, estimated after enough work has completed.
 Setup and storage have no video speed. Cached and skipped steps are labeled.
 
-Replay reuses the main 2 Hz player observations and 10 Hz ball peaks. Missing
-appearance descriptors and ball samples are generated on demand. The shared
-player scan seeds a sparse roster. Choose a team size to override detection.
+Deep analysis reuses compatible 10 Hz ball peaks from the main pass. It builds
+its roster from Replay's own 10 Hz pose detections and appearance descriptors.
+The 2 Hz serving-side player scan stays separate. Choose a team size to override
+the estimated count. The worker selects a clear lineup, applies the reviewed
+side changes and uses Replay's identity tracker to collect additional unambiguous
+examples. Both automatic and supplied rosters feed the same feature and scoring
+code. Sixes requires another video pass for the roster-dependent far-court crop.
+Older results remain available until **Update player tracking** succeeds.
+Recheck saved names because the new run can assign different letters.
+To start over, choose **Reset deep analysis for this video** and confirm.
+This clears the saved run, player names and individual action corrections
+for the current project and restores automatic team sizing. Rally edits,
+scores, shared detections and downloaded models stay available.
+
 On FP16 WebGPU, doubles and fours batch eight frames at a time. A shader
 resizes the input and selects pose candidates on the GPU. Sixes retains
 single-frame pose inference. Missing ball inputs share the pose video decode.
@@ -135,6 +146,12 @@ the video and includes every player regardless of the overlay filters.
 - `npm run build` — TypeScript check and verified static build (checks serving-head assets, policies, and encoder pairings; `models/serving-side/export-validation.json` records export parity).
 - `npm run test:web` (from repo root) — shared web unit test suite.
 
+For an optional cross-language feature check, activate the local analysis
+environment and run `node scripts/check-replay-features.mjs` from `prod/`.
+This developer test uses the original Python reference on synthetic inputs
+to check all 128 appearance, 88 scene and 199 player channels. The browser
+build and its offline inference worker have no Python dependency.
+
 ### Timing local analysis
 
 From `prod/`, run `npm run prepare-assets` and then `node scripts/benchmark-analysis.mjs`.
@@ -189,6 +206,20 @@ For a reference comparison, set `VOLLEYCUT_REPLAY_LEDGER` and
 the reference roster and reports one-to-one action and actor matches at the
 exact frame and within 200 ms, over both the full stream and the labeled
 half-open intervals. No reference predictions are sent to the inference worker.
+
+Add `WEB_BENCH_REPLAY_AUTOMATIC=1` to withhold player counts, identities and
+anchor boxes. The browser receives the reference clock and side-switch times.
+Set `WEB_BENCH_REPLAY_PROJECT` to a matching full-video feedback file to score
+on its kept rally cores. This only changes scoring boundaries. Use a project
+with the same court switches as the reference. The comparison scores raw
+contacts before editor serve and redo rules.
+
+For identity scoring, match unique measured reference boxes at IoU of at
+least 0.75, excluding competing overlaps above 0.5. A single one-to-one
+letter mapping maximizes agreement across all scored rallies. Report
+`consistent / matched` alongside `matched / measured` to expose missing tracks.
+A switch requires two adjacent runs of at least five samples each on the
+same browser track within one rally. Each affected track counts separately.
 
 ## Run locally
 

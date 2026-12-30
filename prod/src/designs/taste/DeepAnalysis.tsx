@@ -2,7 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import type { ReadyDesignReview } from "../useDesignReview";
 import type { Prototype } from "./index";
 import { applyReview, playerSide, withPlayerOverrides, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
-import { readReplay, updateReplay } from "@/lib/project-store";
+import { readReplay, resetDeepAnalysis, updateReplay } from "@/lib/project-store";
 import { readTracking, trackingVersion } from "@/lib/on-device/tracking-cache";
 import { downloadBlob } from "@/lib/on-device/export-delivery";
 import { comparisonFile } from "./replay-export";
@@ -25,6 +25,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const key = plan ? JSON.stringify([instance, trackingVersion, "replay-v1", size, plan.start, plan.end, plan.switches]) : "";
   const [saved, setSaved] = useState<Saved>();
   const [loading, setLoading] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const pendingReset = useRef<Promise<void> | null>(null);
   const [names, setNames] = useState<Names>({});
   const [overrides, setOverrides] = useState<Overrides>();
   const [options, setOptions] = useState(defaults);
@@ -38,6 +40,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   useEffect(() => {
     let live = true;
     setLoading(true);
+    pendingReset.current = null;
+    setResetting(false);
     setOptions(defaults);
     setNames({});
     setOverrides(undefined);
@@ -55,7 +59,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
         setOverrides(corrections);
       }).catch(() => { if (live) setError("Local storage is unavailable. Results may only last until you close this page."); })
       .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
+    return () => { live = false; pendingReset.current = null; };
   }, [instance]);
   useEffect(() => {
     setJob(undefined);
@@ -86,8 +90,34 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
       .catch(() => setError("Player corrections could not be saved on this device."));
   }, [instance, runId]);
 
+  async function reset() {
+    if (pendingReset.current || current.current || loading || exporting) return;
+    if (!window.confirm("Reset Deep analysis for this video? This deletes the saved results, player names and action corrections. Your rally edits, scores and downloaded models will stay.")) return;
+    const request = instance ? resetDeepAnalysis(instance) : Promise.resolve();
+    pendingReset.current = request;
+    setResetting(true);
+    try {
+      await request;
+      if (pendingReset.current !== request) return;
+      setSaved(undefined);
+      setSize(0);
+      setNames({});
+      setOverrides(undefined);
+      setOptions(defaults);
+      setExportError("");
+      setError("");
+    } catch {
+      if (pendingReset.current === request) setError("Couldn’t reset Deep analysis. Check browser storage and try again.");
+    } finally {
+      if (pendingReset.current === request) {
+        pendingReset.current = null;
+        setResetting(false);
+      }
+    }
+  }
+
   async function run() {
-    if (!plan || !file || current.current || loading) return;
+    if (!plan || !file || current.current || pendingReset.current || loading) return;
     const controller = new AbortController();
     current.current = controller;
     const { signal } = controller;
@@ -142,7 +172,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     }
   }
   return { plan, game, size, setSize, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
-    exportAnalysis, exporting, exportError,
+    exportAnalysis, exporting, exportError, reset, resetting,
+    legacyRoster: !!game && !saved?.data.inference?.rosterSource,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
     seek: (time: number) => { state.setFinalPreview(false); state.setPlayhead(time); }, time: state.playhead };
 }
@@ -269,14 +300,22 @@ export function DeepAnalysis() {
     <summary>Deep analysis</summary>
     <div className="da-content">
       {error && <p role="alert">{error}</p>}
-      {!loading && !job && connected && <div className="da-filters">
+      {!loading && !analysis.resetting && !job && connected && <div className="da-filters">
         <label>Players per team <select disabled={!!analysis.notice} value={analysis.size} onChange={e => analysis.setSize(Number(e.target.value))}>
           <option value={0}>Detect automatically</option>
           {[2, 3, 4, 6].map(n => <option key={n} value={n}>{n}</option>)}
         </select></label>
       </div>}
-      {loading ? <p role="status">Checking saved analysis…</p> : game ? <>
-        <p>{game.players.length} estimated player identities. Check close calls on video.</p>
+      {analysis.resetting ? <p role="status">Resetting Deep analysis…</p> :
+        loading ? <p role="status">Checking saved analysis…</p> : game && !job ? <>
+        {analysis.legacyRoster && <>
+          <p role="status">{analysis.notice || (connected
+            ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
+            : "Reconnect the source video to update player tracking.")}</p>
+          <button type="button" disabled={!connected || !!analysis.notice} onClick={run}>Update player tracking</button>
+        </>}
+        <p>{analysis.size ? "Selected" : "Detected"} {game.players.length / 2} players per team ({game.players.length} total).
+          {connected && " Change Players per team above to correct the count."}</p>
         <Controls analysis={analysis} />
         <ReplayStats game={game} names={names} seek={seek} />
         <Actions analysis={analysis} />
@@ -296,6 +335,10 @@ export function DeepAnalysis() {
           {stale ? "Update analysis" : "Process video"}
         </button>
       </>}
+      {!loading && !analysis.resetting && !job && (game || stale) &&
+        <button type="button" disabled={!!analysis.notice || analysis.exporting} onClick={analysis.reset}>
+          Reset deep analysis for this video
+        </button>}
     </div>
   </details>;
 }

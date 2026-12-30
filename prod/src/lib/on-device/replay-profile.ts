@@ -8,7 +8,7 @@ export type DetectorProfile = ReturnType<typeof detectorProfile>;
 
 export function replayProfile() {
   return { pose: detectorProfile(), audioDecodeMs: 0, provider: "", fallbackMs: 0, poseBatch: 1, ballProvider: "", stages: {} as Record<string, number>,
-    player: detectorProfile(), ball: detectorProfile(), cacheReadMs: 0, openMs: 0,
-    cacheWriteMs: 0, reusedBoxes: 0, reusedPeaks: 0, trackingMs: 0, trajectoryMs: 0, contactsMs: 0, totalMs: 0 };
+    ball: detectorProfile(), cacheReadMs: 0, openMs: 0,
+    cacheWriteMs: 0, reusedPeaks: 0, trackingMs: 0, trajectoryMs: 0, contactsMs: 0, totalMs: 0 };
 }
 export type ReplayProfile = ReturnType<typeof replayProfile>;

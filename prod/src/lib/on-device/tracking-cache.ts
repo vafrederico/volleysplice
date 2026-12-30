@@ -29,6 +29,6 @@ export function saveTracking(instance: string, window: AnalysisWindow, people: P
     const merged = cached?.peaks ?? new Map();
     for (const [tick, values] of peaks) merged.set(tick, values);
     return { version: trackingVersion, start: window.start, end: window.end, peaks: merged,
-      people: cached?.people[0]?.descriptor.length && !people[0]?.descriptor.length ? cached.people : people };
+      people: cached && (!people.length || (cached.people[0]?.descriptor.length && !people[0]?.descriptor.length)) ? cached.people : people };
   });
 }

@@ -5,7 +5,12 @@ import type { Maps } from "./maps";
 // observation. Process the reverse sequence with the same gravity prior.
 function project({ peaks, cam }: Maps, step: number, progress?: (fraction: number) => void) {
   const n = peaks.length,
-    paths = range(n).map(() => range(8).map(() => [0, 0, 0, 0, 0, 0, 0]));
+    // Replay projects even the zero-weight rows at the boundaries. Their
+    // geometry still enters turn_near when every candidate has zero support.
+    paths = range(n).map(t => range(8).map(i => {
+      const d = i < 4 ? 1 : 2;
+      return [cam[t][0], F(cam[t][1] + 2.25 * d * d), 0, step * 4.5 * d, 0, 0, 0];
+    }));
   const vx = new Float32Array(24),
     vy = vx.slice(),
     q = vx.slice();

@@ -557,6 +557,7 @@ try {
   const restoredPanel = await openAnalysis(checked, "restoredPanel", { ...review, projectInstanceId: instanceId });
   for (let i = 0; i < 20 && !restoredPanel.querySelector(".da-actions"); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  assert.ok(button("Update player tracking", restoredPanel).disabled);
   assert.match(restoredPanel.querySelector(".da-actions").textContent, /SetAri/);
   assert.match(restoredPanel.querySelector(".da-stats").textContent, /Ari/);
   assert.ok(document.querySelectorAll('.da-markers button[aria-label*="Ari"]').length >= 1);
@@ -666,6 +667,38 @@ try {
   assert.equal(reopened.querySelector(".da-action-undo"), null);
   assert.match(reopened.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter Ari → Attacker B/);
   assert.deepEqual((await store.readReplay(instanceId, "actionPlayers")).players, {});
+  const projectBefore = await store.getProject(review.projectId);
+  const other = await store.putProject({ ...projectBefore, id: "other-video", instanceId: undefined });
+  await store.updateReplay(other.instanceId, "result", () => result);
+  await store.updateReplay(other.instanceId, "names", () => ({ A: "Other" }));
+  const shared = { peaks: new Map([[3, Float32Array.of(4,5,6)]]) };
+  await store.updateReplay(instanceId, "tracking", () => shared);
+  const resetButton = "Reset deep analysis for this video";
+  window.confirm = message => {
+    assert.match(message, /player names and action corrections/);
+    return false;
+  };
+  await click(resetButton, reopened);
+  assert.ok(reopened.querySelector(".da-actions"));
+  assert.ok(await store.readReplay(instanceId, "result"));
+  window.confirm = () => true;
+  await click(resetButton, reopened);
+  for (let i = 0; i < 20 && !button("Process video", reopened); i++)
+    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  assert.equal(button(resetButton, reopened), undefined);
+  assert.equal(reopened.querySelector(".da-actions"), null);
+  assert.equal(document.querySelector(".da-markers button"), null);
+  for (const key of ["result", "names", "actionPlayers"])
+    assert.equal(await store.readReplay(instanceId, key), undefined);
+  assert.deepEqual(await store.readReplay(instanceId, "tracking"), shared);
+  assert.deepEqual(await store.getProject(review.projectId), projectBefore);
+  assert.deepEqual(await store.readReplay(other.instanceId, "result"), result);
+  assert.deepEqual(await store.readReplay(other.instanceId, "names"), { A: "Other" });
+  const resetPanel = await openAnalysis(checked, "after-reset", { ...connected, projectInstanceId: instanceId });
+  for (let i = 0; i < 20 && !button("Process video", resetPanel); i++)
+    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  assert.equal(button("Process video", resetPanel).disabled, false);
+  assert.equal(resetPanel.querySelector(".da-filters select").value, "0");
   const detached = await openAnalysis(checked, "disconnected", review);
   assert.equal(button("Process video", detached).disabled, true);
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");

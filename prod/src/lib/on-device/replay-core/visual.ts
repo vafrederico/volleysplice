@@ -1,5 +1,5 @@
 import type { Mat } from "@techstark/opencv-js";
-import { clip, Grid, quantile, range, rank, round, type Cv, type Detection } from "./grid";
+import { clip, Grid, quantile, range, rank, round, type Cv, type Detection, type Samples } from "./grid";
 import { half, overlap, decodeBatch } from "../replay-pose";
 import { normalizedHalf } from "../replay-gpu";
 
@@ -111,7 +111,8 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
   }
 }
 
-export function observe(cv: Cv, g: Grid, t: number, frame: Uint8Array, rows: Float32Array) {
+export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: Float32Array) {
+  const sixes = g instanceof Grid && g.p === 12;
   const image = new cv.Mat(540, 960, cv.CV_8UC3),
     small = new cv.Mat(),
     gray = new cv.Mat(),
@@ -142,9 +143,9 @@ export function observe(cv: Cv, g: Grid, t: number, frame: Uint8Array, rows: Flo
       detections.push({
         box,
         pose,
-        crop: g.p === 12 ? crop.data.slice() : new Uint8Array(0),
+        crop: sixes ? crop.data.slice() : new Uint8Array(0),
         appearance: appearance(hsv.data, gray.data),
-        marks: g.p === 12 ? landmarks(cv, image, box, pose) : undefined,
+        marks: sixes ? landmarks(cv, image, box, pose) : undefined,
       });
     }
   } finally {
@@ -167,7 +168,7 @@ function compact(raw: Uint16Array) {
   return data;
 }
 type Infer = (name: string, values: Uint16Array, dims: number[]) => Promise<Uint16Array>;
-export async function serialPose(cv: Cv, frame: Uint8Array, g: Grid, infer: Infer) {
+export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: Infer) {
   const image = new cv.Mat(540, 960, cv.CV_8UC3);
   image.data.set(frame);
   async function view(x: number, y: number, w: number, h: number, center = false, extra = false) {
@@ -207,7 +208,7 @@ export async function serialPose(cv: Cv, frame: Uint8Array, g: Grid, infer: Infe
     const wide = await view(0, 180, 960, 360),
       center = await view(192, 170, 576, 252, true);
     const out = decodeBatch(compact(wide), compact(center), 1, rank);
-    if (g.p !== 12) return out;
+    if (!(g instanceof Grid) || g.p !== 12) return out;
     const anchors = g.anchors.filter(([t, i]) => !g.near[t][i]).map((a) => a[2]);
     if (!anchors.length) throw Error("Sixes requires a far-side player reference.");
     const w = Math.min(

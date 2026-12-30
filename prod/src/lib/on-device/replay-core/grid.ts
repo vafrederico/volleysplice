@@ -85,24 +85,31 @@ export type Detection = {
   appearance: Float32Array;
   marks?: Float32Array;
 };
-export class Grid {
+// The two standard pose views are independent of player count and identity.
+// Keep the exact same samples when assigning a roster after the video pass.
+export class Samples {
   readonly n: number;
-  readonly p: number;
   readonly step: number;
-  readonly roster: Roster;
   readonly detections: Detection[][];
   readonly gray: Uint8Array[];
+  constructor({ count, fps }: Pick<Config, "count" | "fps">, samples?: Samples) {
+    this.step = fps / 10;
+    this.n = Math.ceil(count / this.step);
+    this.detections = samples?.detections ?? new Array(this.n);
+    this.gray = samples?.gray ?? new Array(this.n);
+  }
+}
+export class Grid extends Samples {
+  readonly p: number;
+  readonly roster: Roster;
   readonly near: boolean[][];
   readonly valid: boolean[];
   readonly segments: [number, number][] = [];
   readonly anchors: [number, number, number[]][];
-  constructor({ roster, count, fps }: Config) {
+  constructor({ roster, count, fps }: Config, samples?: Samples) {
+    super({ count, fps }, samples);
     this.roster = roster;
-    this.step = fps / 10;
-    this.n = Math.ceil(count / this.step);
     this.p = roster.players.length;
-    this.detections = new Array(this.n);
-    this.gray = new Array(this.n);
     this.anchors = roster.anchors.map(([f, id, rect]) => [
       Math.min(this.n - 1, round(f / this.step)),
       roster.players.indexOf(id),

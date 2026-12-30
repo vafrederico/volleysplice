@@ -1,6 +1,8 @@
 import type * as Ort from "onnxruntime-web";
 import { loadCv } from "./worker-cv";
-import { Grid, rank, type Config, type Cv, type Model } from "./replay-core/grid";
+import { Grid, Samples, rank, type Cv, type Model } from "./replay-core/grid";
+import { automaticRoster } from "./replay-core/roster";
+import type { ReplayConfig } from "./replay-inference";
 import { contactAudio } from "./replay-core/audio";
 import { observe, serialPose } from "./replay-core/visual";
 import { identify, recoverTracks, trackingGrid } from "./replay-core/identity";
@@ -30,7 +32,8 @@ let ball: Ort.InferenceSession | undefined;
 let context: (Uint8Array | undefined)[] = [];
 let pipeline: ReturnType<typeof posePipeline> | undefined;
 let cv: Cv;
-let grid: Grid;
+let samples: Samples;
+let settings: ReplayConfig;
 let audio: Float32Array;
 let ort: typeof Ort;
 const sessions = new Map<string, Ort.InferenceSession>();
@@ -71,12 +74,13 @@ async function single(name: string, values: Uint16Array, dims: number[]) {
 let webgpu = false;
 async function init(
   root: string,
-  config: Config & { serial?: boolean; ballCpu?: boolean; cpu?: boolean },
+  config: ReplayConfig,
   needBall: boolean,
 ) {
   const base = new URL("replay-v1/", root).href,
     runtime = new URL("ort/", root).href;
-  grid = new Grid(config);
+  settings = config;
+  samples = config.roster ? new Grid({ ...config, roster: config.roster }) : new Samples(config);
   ort = await import(/* @vite-ignore */ runtime + "ort.all.min.mjs");
   ort.env.wasm.wasmPaths = runtime;
   ort.env.wasm.numThreads = 1;
@@ -86,7 +90,7 @@ async function init(
   const provider = adapter?.features.has("shader-f16") ? "webgpu" : "wasm";
   if (provider === "webgpu") ort.env.webgpu.adapter = adapter as unknown as typeof ort.env.webgpu.adapter;
   webgpu = provider === "webgpu";
-  const batched = provider === "webgpu" && config.roster.players.length !== 12 && !config.serial;
+  const batched = provider === "webgpu" && config.roster?.players.length !== 12 && !config.serial;
   const [files, vision] = await Promise.all([
     Promise.all(Object.values(assets).map((asset) => verifiedAsset(base + asset.name, asset))),
     loadCv(new URL("opencv-worker.js", root).href),
@@ -175,7 +179,7 @@ self.onmessage = async ({ data }) => {
       postMessage({ provider, batch: pipeline ? batchSize : 1 });
     } else if (data.type === "audio") {
       const start = performance.now();
-      audio = contactAudio(data.pcm, grid.n, reportFraction(f => progress("audio", f)));
+      audio = data.features ?? contactAudio(data.pcm, samples.n, reportFraction(f => progress("audio", f)));
       timings.audioFeaturesMs = performance.now() - start;
       postMessage({});
     } else if (data.type === "batch") {
@@ -189,17 +193,27 @@ self.onmessage = async ({ data }) => {
         start = performance.now();
         rows = decodeBatch(wide, center, frames.length, rank);
       } else {
-        rows = await serialPose(cv, frames[0], grid, single);
+        rows = await serialPose(cv, frames[0], samples, single);
         start = performance.now();
       }
       frames.forEach((frame, i) =>
-        observe(cv, grid, data.i + i, frame, rows.subarray(i * 1120, (i + 1) * 1120)),
+        observe(cv, samples, data.i + i, frame, rows.subarray(i * 1120, (i + 1) * 1120)),
       );
       timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
       gpuOperation = gpuBall;
       postMessage(await trackBall(data.i, data.small, data.indices));
       gpuOperation = false;
     } else {
+      const beforeRoster = performance.now();
+      const roster = settings.roster ?? automaticRoster(samples, settings);
+      timings.rosterMs = performance.now() - beforeRoster;
+      // Replay's third (far court) view needs real anchor geometry up front.
+      if (!settings.roster && roster.players.length === 12) {
+        postMessage({ sixesRoster: roster, timings, audio }, { transfer: [audio.buffer] });
+        return;
+      }
+      const grid = samples instanceof Grid ? samples : new Grid({ ...settings, roster }, samples);
+      progress("identity");
       const start = performance.now(),
         tracking = trackingGrid(grid);
       progress("identity", 1 / 3);
@@ -240,7 +254,7 @@ self.onmessage = async ({ data }) => {
       const roles = receiveRoles(grid, d, timed, ids, tracks);
       const final = passes(grid, d, timed, ids, tracks, data.peaks, roles);
       const events = final.map((e) => [e.frame, grid.roster.players[e.i], e.a]);
-      postMessage({ events, timings, tracks }, { transfer: [tracks.buffer] });
+      postMessage({ events, timings, tracks, roster }, { transfer: [tracks.buffer] });
     }
   } catch (error) {
     postMessage({ error: String(error), gpuOperation });

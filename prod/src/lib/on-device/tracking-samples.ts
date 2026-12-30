@@ -7,7 +7,7 @@ import type { OpenedMedia } from "./media";
 import { neuralEmbeddingTimes } from "./neural-contract";
 import { copyPlayerCrop } from "./neural-image";
 import { NeuralWorkerClient } from "./neural-worker-client";
-import { addAppearance, decodePlayers, type PlayerObservation } from "./player-switch-model";
+import { decodePlayers, type PlayerObservation } from "./player-switch-model";
 import { nearestSamplesAtTimestampsFromSequentialPass } from "./sequential-samples";
 import { recordingSource } from "./recording-samples";
 import type { NormalizedRoi } from "./types";
@@ -193,25 +193,6 @@ export async function playerEvidence(media: OpenedMedia, intervals: object, wind
     await sampleBgr(media, Array.from(scan.times), window, false, (bgr, i) => scan.add(scan.times[i], bgr), progress, signal, profile);
     return await scan.finish();
   } finally { scan.dispose(); }
-}
-
-/** A serving-only scan has boxes but no appearance vectors. Reuse those boxes exactly. */
-export async function completeAppearance(media: OpenedMedia, people: PlayerObservation[], window: AnalysisWindow,
-  progress: Progress, signal: AbortSignal, profile?: DetectorProfile) {
-  const frames = new Map<number, PlayerObservation[]>();
-  for (const p of people) {
-    if (p.descriptor.length) continue;
-    if (!frames.has(p.time)) frames.set(p.time, []);
-    frames.get(p.time)!.push(p);
-  }
-  if (!frames.size) return;
-  const times = [...frames.keys()];
-  const cv = await awaitWithAbort(loadOpenCv(), signal);
-  await sampleBgr(media, times, window, false, async (bgr, i) => {
-    const before = performance.now();
-    addAppearance(frames.get(times[i])!, bgr, cv);
-    if (profile) profile.appearanceMs += performance.now() - before;
-  }, progress, signal, profile);
 }
 
 export async function ballEvidence(media: OpenedMedia, ticks: number[], window: AnalysisWindow, progress: Progress,

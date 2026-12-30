@@ -7,7 +7,8 @@ import { detectorProfile, type ReplayProfile } from "./replay-profile";
 import { reportFraction, type ReplayReporter } from "./replay-progress";
 import { missingBallTicks, type Action, type Roster, type ReplayPlan } from "./replay";
 
-type Result = { tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number> };
+type Result = { tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
+type SixesSetup = { sixesRoster: Roster; timings: Record<string, number>; audio: Float32Array };
 
 async function audio(media: OpenedMedia, start: number, end: number, signal: AbortSignal, report: ReplayReporter) {
   const pcm = new Float32Array(Math.ceil((end - start) * 16000));
@@ -35,9 +36,10 @@ async function audio(media: OpenedMedia, start: number, end: number, signal: Abo
 }
 
 class GpuError extends Error {}
-type Config = { roster: Roster; count: number; fps: number; cpu?: boolean; serial?: boolean; ballCpu?: boolean };
+export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
+  cpu?: boolean; serial?: boolean; ballCpu?: boolean };
 
-export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Config,
+export async function predict(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
   peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile) {
   const start = performance.now();
   // Keep partial GPU results out of the cache if this device needs the CPU path.
@@ -57,8 +59,9 @@ export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Conf
   }
 }
 
-async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
-  peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile) {
+async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
+  peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile,
+  setup?: SixesSetup): Promise<Result> {
   const worker = new Worker(new URL("./replay-worker.ts", import.meta.url), { type: "module" });
   // Only one request is active. A second batch can decode while the first runs.
   function request<T>(message: object, transfer: Transferable[] = []) {
@@ -69,7 +72,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
       worker.onerror = e => { signal.removeEventListener("abort", abort); reject(new Error(e.message || "Replay worker failed")); };
       worker.onmessage = ({ data }) => {
         if (data.type === "progress") {
-          if (!signal.aborted) report(data.stage, data.fraction);
+          if (!signal.aborted && !(setup && data.stage === "models")) report(data.stage, data.fraction);
           return;
         }
         signal.removeEventListener("abort", abort);
@@ -80,20 +83,25 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
     });
   }
   try {
-    report("models");
+    if (setup) report("teams", 0, "Tracking far court");
+    else report("models");
     const start = performance.now();
     const first = Math.round(plan.start * 10);
     const needBall = new Set(missingBallTicks(plan, peaks).map(t => t-first));
     const { provider, batch } = await request<{ provider: string; batch: number }>({ type: "init", root: trackingRoot(), config, ball: !!needBall.size });
     profile.provider = provider;
     profile.poseBatch = batch;
-    profile.ballProvider = config.serial || config.ballCpu ? "wasm" : needBall.size ? provider : "cached";
-    profile.pose.workerSetupMs = performance.now() - start;
-    const sound = performance.now();
-    const pcm = await audio(media, plan.start, plan.end, signal, report);
-    profile.audioDecodeMs = performance.now() - sound;
-    report("audio");
-    await request<void>({ type: "audio", pcm }, [pcm.buffer]);
+    profile.pose.workerSetupMs += performance.now() - start;
+    if (setup) {
+      await request<void>({ type: "audio", features: setup.audio }, [setup.audio.buffer]);
+    } else {
+      profile.ballProvider = config.serial || config.ballCpu ? "wasm" : needBall.size ? provider : "cached";
+      const sound = performance.now();
+      const pcm = await audio(media, plan.start, plan.end, signal, report);
+      profile.audioDecodeMs = performance.now() - sound;
+      report("audio");
+      await request<void>({ type: "audio", pcm }, [pcm.buffer]);
+    }
     const n = Math.ceil(config.count / (config.fps / 10));
     const rows = new Float32Array(n * 36);
     const times = Array.from({ length: n }, (_, i) => {
@@ -102,8 +110,8 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
       return (first + i) / 10;
     });
     const before = performance.now();
-    report("video", 0, needBall.size ? undefined : "Tracking players");
-    const progress = reportFraction(fraction => report("video", fraction));
+    if (!setup) report("video", 0, needBall.size ? undefined : "Tracking players");
+    const progress = reportFraction(fraction => report(setup ? "teams" : "video", fraction));
     let pending: Promise<void> | undefined;
     let frames: Uint8Array[] = [];
     let balls: (Uint8Array | undefined)[] = [];
@@ -137,12 +145,19 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
     }, () => {}, signal, profile.pose, needBall);
     profile.ball.frames += needBall.size;
     await pending;
-    profile.pose.jobs = Math.ceil(n/batch) * (config.roster.players.length === 12 ? 3 : 2);
-    profile.pose.wallMs = performance.now() - before;
-    report("identity");
+    profile.pose.jobs += Math.ceil(n/batch) * (config.roster?.players.length === 12 ? 3 : 2);
+    profile.pose.wallMs += performance.now() - before;
+    if (!setup) report("teams", config.roster ? "skipped" : 0);
     const contacts = performance.now();
-    const result = await request<Result>({ type: "finish", peaks: rows }, [rows.buffer]);
-    profile.contactsMs = performance.now() - contacts;
+    const result = await request<Result | SixesSetup>({ type: "finish", peaks: rows }, [rows.buffer]);
+    profile.trackingMs += result.timings.rosterMs;
+    if ("sixesRoster" in result) {
+      worker.terminate();
+      return predictOnce(media, plan, { ...config, roster: result.sixesRoster }, peaks, signal, report, profile, result);
+    }
+    profile.contactsMs = performance.now() - contacts - result.timings.rosterMs;
+    if (setup) for (const [name, ms] of Object.entries(setup.timings))
+      result.timings[name] = (result.timings[name] ?? 0) + ms;
     profile.stages = result.timings;
     profile.pose.workerInferenceMs = result.timings["wide.onnx"] + result.timings["center.onnx"];
     return result;

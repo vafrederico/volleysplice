@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestServer } from "./ui-test-server.mjs";
-import { boxesAt, automaticRoster, applyReview, modelData, missingBallTicks, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
+import { boxesAt, applyReview, modelData, missingBallTicks, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
 import { ballPeaks } from "../src/lib/on-device/replay-ball.ts";
 import { decodeBatch } from "../src/lib/on-device/replay-pose.ts";
 import { placeMarkers } from "../src/designs/taste/replay-markers.ts";
@@ -92,8 +92,13 @@ function people() {
   return result;
 }
 
+function exampleRoster(plan) {
+  return { players: ["A","B","C","D"], sides: [[0,["A","B"]],
+    ...plan.switches.map(t => [Math.round((t - plan.start) * 30),["C","D"]])], anchors: [[0,"A",[250,280,310,460]]] };
+}
+
 function fixture(plan, peaks = new Map(), events = []) {
-  const roster = automaticRoster(people(), plan, 30);
+  const roster = exampleRoster(plan);
   const tracks = new Float32Array(180 * 4 * 5);
   for (let tick = 0; tick < 180; tick++) tracks.set([250,280,310,460,.95], tick * 20);
   return applyReview(plan, modelData(roster, 30, 0, peaks, { events, tracks }));
@@ -160,16 +165,6 @@ test("action corrections follow the source contact and respect reviewed serving 
   assert.deepEqual(regrouped.groups[0].events.map(e => e.p), ["?2", "A", "D"]);
 });
 
-test("low-confidence spectators do not promote a four-player team to sixes", () => {
-  const plan = reviewedPlan(review());
-  const lineup = people().slice(0, 4);
-  const crowd = Array.from({ length: 11 }, (_, i) => ({ ...lineup[i % 4],
-    left: 80*i, right: 80*i+50, confidence: i < 8 ? .91 : .65 }));
-  assert.equal(automaticRoster(crowd, plan, 30).players.length, 8);
-  assert.equal(automaticRoster(crowd, plan, 30, 6).players.length, 12);
-  assert.equal(automaticRoster(crowd.map(p => ({ ...p, confidence: .93 })), plan, 30).players.length, 12);
-});
-
 test("reviewed serve and switch control team identity even without server identification", () => {
   const state = review();
   const plan = reviewedPlan(state);
@@ -234,7 +229,7 @@ test("comparison export preserves full tracking precision, model frames and revi
   plan.rallies[0].id = "private-rally";
   plan.rallies[0].serves[0].id = "private-marker";
   const observations = people();
-  const roster = automaticRoster(observations, plan, 30);
+  const roster = exampleRoster(plan);
   const events = [[12,"A","serve"], [45,"B","set"], [75,"A","attack"], [150,"B","pass"]];
   const tracks = new Float32Array(175 * 4 * 5);
   tracks.set([42.1,21,55,73,.98], 170 * 20 + 5);

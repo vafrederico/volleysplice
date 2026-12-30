@@ -1,12 +1,11 @@
 // Ordered as executed. Only passes over the game have a video-time rate.
 const steps = [
   ["prepare", "Preparing video", false],
-  ["players", "Locating players", true],
-  ["teams", "Setting teams", false],
   ["models", "Loading models", false],
   ["decode", "Reading audio", true],
   ["audio", "Analyzing sound", true],
   ["video", "Tracking players & ball", true],
+  ["teams", "Setting teams", true],
   ["identity", "Matching players", true],
   ["motion", "Analyzing motion", true],
   ["paths", "Tracing ball paths", true],
@@ -40,7 +39,7 @@ export function advanceReplayProgress(
 ): ReplayStep[] {
   const index = steps.findIndex(([id]) => id === stage);
   // A failed accelerator attempt restarts at model loading. Discard its
-  // partial timings, keeping the completed roster and preparation steps.
+  // partial timings, keeping the completed preparation step.
   const retry = stage === "models" && value === 0 && previous[index].status !== "pending";
   const fresh = retry ? startReplayProgress(now) : null;
   return previous.map((step, i) => {

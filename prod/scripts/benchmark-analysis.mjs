@@ -11,11 +11,11 @@ import { createRequire } from "node:module";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { referenceVideo, compareReplay } from "./replay-parity.mjs";
+import { referenceVideo, compareIdentities, compareReplay } from "./replay-parity.mjs";
 
 const env = process.env;
 const validation = env.WEB_BENCH_REPLAY_KEY
-  ? await referenceVideo(env.WEB_BENCH_REPLAY_KEY, env.VOLLEYCUT_REPLAY_LEDGER) : null;
+  ? await referenceVideo(env.WEB_BENCH_REPLAY_KEY, env.VOLLEYCUT_REPLAY_LEDGER, env.WEB_BENCH_REPLAY_AUTOMATIC === "1") : null;
 if (!validation && !env.WEB_BENCH_INPUT) throw new Error("WEB_BENCH_INPUT is required.");
 for (const key of ["WEB_BENCH_BROWSER", "WEB_BENCH_HARNESS"]) {
   if (!env[key]) throw new Error(`${key} is required.`);
@@ -77,13 +77,25 @@ try {
   await page.setInputFiles("input", validation?.file ?? env.WEB_BENCH_INPUT);
   let cold;
   if (validation) {
-    const { config, reference, rallies } = validation;
-    const { events, profile, comparison: ball, tracks } = await page.evaluate(async config => {
+    const { config, reference } = validation;
+    let rallies = validation.rallies;
+    if (env.WEB_BENCH_REPLAY_PROJECT) {
+      const project = JSON.parse(await readFile(env.WEB_BENCH_REPLAY_PROJECT, "utf8"));
+      const { start, end } = project.source.gameWindow;
+      assert(start === 0 && Math.abs(end * config.fps - config.count) < 2, "Expected a full-length project on the reference clock.");
+      rallies = project.finalExportProvenance
+        .filter(s => s.kind === "inferred-core" || s.kind === "manual")
+        .map(s => [s.start * config.fps, s.end * config.fps]);
+      assert(rallies.length, "No kept rallies in project.");
+    }
+    const { events, profile, comparison: ball, tracks, identity } = await page.evaluate(async config => {
       const { benchmarkReplay } = await import("/bench.js");
       return benchmarkReplay(document.querySelector("input").files[0], config);
     }, { ...config, serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
-    console.log(JSON.stringify({ browser: browser.version(), profile, ball, tracks,
-      comparison: compareReplay(reference, events, rallies, config.fps, config.roster.sides) }));
+    const automatic = identity && compareIdentities(validation.tracks, rallies, identity.players, identity.boxes);
+    const aligned = automatic ? events.map(([f,p,a]) => [f, automatic.mapping[p] ?? "unknown", a]) : events;
+    console.log(JSON.stringify({ browser: browser.version(), profile, ball, tracks, automatic,
+      comparison: compareReplay(reference, aligned, rallies, config.fps, validation.sides) }));
   } else if (replayRanges) {
     let baseline;
     for (const [scenario, switches] of [["shared", false], ["appearance", false], ["shared", true], ["cold", false], ["full", true]]) {

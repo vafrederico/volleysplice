@@ -16,7 +16,7 @@ export async function benchmarkReplay(file, config, report = () => {}) {
       ? await ballEvidence(media, ticks, plan, (i, n) => report("ball", i / n), signal, undefined, profile.ball)
       : new Map();
     if (config.serial) profile.ball.wallMs = performance.now() - start;
-    const { events, tracks } = await predict(media, plan, config, peaks, signal, report, profile);
+    const { events, tracks, roster } = await predict(media, plan, config, peaks, signal, report, profile);
     profile.totalMs = performance.now() - start;
     const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
       byte => byte.toString(16).padStart(2, "0")).join("");
@@ -37,6 +37,7 @@ export async function benchmarkReplay(file, config, report = () => {}) {
       }
       comparison = { changed, maxError, changedPath: a.filter((p,i) => p?.x !== b[i]?.x || p?.y !== b[i]?.y).length };
     }
-    return { events, profile, comparison, tracks: await hash(tracks), peaks: await hash(ball) };
+    const identity = config.roster ? undefined : { players: roster.players, boxes: Array.from(tracks) };
+    return { events, profile, comparison, identity, tracks: await hash(tracks), peaks: await hash(ball) };
   } finally { media.input.dispose(); }
 }
