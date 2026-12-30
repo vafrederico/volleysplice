@@ -527,7 +527,11 @@ and retain each file's rate and first timestamp for contact timing.
   takes a 960 × 360 crop at (0, 180) and a 576 × 252 crop at (192, 170).
   Resize to 1280 × 480 and 960 × 420 respectively. Pad the center view by
   14 rows above and below with value 114. Both graphs take normalized RGB
-  in FP16 channel-first order. Merge the views into at most 20 detections
+  in channel-first order rounded to FP16. On adapters without shader-f16,
+  widen these values and the weights to FP32, run pose inference, then
+  pack the predictions back to FP16 for the shared decoder. Arithmetic
+  differences can change detections near thresholds.
+  Merge the views into at most 20 detections
   per tick. Each carries a box, confidence, 17 keypoint triples and a
   128-value appearance descriptor from a 16 × 32 HSV and grayscale crop.
   Sixes uses far-side roster anchors for an additional zoom and retains

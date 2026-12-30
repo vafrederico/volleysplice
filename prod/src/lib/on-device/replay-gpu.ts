@@ -14,11 +14,11 @@ type ViewName = keyof typeof views;
 // Only applied after verifying the graph digest. These are the 16 constant
 // Reshape batch dimensions and the input/output dimensions of each graph.
 // scripts/verify-replay-release.py checks the patch against ONNX serialization.
-export function specializePose(name: ViewName, graph: ArrayBuffer) {
+export function specializePose(name: ViewName, graph: ArrayBuffer, size = batchSize) {
   const bytes = new Uint8Array(graph);
   for (const offset of batch[name]) {
     if (bytes[offset] !== 1) throw new Error("Unexpected pose model batch dimension.");
-    bytes[offset] = batchSize;
+    bytes[offset] = size;
   }
   return graph;
 }
@@ -40,10 +40,10 @@ function kernel(device: GPUDevice, code: string, buffers: GPUBuffer[]) {
 
 // OpenCV INTER_LINEAR uses 11-bit coefficients and two intermediate
 // truncations for byte images. Texture filtering gives different detections.
-function prepareShader({ width, height, top, x, y }: typeof views[ViewName]) {
+function prepareShader({ width, height, top, x, y }: typeof views[ViewName], fp32: boolean) {
   return `
 @group(0) @binding(0) var<storage,read> src: array<u32>;
-@group(0) @binding(1) var<storage,read_write> dst: array<u32>;
+@group(0) @binding(1) var<storage,read_write> dst: array<${fp32 ? "vec2f" : "u32"}>;
 @group(0) @binding(2) var<storage,read> coeff: array<vec4u>;
 fn pixel(i:u32) -> u32 { return (src[i >> 2] >> (8u * (i & 3u))) & 255u; }
 fn horizontal(row:u32, col:vec4u) -> u32 {
@@ -66,7 +66,8 @@ fn main(@builtin(global_invocation_id) i:vec3u) {
     let row = coeff[${width-top}u + i.y];
     pair = vec2u(resize(row,coeff[2u*i.x],base),resize(row,coeff[2u*i.x+1u],base));
   }
-  dst[pos] = normalized(pair.x) | (normalized(pair.y) << 16u);
+  let packed = normalized(pair.x) | (normalized(pair.y) << 16u);
+  dst[pos] = ${fp32 ? "unpack2x16float(packed)" : "packed"};
 }`;
 }
 
@@ -90,16 +91,17 @@ function axis(count: number, length: number, stride: number) {
 
 // Keep every score for the release's tie ordering. Copy only rows that
 // could survive its confidence gate. Each record is an index and 56 halves.
-function selectShader(n: number, stride: number) {
+function selectShader(n: number, stride: number, fp32: boolean) {
   return `
-@group(0) @binding(0) var<storage,read> raw: array<u32>;
+@group(0) @binding(0) var<storage,read> raw: array<${fp32 ? "vec2f" : "u32"}>;
 @group(0) @binding(1) var<storage,read_write> compact: array<atomic<u32>>;
+fn pair(i:u32) -> u32 { return ${fp32 ? "pack2x16float(raw[i])" : "raw[i]"}; }
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) i:vec3u) {
   if (i.x >= ${n/2}u) { return; }
   let base = i.y * ${stride}u;
   let p = i.y * ${n*28}u + i.x;
-  let score = raw[p + ${n*2}u];
+  let score = pair(p + ${n*2}u);
   atomicStore(&compact[base + 1u + i.x], score);
   for (var k=0u;k<2u;k++) {
     if (unpack2x16float(score)[k] < 0.02) {continue;}
@@ -108,8 +110,8 @@ fn main(@builtin(global_invocation_id) i:vec3u) {
     let start = base + ${1+n/2}u + row * 29u;
     atomicStore(&compact[start], 2u*i.x+k);
     for (var j=0u;j<28u;j++) {
-      let lo = (raw[p + j*${n}u] >> (k*16u)) & 65535u;
-      let hi = raw[p + j*${n}u + ${n/2}u] >> (k*16u);
+      let lo = (pair(p + j*${n}u) >> (k*16u)) & 65535u;
+      let hi = pair(p + j*${n}u + ${n/2}u) >> (k*16u);
       atomicStore(&compact[start+1u+j], lo | (hi << 16u));
     }
   }
@@ -117,7 +119,9 @@ fn main(@builtin(global_invocation_id) i:vec3u) {
 }
 
 export function posePipeline(ort: typeof Ort, device: GPUDevice, sessions: Map<string, Ort.InferenceSession>,
-  timings: Record<string, number>, overlap: boolean) {
+  timings: Record<string, number>, overlap: boolean, batchSize: number, fp32: boolean) {
+  const dataType = fp32 ? "float32" : "float16";
+  const bytesPerValue = fp32 ? 4 : 2;
   const storage = (size: number) => device.createBuffer({ size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const frames = storage(batchSize * inputBytes);
@@ -128,18 +132,18 @@ export function posePipeline(ort: typeof Ort, device: GPUDevice, sessions: Map<s
     const coeffs = new Uint32Array([...axis(width, w, 3), ...axis(height-2*top, h, 960*3), ...normalizedHalf]);
     const coeff = storage(coeffs.byteLength);
     device.queue.writeBuffer(coeff,0,coeffs);
-    const input = storage(batchSize*3*height*width*2);
-    const output = storage(batchSize*56*anchors*2);
+    const input = storage(batchSize*3*height*width*bytesPerValue);
+    const output = storage(batchSize*56*anchors*bytesPerValue);
     const stride = 1 + anchors/2 + 29*maxCandidates;
     const size = batchSize*stride*4;
     const compact = storage(size);
     // GPU commands are submitted in order, so input/output scratch is reusable
     // after the copy is queued. Each outstanding map needs its own buffer.
     const available: GPUBuffer[] = [];
-    const prepare = kernel(device,prepareShader(spec),[frames,input,coeff]);
-    const select = kernel(device,selectShader(anchors,stride),[output,compact]);
-    const feeds = { images: ort.Tensor.fromGpuBuffer(input, { dataType: "float16", dims: [batchSize,3,height,width] }) };
-    const fetches = { output0: ort.Tensor.fromGpuBuffer(output, { dataType: "float16", dims: [batchSize,56,anchors] }) };
+    const prepare = kernel(device,prepareShader(spec,fp32),[frames,input,coeff]);
+    const select = kernel(device,selectShader(anchors,stride,fp32),[output,compact]);
+    const feeds = { images: ort.Tensor.fromGpuBuffer(input, { dataType, dims: [batchSize,3,height,width] }) };
+    const fetches = { output0: ort.Tensor.fromGpuBuffer(output, { dataType, dims: [batchSize,56,anchors] }) };
     return async (count: number) => {
       const start = performance.now();
       const before = device.createCommandEncoder();

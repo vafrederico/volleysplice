@@ -555,6 +555,9 @@ try {
   assert.match(panelReady.textContent, durationHint);
   assert.doesNotMatch(panelReady.textContent, /Resolve all rallies/);
   assert.equal(button("Generate match insights", panelReady).disabled, false);
+  await act(async () => button("Generate match insights", panelReady).click());
+  assert.match(panelReady.querySelector('[role="alert"]').textContent, /Match Insights is not supported.*edit rallies/);
+  assert.equal(button("Generate match insights", panelReady).disabled, false);
   assert.equal(button("Export match insights", panelReady), undefined);
   assert.equal(panelReady.nextElementSibling.classList.contains("td-clip-inspector"), true);
   // Restore a completed analysis with no source attached. A saved name

@@ -523,12 +523,14 @@ pairs, kill rate, serving and passing from these events.
 
 The [inference coordinator](prod/src/lib/on-device/replay-inference.ts)
 uses a dedicated browser worker, TypeScript, OpenCV.js and ONNX Runtime Web.
-An FP16-capable WebGPU adapter can run pose and missing ball inference.
-The batched pose path specializes the two graphs to eight frames and adjusts
+WebGPU runs pose and missing ball inference. The batched pose path
+specializes both graphs to eight frames with shader-f16, or two frames
+with FP32 to limit GPU memory. The scheduler adjusts
 the number of batches in flight. Ordered submission preserves ball triplets
 across batch boundaries. The sixes pass with a known roster uses single-frame
-pose inference. GPU failures can retry at reduced concurrency and fall back
-to WebAssembly. Team, motion and check graphs use FP32 WebAssembly.
+pose inference. GPU failures can retry once using FP32 at reduced concurrency.
+The browser stops if WebGPU is unavailable or the retry fails. Team, motion
+and check graphs use FP32 WebAssembly.
 The installed browser models and dependencies support offline operation.
 No Python process, CUDA installation or inference server is required.
 

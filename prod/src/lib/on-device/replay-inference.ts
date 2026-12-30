@@ -1,3 +1,4 @@
+import { unavailable } from "./replay-support";
 import { BatchWindow } from "./replay-window";
 import { AudioAccumulator } from "./audio-features";
 import { LibswresampleWasmResampler } from "./libswresample-wasm";
@@ -36,16 +37,20 @@ async function audio(media: OpenedMedia, start: number, end: number, signal: Abo
   }
 }
 
-class GpuError extends Error {}
+class GpuError extends Error {
+  constructor(message: string, readonly fp32: boolean) { super(message); }
+}
 export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
   sources?: SourceClock[];
+  // Also used for a retry if an adapter advertises FP16 but fails to run it.
+  forceFp32?: boolean;
   sampleStart?: number;
   concurrency?: number; verifyFeatures?: boolean; cpu?: boolean; serial?: boolean; ballCpu?: boolean };
 
 export async function predict(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
   peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile) {
   const start = performance.now();
-  // Keep partial GPU results out of the cache if this device needs the CPU path.
+  // Keep partial GPU results out of the cache across retries or a device failure.
   const working = new Map(peaks);
   try {
     const result = await predictOnce(media, plan, config, working, signal, report, profile);
@@ -53,15 +58,18 @@ export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Repl
     return result;
   } catch (error) {
     signal.throwIfAborted();
-    if (!(error instanceof GpuError) || config.cpu || config.serial) throw error;
-    const retry = config.concurrency !== 1 && profile.poseBatch > 1;
-    console.warn(retry ? "Retrying with one tracking batch" : "Replay GPU unavailable, retrying on CPU", error);
+    if (!(error instanceof GpuError) || config.cpu) throw error;
+    if ((config.forceFp32 || error.fp32) && (config.concurrency === 1 || profile.poseBatch <= 1)) {
+      console.warn("Match Insights GPU unavailable", error);
+      throw new Error(unavailable, { cause: error });
+    }
+    console.warn("Retrying with FP32 and one tracking batch", error);
     profile.fallbackMs += performance.now() - start;
     profile.pose = detectorProfile();
     profile.ball = detectorProfile();
     profile.peakBatches = profile.queueWaitMs = 0;
     profile.trackingMs = 0;
-    return predict(media, plan, { ...config, concurrency: 1, cpu: !retry }, peaks, signal, report, profile);
+    return predict(media, plan, { ...config, forceFp32: true, concurrency: 1 }, peaks, signal, report, profile);
   }
 }
 
@@ -85,7 +93,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
       return;
     }
     if (data.error) {
-      fail(data.gpuOperation ? new GpuError(data.error) : new Error(data.error));
+      fail(data.gpuOperation ? new GpuError(data.error, data.fp32) : new Error(data.error));
       return;
     }
     const id = data.i ?? -1;
@@ -106,7 +114,8 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     const start = performance.now();
     const first = Math.round(plan.start * 10);
     const needBall = new Set(missingBallTicks(plan, peaks).map(t => t-first));
-    const { provider, batch } = await request<{ provider: string; batch: number }>({ type: "init", root: trackingRoot(), config, ball: !!needBall.size });
+    const { provider, batch, fp32 } = await request<{ provider: string; batch: number; fp32: boolean }>({ type: "init", root: trackingRoot(), config, ball: !!needBall.size });
+    profile.posePrecision = fp32 ? "fp32" : "fp16";
     profile.provider = provider;
     profile.poseBatch = batch;
     profile.pose.workerSetupMs += performance.now() - start;

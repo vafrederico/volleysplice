@@ -59,7 +59,7 @@ const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "a
 const missing = env.WEB_BENCH_MISSING_DETECTOR;
 if (missing && missing !== "ball" && missing !== "player") throw new Error("Unknown detector");
 const origin = "https://benchmark.invalid";
-const browser = await chromium.launch({ executablePath: env.WEB_BENCH_BROWSER, headless: true });
+const browser = await chromium.launch({ executablePath: env.WEB_BENCH_BROWSER, headless: env.WEB_BENCH_HEADED !== "1" });
 try {
   const page = await browser.newPage({ serviceWorkers: "block" });
   page.on("console", message => {
@@ -88,7 +88,9 @@ try {
       const result = await page.evaluate(async config => {
         const { benchmarkReplay } = await import("/bench.js");
         return benchmarkReplay(document.querySelector("input").files[0], config);
-      }, { concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true, end: options.end });
+      }, { concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true,
+        forceFp32: env.WEB_BENCH_REPLAY_FP32 === "1", start: options.start, end: options.end,
+        serveStarts: env.WEB_BENCH_REPLAY_SERVES && JSON.parse(env.WEB_BENCH_REPLAY_SERVES) });
       assert.equal(result.profile.provider, "webgpu");
       assert.equal(result.profile.fallbackMs, 0, "Unexpected fallback during tracking sweep.");
       assert.ok(result.outputs.features?.length >= 2);
@@ -111,7 +113,7 @@ try {
     const { events, profile, comparison: ball, tracks, identity } = await page.evaluate(async config => {
       const { benchmarkReplay } = await import("/bench.js");
       return benchmarkReplay(document.querySelector("input").files[0], config);
-    }, { ...config, serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
+    }, { ...config, forceFp32: env.WEB_BENCH_REPLAY_FP32 === "1", serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
     const automatic = identity && compareIdentities(validation.tracks, rallies, identity.players, identity.boxes);
     const aligned = automatic ? events.map(([f,p,a]) => [f, automatic.mapping[p] ?? "unknown", a]) : events;
     console.log(JSON.stringify({ browser: browser.version(), profile, ball, tracks, automatic,

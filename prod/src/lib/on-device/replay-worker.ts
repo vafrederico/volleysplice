@@ -14,7 +14,9 @@ import { sixes } from "./replay-core/rotation";
 import { sixViews } from "./replay-core/templates";
 import { passes, retime } from "./replay-core/finish";
 import { ballPeaks } from "./replay-ball";
-import { decodeBatch } from "./replay-pose";
+import { decodeBatch, half } from "./replay-pose";
+import { replayAdapter } from "./replay-support";
+import { packPose, widenPose } from "./replay-fp32";
 import { batchSize, posePipeline, specializePose } from "./replay-gpu";
 import serving from "../../../../models/serving-side/joint-v1/manifest.json";
 import assets from "../../../../models/replay-v1/sha256.json";
@@ -27,6 +29,8 @@ function progress(stage: ReplayStage, fraction = 0) {
 }
 
 let gpuBall = false;
+let fp32 = false;
+let batch = 1;
 let gpuOperation = false;
 let ball: Ort.InferenceSession | undefined;
 let context: (Uint8Array | undefined)[] = [];
@@ -57,13 +61,15 @@ const infer: Model = async (name, inputs) => {
 async function single(name: string, values: Uint16Array, dims: number[]) {
   const start = performance.now();
   gpuOperation = webgpu;
-  const input = new ort.Tensor("float16", values, dims);
+  const input = fp32 ? new ort.Tensor("float32", Float32Array.from(values, v => half[v]), dims)
+    : new ort.Tensor("float16", values, dims);
   const { output0 } = await sessions.get(name)!.run({ images: input });
   gpuOperation = false;
   timings[name] = (timings[name] ?? 0) + performance.now() - start;
   try {
     // ORT exposes Float16Array on recent browsers and Uint16Array on
     // others. Pose decoding consumes the packed IEEE-754 bits in both cases.
+    if (fp32) return packPose(output0.data as Float32Array);
     const raw = output0.data as Uint16Array;
     return new Uint16Array(raw.buffer, raw.byteOffset, raw.length).slice();
   } finally {
@@ -85,12 +91,13 @@ async function init(
   ort.env.wasm.wasmPaths = runtime;
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
-  const gpu = config.cpu ? undefined : navigator.gpu;
-  const adapter = await gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
-  const provider = adapter?.features.has("shader-f16") ? "webgpu" : "wasm";
+  const adapter = config.cpu ? undefined : await replayAdapter();
+  const provider = adapter ? "webgpu" : "wasm";
+  fp32 = !!adapter && (config.forceFp32 || !adapter.features.has("shader-f16"));
   if (provider === "webgpu") ort.env.webgpu.adapter = adapter as unknown as typeof ort.env.webgpu.adapter;
   webgpu = provider === "webgpu";
   const batched = provider === "webgpu" && config.roster?.players.length !== 12 && !config.serial;
+  batch = batched ? (fp32 ? 2 : batchSize) : 1;
   const [files, vision] = await Promise.all([
     Promise.all(Object.values(assets).map((asset) => verifiedAsset(base + asset.name, asset))),
     loadCv(new URL("opencv-worker.js", root).href),
@@ -101,10 +108,12 @@ async function init(
   for (const [i, name] of Object.keys(assets).entries()) {
     if (i) progress("models", (i + 1) / setupSteps);
     gpuOperation = provider === "webgpu" && pose(name);
-    if (batched && (name === "wide.onnx" || name === "center.onnx")) {
+    if (batched && pose(name)) specializePose(name, files[i], batch);
+    const graph = fp32 && pose(name) ? widenPose(files[i]) : new Uint8Array(files[i]);
+    if (batched && pose(name)) {
       sessions.set(
         name,
-        await ort.InferenceSession.create(specializePose(name, files[i]), {
+        await ort.InferenceSession.create(graph, {
           executionProviders: ["webgpu"],
           graphOptimizationLevel: "all",
           preferredOutputLocation: "gpu-buffer",
@@ -113,7 +122,7 @@ async function init(
     } else
       sessions.set(
         name,
-        await ort.InferenceSession.create(files[i], {
+        await ort.InferenceSession.create(graph, {
           executionProviders: [pose(name) ? provider : "wasm"],
           graphOptimizationLevel: "all",
         }),
@@ -121,7 +130,7 @@ async function init(
   }
   gpuOperation = batched;
   const overlap = batched && config.concurrency !== 1;
-  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings, overlap);
+  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings, overlap, batch, fp32);
   gpuOperation = false;
   if (needBall) {
     progress("models", (files.length + 1) / setupSteps);
@@ -199,14 +208,14 @@ async function submitBatch({ i, frames, small, indices }: Batch) {
 }
 
 function batchFailed(error: unknown) {
-  postMessage({ error: String(error), gpuOperation: !!pipeline || gpuOperation });
+  postMessage({ error: String(error), fp32, gpuOperation: !!pipeline || gpuOperation });
 }
 
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === "init") {
       const provider = await init(data.root, data.config, data.ball);
-      postMessage({ provider, batch: pipeline ? batchSize : 1 });
+      postMessage({ provider, batch, fp32 });
     } else if (data.type === "audio") {
       const start = performance.now();
       audio = data.features ?? contactAudio(data.pcm, samples.n, reportFraction(f => progress("audio", f)));
@@ -274,6 +283,6 @@ self.onmessage = async ({ data }) => {
       postMessage({ events, timings, tracks, roster, hashes }, { transfer: [tracks.buffer] });
     }
   } catch (error) {
-    postMessage({ error: String(error), gpuOperation });
+    postMessage({ error: String(error), fp32, gpuOperation });
   }
 };

@@ -177,6 +177,9 @@ The return classifier is bundled with the decoder. Its SHA-256 is
 `f3fee35aede59896b91580cb73c5bcddee4a0b1ed5b3ad3fed2d3ebda35e400d`.
 The [release check](scripts/verify-replay-release.py) compares all seven
 artifacts with the configured Replay archive and checks pose batch specialization.
+On hardware without shader-f16, the [browser converter](prod/src/lib/on-device/replay-fp32.ts)
+widens the verified pose graphs to FP32 in memory. Both paths use the
+same downloaded weights. FP32 arithmetic may produce different predictions.
 
 **Lineage and disposition.** The web port introduced these assets in
 `479cf523`. Compared with the offline Replay release, the browser uses the

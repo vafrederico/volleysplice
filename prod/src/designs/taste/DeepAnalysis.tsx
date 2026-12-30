@@ -5,6 +5,7 @@ import { applyReview, playersAt, playerSide, withPlayerOverrides, type BoxVisibi
 import { readReplay, updateReplay } from "@/lib/project-store";
 import { trackingVersion } from "@/lib/on-device/tracking-cache";
 import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, statisticsScopes, summarize, type Names } from "./replay-model";
+import { replayAdapter } from "@/lib/on-device/replay-support";
 import { prepareAnalysisDownload } from "@/lib/offline-app";
 import { advanceReplayProgress, startReplayProgress, type ReplayMatch, type ReplayStep } from "@/lib/on-device/replay-progress";
 import { ReplayProgress } from "./ReplayProgress";
@@ -111,6 +112,10 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     const { signal } = controller;
     setError("");
     try {
+      setNotice("Checking device support...");
+      await replayAdapter();
+      signal.throwIfAborted();
+      setNotice("");
       if (import.meta.env.PROD && !await prepareAnalysisDownload(signal, message => {
         if (!signal.aborted) setNotice(message);
       })) return;

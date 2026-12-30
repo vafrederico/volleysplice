@@ -108,15 +108,19 @@ examples. Both automatic and supplied rosters feed the same feature and scoring
 code. Sixes requires another video pass for the roster-dependent far-court crop.
 Older results remain available until **Update player tracking** succeeds.
 Recheck saved names because the new run can assign different letters.
-On FP16 WebGPU, each batched pose model call uses eight frames. A bounded
-queue adjusts how many batches can be in flight based on completed batches
-per second. It starts at two when memory allows. Submissions stay in source
+Match Insights requires WebGPU. Batched pose inference uses eight
+frames with shader-f16 and two with FP32. The worker widens the installed
+weights in memory when needed. A bounded queue adjusts how many batches
+can be in flight based on completed batches per second. It starts at two when memory allows. Submissions stay in source
 order so ball triplets span batches. Independent readbacks allow the GPU
 to keep working while the worker processes earlier frames. A failed queue
-can retry with one batch before falling back to WASM. A shader resizes
+can retry once with FP32 and one batch in flight. A shader resizes
 the input and selects pose candidates on the GPU. Sixes retains
 single-frame pose inference. Missing ball inputs share the pose video decode.
-Devices without compatible WebGPU use the single-frame WASM path.
+The device check runs before the model download. If WebGPU is unavailable
+or FP32 inference also fails, processing stops. Slower devices can finish
+processing at any speed. Rally editing and previously saved results remain
+available.
 The original Replay decoder uses two 10 Hz pose views, aligned appearance,
 grayscale motion, trajectories and 16 kHz audio. Sixes adds a far-court view.
 Model predictions use the whole match window for temporal context.
@@ -197,12 +201,19 @@ result directly.
 
 To compare tracking concurrency on a local video, set `WEB_BENCH_INPUT`
 and `WEB_BENCH_REPLAY_DEPTHS=1,2,3,4,6,8,auto`. Optionally set
-`WEB_BENCH_END` to limit each run to the same prefix. The first run uses
+`WEB_BENCH_START` and `WEB_BENCH_END` to select the same window. The first run uses
 one batch and waits for each readback. Every later run must match its
 model input tensors, roster, player tracks, ball peaks and raw contacts
 byte for byte. These checks require WebGPU and fail on a fallback. Use
 `pose.wallMs` and `totalMs` for comparisons. With concurrent work the sum
 of individual inference latencies can exceed wall time.
+
+Set `WEB_BENCH_HEADED=1` for a visible browser and `WEB_BENCH_REPLAY_FP32=1`
+to exercise FP32 on hardware that supports both precisions. The tracking
+sweep accepts `WEB_BENCH_REPLAY_SERVES` as a JSON array of absolute serve
+times in seconds to populate the usual ball windows before timing.
+Benchmarks record the selected pose precision.
+Compare exact output hashes within one precision and backend.
 
 Set `WEB_BENCH_REPLAY_SERIAL=1` for the separate WASM ball pass and original
 single-frame pose path in reference mode. Set `WEB_BENCH_REPLAY_COMPARE_BALL=1`
