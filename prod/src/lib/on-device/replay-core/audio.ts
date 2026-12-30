@@ -5,7 +5,7 @@ const scale = F(2 / (512 * F(sum(hann.map((v) => v * v)))));
 const db = (x: number) => F(10 * F(Math.log10(Math.max(1e-10, x))));
 const edges = [0, 4, 8, 16, 32, 64, 128, 257];
 // 25 ms Hann spectra, a 15 ms delay for flux, twenty 5 ms hops per tick.
-export function contactAudio(samples: Float32Array, n: number) {
+export function contactAudio(samples: Float32Array, n: number, progress?: (fraction: number) => void) {
   const out = new Float32Array(n * 36),
     fft = new FFT(512),
     input = new Float32Array(512),
@@ -62,6 +62,7 @@ export function contactAudio(samples: Float32Array, n: number) {
       out[idx + 35] = (j - 10) / 200;
     }
     if (j === 19) {
+      progress?.((t + 1) / n);
       for (let b = 0; b < 7; b++) {
         out[idx + b] = db(means[b] / 20);
         out[idx + b + 7] = db(maxima[b]);

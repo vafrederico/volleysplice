@@ -3,13 +3,14 @@ import type { Maps } from "./maps";
 
 // Project the four best parabolic fits one and two ticks beyond their last
 // observation. Process the reverse sequence with the same gravity prior.
-function project({ peaks, cam }: Maps, step: number) {
+function project({ peaks, cam }: Maps, step: number, progress?: (fraction: number) => void) {
   const n = peaks.length,
     paths = range(n).map(() => range(8).map(() => [0, 0, 0, 0, 0, 0, 0]));
   const vx = new Float32Array(24),
     vy = vx.slice(),
     q = vx.slice();
   for (let t = step > 0 ? 7 : n - 8; t >= 0 && t < n; t += step) {
+    progress?.((step > 0 ? t : n - 1 - t) / n);
     const fits = peaks[t].map(([x, y, score]) => {
       let top = [x, y, 0, 0, 0, 0, 0];
       if (!score) return top;
@@ -152,10 +153,11 @@ function allocate(paths: number[][], boxes: Float32Array[], turn: boolean) {
     return row;
   });
 }
-export function trajectories(g: Grid, m: Maps) {
-  const incoming = project(m, 1),
-    outgoing = project(m, -1);
+export function trajectories(g: Grid, m: Maps, progress?: (fraction: number) => void) {
+  const incoming = project(m, 1, f => progress?.(f / 3)),
+    outgoing = project(m, -1, f => progress?.((1 + f) / 3));
   return g.detections.map((frame, t) => {
+    progress?.((2 + t / g.n) / 3);
     const boxes = frame.map((d) => d.box),
       first = allocate(incoming[t], boxes, false),
       second = allocate(outgoing[t], boxes, false),

@@ -65,12 +65,17 @@ shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
 server inference or media upload is required. Replay adds about 14 MB of
 model weights. The ball model is shared with serving-side analysis.
 
-In the static build, choose **Save app and models offline** while online and
-wait for confirmation before disconnecting. This stores the public app,
-workers, models and runtimes in browser Cache Storage. Reopen the same URL
-and reconnect the original local video. Repeat after app updates or if the
-browser clears the site's data. The offline download excludes project data
-and videos.
+In the static build, starting Deep Analysis checks for verified offline files.
+If any are missing, confirm the download of models and dependencies (about
+100 MB for a fresh install). Canceling or failing verification stops the run.
+Regular rally analysis does not trigger this download. Reopen the same URL
+in the same browser and reconnect the local video to work offline. Project
+data and videos are excluded from the offline download.
+
+The progress panel lists the steps in execution order. Speed is the selected
+game duration covered by a step divided by its elapsed time. ETA is the
+remaining time for that step, estimated after enough work has completed.
+Setup and storage have no video speed. Cached and skipped steps are labeled.
 
 Replay reuses the main 2 Hz player observations and 10 Hz ball peaks. Missing
 appearance descriptors and ball samples are generated on demand. The shared

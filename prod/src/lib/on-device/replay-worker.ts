@@ -18,6 +18,11 @@ import serving from "../../../../models/serving-side/joint-v1/manifest.json";
 import assets from "../../../../models/replay-v1/sha256.json";
 
 import { verifiedAsset } from "./rally-model";
+import { reportFraction, type ReplayStage } from "./replay-progress";
+
+function progress(stage: ReplayStage, fraction = 0) {
+  postMessage({ type: "progress", stage, fraction });
+}
 
 let gpuBall = false;
 let gpuOperation = false;
@@ -87,7 +92,10 @@ async function init(
     loadCv(new URL("opencv-worker.js", root).href),
   ]);
   cv = vision;
+  const setupSteps = files.length + Number(needBall) + 1;
+  progress("models", 1 / setupSteps);
   for (const [i, name] of Object.keys(assets).entries()) {
+    if (i) progress("models", (i + 1) / setupSteps);
     gpuOperation = provider === "webgpu" && pose(name);
     if (batched && (name === "wide.onnx" || name === "center.onnx")) {
       sessions.set(
@@ -111,6 +119,7 @@ async function init(
   if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings);
   gpuOperation = false;
   if (needBall) {
+    progress("models", (files.length + 1) / setupSteps);
     const asset = serving.files.ball;
     const bytes = await verifiedAsset(new URL("joint-v1/" + asset.name, root).href, asset);
     gpuBall = provider === "webgpu" && !config.ballCpu;
@@ -166,7 +175,7 @@ self.onmessage = async ({ data }) => {
       postMessage({ provider, batch: pipeline ? batchSize : 1 });
     } else if (data.type === "audio") {
       const start = performance.now();
-      audio = contactAudio(data.pcm, grid.n);
+      audio = contactAudio(data.pcm, grid.n, reportFraction(f => progress("audio", f)));
       timings.audioFeaturesMs = performance.now() - start;
       postMessage({});
     } else if (data.type === "batch") {
@@ -193,25 +202,35 @@ self.onmessage = async ({ data }) => {
     } else {
       const start = performance.now(),
         tracking = trackingGrid(grid);
+      progress("identity", 1 / 3);
       const views =
         grid.p === 12 ? sixViews(grid, tracking) : [{ ids: identify(grid, tracking, tracking.cost) }];
+      progress("identity", 2 / 3);
       const ids = views[0].ids,
         tracks = recoverTracks(grid, ids);
       timings.identityMs = performance.now() - start;
+      progress("motion");
       const before = performance.now(),
-        images = maps(cv, grid);
+        images = maps(cv, grid, reportFraction(f => progress("motion", f)));
       grid.gray.length = 0;
       timings.motionMapsMs = performance.now() - before;
-      const shared = prepareMotion(grid, images);
+      progress("paths");
+      const shared = prepareMotion(grid, images, reportFraction(f => progress("paths", f)));
+      progress("actions");
+      // Each view has a feature pass and a scoring pass, followed by
+      // verification and final contact timing for the combined stream.
+      const parts = 2 * views.length + 1;
+      const scoring = (view: number) => (fraction: number) =>
+        progress("actions", (2 * view + 1 + fraction) / parts);
       const f = features(grid, ids, audio, shared);
       timings.track_features = performance.now() - start;
-      let d = await team(grid, f, infer);
+      let d = await team(grid, f, infer, scoring(0));
       let decoded;
       if (views.length === 2) {
         const second = performance.now();
         const other = features(grid, views[1].ids, audio, shared);
         timings.track_features += performance.now() - second;
-        const raw = [d, await team(grid, other, infer)];
+        const raw = [d, await team(grid, other, infer, scoring(1))];
         const { stream, revised, events } = sixes(grid, views, raw);
         bodyMotion(grid, views, raw, revised, events);
         d = stream;

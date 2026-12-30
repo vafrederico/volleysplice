@@ -2,12 +2,13 @@ import { best, clip, F, Grid, range, type Features, type Ids, type Model, type S
 import type { Maps } from "./maps";
 import { trajectories } from "./trajectory";
 
-function paths(m: Maps) {
+function paths(m: Maps, progress?: (fraction: number) => void) {
   const frames = m.motion.map((frame) => [
     frame.map(([x, y, s]) => [x, y, 0, 0, s]),
     ...range(2).map(() => range(10).map(() => [0, 0, 0, 0, 0])),
   ]);
   for (let t = 1; t < frames.length - 1; t++) {
+    progress?.(t / frames.length);
     const a = m.motion[t - 1],
       b = m.motion[t],
       c = m.motion[t + 1];
@@ -100,8 +101,13 @@ function normalize(data: Float32Array, width: number, valid: boolean[]) {
       data[k] = valid[i] ? clip(F(data[k] - mean[j]) / scale[j], -6, 6) : 0;
     }
 }
-export function prepareMotion(g: Grid, m: Maps) {
-  return { m, paths: paths(m), trajectory: trajectories(g, m) };
+export function prepareMotion(g: Grid, m: Maps, progress?: (fraction: number) => void) {
+  // One path pass, two directional projections and a final allocation pass.
+  return {
+    m,
+    paths: paths(m, f => progress?.(f / 4)),
+    trajectory: trajectories(g, m, f => progress?.((1 + f * 3) / 4)),
+  };
 }
 export function features(
   g: Grid,
@@ -223,13 +229,14 @@ export function features(
   visible.forEach((v, i) => (x[i * 199] = +v));
   return { x, scene };
 }
-export async function team(g: Grid, { x, scene }: Features, infer: Model): Promise<Scores> {
+export async function team(g: Grid, { x, scene }: Features, infer: Model, progress?: (fraction: number) => void): Promise<Scores> {
   const { p, n } = g,
     u: number[][] = [],
     a: number[][] = [],
     actor: number[][][] = [];
   const side = Float32Array.from(g.near.flat(), Number);
   for (let start = 0; start < n; start += 1024) {
+    progress?.(start / n);
     const lo = Math.max(0, start - 96),
       hi = Math.min(n, start + 1120),
       len = hi - lo;
@@ -244,5 +251,6 @@ export async function team(g: Grid, { x, scene }: Features, infer: Model): Promi
       actor.push([0, 1].map((i) => Array.from(players.subarray((t * 2 + i) * p, (t * 2 + i + 1) * p))));
     }
   }
+  progress?.(1);
   return { u, a, p: actor };
 }

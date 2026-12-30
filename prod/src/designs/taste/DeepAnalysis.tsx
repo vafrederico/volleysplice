@@ -5,7 +5,9 @@ import { applyReview, type ReplayData } from "@/lib/on-device/replay";
 import { readReplay, updateReplay } from "@/lib/project-store";
 import { trackingVersion } from "@/lib/on-device/tracking-cache";
 import { actionLabel, clock, playerName, reviewedPlan, summarize, type Names } from "./replay-model";
-import { OfflineApp } from "./OfflineApp";
+import { prepareAnalysisDownload } from "@/lib/offline-app";
+import { advanceReplayProgress, startReplayProgress, type ReplayStep } from "@/lib/on-device/replay-progress";
+import { ReplayProgress } from "./ReplayProgress";
 import { ReplayStats } from "./ReplayStats";
 import "./deep-analysis.css";
 
@@ -22,7 +24,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const [names, setNames] = useState<Names>({});
   const [options, setOptions] = useState(defaults);
   const [error, setError] = useState("");
-  const [job, setJob] = useState<{ stage: string; progress?: number }>();
+  const [job, setJob] = useState<ReplayStep[]>();
+  const [notice, setNotice] = useState("");
   const current = useRef<AbortController | null>(null);
   const file = review.sourceFile;
   useEffect(() => {
@@ -42,6 +45,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   }, [instance]);
   useEffect(() => {
     setJob(undefined);
+    setNotice("");
     setError("");
     return () => { current.current?.abort(); current.current = null; };
   }, [key, file]);
@@ -55,24 +59,33 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     current.current = controller;
     const { signal } = controller;
     setError("");
-    setJob({ stage: "Checking saved detections" });
     try {
+      if (import.meta.env.PROD && !await prepareAnalysisDownload(signal, message => {
+        if (!signal.aborted) setNotice(message);
+      })) return;
+      signal.throwIfAborted();
+      setNotice("");
+      setJob(startReplayProgress(performance.now()));
       const { processReplay } = await import("@/lib/on-device/replay-processing");
       signal.throwIfAborted();
-      const result = await processReplay(file, instance, plan, signal, (stage, progress) => {
-        if (!signal.aborted) setJob({ stage, progress });
+      const result = await processReplay(file, instance, plan, signal, (stage, progress, label) => {
+        const now = performance.now();
+        if (!signal.aborted) setJob(previous => previous && advanceReplayProgress(previous, now, stage, progress, label));
       }, undefined, size || undefined);
       signal.throwIfAborted();
       const next = { key, size, data: result };
-      setSaved(next);
-      setOptions(defaults);
+      const now = performance.now();
+      setJob(previous => previous && advanceReplayProgress(previous, now, "save", 0.5));
       if (instance) await updateReplay(instance, "result", () => next).catch(() => {
         if (!signal.aborted) setError("Results are visible but could not be saved. Check your browser storage.");
       });
+      signal.throwIfAborted();
+      setSaved(next);
+      setOptions(defaults);
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Processing failed. Try again.");
     } finally {
-      if (current.current === controller) { current.current = null; setJob(undefined); }
+      if (current.current === controller) { current.current = null; setNotice(""); setJob(undefined); }
     }
   }
   function rename(id: string, value: string) {
@@ -80,7 +93,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  return { plan, game, size, setSize, names, rename, options, setOptions, error, job, run, loading,
+  return { plan, game, size, setSize, names, rename, options, setOptions, error, job, run, loading, notice,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
     seek: (time: number) => { state.setFinalPreview(false); state.setPlayhead(time); }, time: state.playhead };
 }
@@ -161,7 +174,7 @@ export function DeepAnalysis() {
     <div className="da-content">
       {error && <p role="alert">{error}</p>}
       {!loading && !job && connected && <div className="da-filters">
-        <label>Players per team <select value={analysis.size} onChange={e => analysis.setSize(Number(e.target.value))}>
+        <label>Players per team <select disabled={!!analysis.notice} value={analysis.size} onChange={e => analysis.setSize(Number(e.target.value))}>
           <option value={0}>Detect automatically</option>
           {[2, 3, 4, 6].map(n => <option key={n} value={n}>{n}</option>)}
         </select></label>
@@ -172,18 +185,16 @@ export function DeepAnalysis() {
         <ReplayStats game={game} names={names} seek={seek} />
         <Actions analysis={analysis} />
       </> : job ? <>
-        <p role="status">{job.stage}{job.progress !== undefined && " · " + Math.round(job.progress * 100) + "%"}</p>
-        <progress aria-label={job.stage} value={job.progress} max={1} />
-        <button type="button" onClick={cancel}>Cancel</button>
+        <ReplayProgress steps={job} duration={plan.end - plan.start} />
+        <button type="button" disabled={job.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
       </> : <>
-        <p>{!connected ? "Reconnect the source video to analyze these rallies." : stale
+        <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to analyze these rallies." : stale
           ? "The analysis window, lineup or court assignments changed. Update the estimates to match."
-          : "Analyze the full game on this device and show results for kept rallies. The first run downloads the Replay models."}</p>
-        <button type="button" className="td-primary-button" disabled={!connected} onClick={run}>
+          : "Analyze the full game on this device and show results for kept rallies.")}</p>
+        <button type="button" className="td-primary-button" disabled={!connected || !!analysis.notice} onClick={run}>
           {stale ? "Update analysis" : "Process video"}
         </button>
       </>}
-      {!job && <OfflineApp />}
     </div>
   </details>;
 }

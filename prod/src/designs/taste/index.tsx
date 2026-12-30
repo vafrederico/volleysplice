@@ -27,7 +27,6 @@ import {
   type EditableCut,
 } from "@/lib/cut-draft";
 import { AnalysisProvider, DeepAnalysis, ActionMarkers } from "./DeepAnalysis";
-import { OfflineApp } from "./OfflineApp";
 import { ReplayOverlay } from "./ReplayOverlay";
 import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
 import { timelinesHaveMatchingDuration } from "@/lib/on-device/export-math";
@@ -1840,7 +1839,6 @@ function SourceSetup({ state, intro }: { state: Prototype; intro?: ReactNode }) 
             </label>
           </div>
           <p className="td-privacy-line">The source stays on this device. Saved projects never contain video bytes.</p>
-          <OfflineApp />
         </div>
 
         <div className="td-source-options">

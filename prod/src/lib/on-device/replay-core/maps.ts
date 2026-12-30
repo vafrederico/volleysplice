@@ -9,7 +9,7 @@ const zones = [
   [-0.6, -0.07, -0.18, 0.62],
   [0.18, -0.07, 0.6, 0.62],
 ];
-export function maps(cv: Cv, g: Grid) {
+export function maps(cv: Cv, g: Grid, progress?: (fraction: number) => void) {
   const { n, detections } = g;
   const cam = range(n).map(() => [0, 0]),
     scene = new Float32Array(n * 24);
@@ -77,6 +77,7 @@ export function maps(cv: Cv, g: Grid) {
       delta(t);
     }
     for (let t = 0; t < n; t++) {
+      progress?.(t / n);
       load(a, Math.max(0, t - 1));
       load(b, t);
       load(c, Math.min(n - 1, t + 1));

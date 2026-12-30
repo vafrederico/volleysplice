@@ -15,19 +15,36 @@
     return !!(await caches.match(complete, { cacheName }));
   }
 
-  async function save() {
+  async function hasAllFiles() {
+    if (!await installed()) return false;
+    const cached = new Set((await (await caches.open(cacheName)).keys()).map(request => request.url));
+    return [...urls.keys()].every(url => cached.has(url));
+  }
+
+  async function verifiedCopy(url, expected, localOnly) {
+    // Stable runtime URLs can point to new weights. Check both the previous
+    // offline install and the ordinary browser cache before forcing a reload.
+    const sources = localOnly ? [null, "only-if-cached"] : [null, "force-cache", "reload"];
+    for (const cache of sources) {
+      const response = cache
+        ? await fetch(url, { cache, mode: "same-origin", redirect: "error", priority: "low" })
+        : await caches.match(url);
+      if (!response?.ok) continue;
+      const hash = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+      if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("") === expected)
+        return response;
+    }
+    throw new Error("Offline files changed during download.");
+  }
+
+  async function save(localOnly) {
     const cache = await caches.open(cacheName);
     const jobs = [...urls];
     let done = 0;
     async function copy() {
       while (jobs.length) {
         const [url, expected] = jobs.pop();
-        const response = await fetch(url, { cache: "no-store", redirect: "error" });
-        if (!response.ok) throw new Error("Offline download failed.");
-        const hash = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
-        if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("") !== expected)
-          throw new Error("Offline files changed during download.");
-        await cache.put(url, response);
+        await cache.put(url, await verifiedCopy(url, expected, localOnly));
         done++;
         for (const port of listeners) port.postMessage({ progress: done / urls.size });
       }
@@ -48,15 +65,15 @@
     if (!port || event.data?.protocol !== "volleysplice-offline") return;
     event.waitUntil((async () => {
       try {
-        if (await installed()) return port.postMessage({ ready: true });
-        if (event.data.save) {
+        if (await hasAllFiles()) return port.postMessage({ ready: true });
+        if (event.data.save || event.data.localOnly) {
           listeners.add(port);
-          saving ??= save().finally(() => { saving = undefined; });
+          saving ??= save(!event.data.save).finally(() => { saving = undefined; });
           await saving;
           port.postMessage({ ready: true });
         } else port.postMessage({ ready: false });
       } catch {
-        port.postMessage({ error: true });
+        port.postMessage(event.data.localOnly ? { ready: false } : { error: true });
       } finally {
         listeners.delete(port);
         port.close();

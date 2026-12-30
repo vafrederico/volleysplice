@@ -28,7 +28,7 @@ export function supportsServiceWorkerStreamDownload(): boolean {
   );
 }
 
-function waitForActivation(
+export function waitForActivation(
   registration: ServiceWorkerRegistration,
 ): Promise<ServiceWorker> {
   const candidate = registration.installing ?? registration.waiting ?? registration.active;

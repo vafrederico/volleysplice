@@ -13,30 +13,41 @@ function fixture() {
   const files = ["index.html", "assets/worker.js", "runtime/model.onnx"].map(path => [
     path, createHash("sha256").update(scope + path).digest("hex"),
   ]);
-  const network = { online: true, corrupt: false };
+  const network = { online: true, corrupt: false, cached: false, requests: 0 };
   runInNewContext(source.replace("/* ASSET_MANIFEST */ {}", JSON.stringify({ files, version: "v1" })), {
     URL, Response, crypto,
     self: { registration: { scope }, addEventListener: (name, handle) => { handlers[name] = handle; } },
-    fetch: async input => {
-      if (!network.online) throw new Error("Offline");
+    fetch: async (input, options = {}) => {
+      if (options.cache === "only-if-cached") {
+        assert.equal(options.mode, "same-origin");
+        if (!network.cached) return new Response(null, { status: 504 });
+      } else {
+        network.requests++;
+        if (!network.online) throw new Error("Offline");
+      }
       const url = input.url ?? input;
       return new Response(network.corrupt && url.endsWith(".onnx") ? "invalid" : url);
     },
     caches: {
-      match: async (url, { cacheName }) => storage.get(cacheName)?.get(url)?.clone(),
+      match: async (url, { cacheName } = {}) => cacheName
+        ? storage.get(cacheName)?.get(url)?.clone()
+        : [...storage.values()].find(cache => cache.has(url))?.get(url)?.clone(),
       keys: async () => [...storage.keys()],
       delete: async key => storage.delete(key),
       open: async key => {
-        const rows = new Map();
+        const rows = storage.get(key) ?? new Map();
         storage.set(key, rows);
-        return { put: async (url, response) => rows.set(url, response) };
+        return {
+          put: async (url, response) => rows.set(url, response),
+          keys: async () => [...rows.keys()].map(url => ({ url })),
+        };
       },
     },
   });
-  async function message(save) {
+  async function message(save, localOnly = false) {
     let done, last;
     handlers.message({
-      data: { protocol: "volleysplice-offline", save },
+      data: { protocol: "volleysplice-offline", save, localOnly },
       ports: [{ postMessage: data => { last = data; }, close() {} }],
       waitUntil: task => { done = task; },
     });
@@ -51,7 +62,7 @@ function fixture() {
     });
     return result;
   }
-  return { message, request, network, storage };
+  return { message, request, network, storage, handlers };
 }
 
 test("offline install requires explicit opt-in, caches app assets and leaves downloads alone", async () => {
@@ -75,4 +86,62 @@ test("corrupt offline assets cannot mark the installation complete", async () =>
   assert.equal(storage.size, 0);
   network.corrupt = false;
   assert.equal((await message(true)).ready, true);
+});
+
+test("a local probe can install from HTTP cache without downloading any missing files", async () => {
+  const { message, network, storage } = fixture();
+  assert.equal((await message(false, true)).ready, false);
+  assert.equal(network.requests, 0);
+  network.cached = true;
+  assert.equal((await message(false, true)).ready, true);
+  assert.equal(network.requests, 0);
+  network.cached = false;
+  assert.equal((await message(false, true)).ready, true);
+  storage.values().next().value.delete(scope + "runtime/model.onnx");
+  assert.equal((await message(false, true)).ready, false);
+  assert.equal(network.requests, 0);
+});
+
+test("Deep Analysis requires consent and a verified download before returning ready", async t => {
+  const { createTestServer } = await import("./ui-test-server.mjs");
+  const server = await createTestServer();
+  t.after(() => server.close());
+  const { prepareAnalysisDownload } = await server.ssrLoadModule("/src/lib/offline-app.ts");
+  const { handlers, network } = fixture();
+  let accepted = false;
+  const prompts = [], notices = [];
+  const worker = {
+    scriptURL: scope + "volleycut-export-sw.js", state: "activated",
+    addEventListener() {}, removeEventListener() {},
+    postMessage(data, ports) { handlers.message({ data, ports, waitUntil() {} }); },
+  };
+  const serviceWorker = { getRegistration: async () => ({ active: worker }) };
+  const confirm = text => { prompts.push(text); return accepted; };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: { caches: {}, location: { href: scope }, confirm, setTimeout, clearTimeout },
+  });
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: serviceWorker });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else delete globalThis.window;
+    delete navigator.serviceWorker;
+  });
+  const check = () => prepareAnalysisDownload(new AbortController().signal, value => notices.push(value));
+  assert.equal(await check(), false);
+  assert.equal(network.requests, 0);
+  assert.match(prompts[0], /models and dependencies.*100 MB/s);
+  assert.doesNotMatch(prompts[0], /\bapp\b/i);
+  accepted = true;
+  network.corrupt = true;
+  await assert.rejects(check(), /Couldn’t load models/);
+  network.corrupt = false;
+  assert.equal(await check(), true);
+  assert.match(notices.at(-1), /100%/);
+  const requests = network.requests;
+  assert.equal(prompts.length, 3);
+  network.online = false;
+  assert.equal(await check(), true);
+  assert.equal(prompts.length, 3);
+  assert.equal(network.requests, requests);
 });

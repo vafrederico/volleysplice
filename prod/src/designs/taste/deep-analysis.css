@@ -79,7 +79,16 @@
   .da-panel select, .da-names input { font-size: 16px; }
 }
 
-.da-offline { font-size: 12px; color: var(--td-muted); line-height: 1.5; }
-.da-offline button { color: inherit; border: 0; padding: 3px 0; background: transparent; font: inherit;
-  text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.da-offline button:disabled { cursor: progress; text-decoration: none; }
+.da-progress { font-size: 12px; font-variant-numeric: tabular-nums; }
+.da-progress-header { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.da-progress-header span { color: var(--td-muted); }
+.da-progress table { border-collapse: collapse; width: 100%; text-align: right; }
+.da-progress th, .da-progress td { padding: 5px 0 5px 6px; }
+.da-progress th:first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+.da-progress thead { color: var(--td-muted); font-size: 11px; }
+.da-progress tbody tr { border-top: 1px solid var(--td-line); }
+.da-progress tbody th { font-weight: 500; }
+.da-progress tr:not([aria-current]) { color: var(--td-muted); }
+.da-progress tr[aria-current] { color: var(--td-ink); background: color-mix(in srgb, var(--td-accent) 10%, transparent); }
+.da-progress tr[aria-current] > * { font-weight: 750; }
+.da-progress progress { display: block; height: 6px; margin: 4px 0 1px; }
