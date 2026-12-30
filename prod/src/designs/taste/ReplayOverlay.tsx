@@ -44,15 +44,16 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
   const group = game.groups.find(g => time >= g.start && time < g.end);
   const ball = group?.ball[Math.round(time * 10) - group.first];
   const boxes = options.boxes ? boxesAt(game, time, options.boxVisibility) : [];
+  const traceUntil = options.wholeGameTraces ? Infinity : time;
   const traces = options.traces ? game.sets.filter(({ event, attack }) =>
-    event.f <= time && (!options.side || options.side === event.side) &&
+    event.f <= traceUntil && (!options.side || options.side === event.side) &&
     (!options.setter || options.setter === event.p) &&
     (!options.attacker || options.attacker === (attack?.p ?? "-"))) : [];
   return <>
     <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Deep analysis overlay">
       {traces.map(({ event, group: rally }, i) => {
         const next = rally.events[rally.events.indexOf(event) + 1];
-        const end = Math.min(time, next?.f ?? rally.end);
+        const end = Math.min(traceUntil, next?.f ?? rally.end);
         return <path key={i} d={path(rally, event.f, end)} fill="none" stroke={color(event.side)}
           strokeWidth="1.25" vectorEffect="non-scaling-stroke" opacity=".8" />;
       })}
@@ -64,7 +65,7 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
     <div className="da-overlay da-detail-layer">
       <div className="da-detail-frame">
         {traces.map(({ event, attack, group: rally }, i) => {
-          const dot = attack && attack.f <= time && rally.ball[Math.round(attack.f * 10) - rally.first];
+          const dot = attack && attack.f <= traceUntil && rally.ball[Math.round(attack.f * 10) - rally.first];
           return dot && <button key={i} type="button" className="da-target" style={pointStyle(dot)}
             aria-label={"Replay set by " + playerName(names, event.p)} onClick={() => seek(event.f - 2)} />;
         })}

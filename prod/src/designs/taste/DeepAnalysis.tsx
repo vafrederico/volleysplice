@@ -16,7 +16,8 @@ import "./deep-analysis.css";
 
 type Saved = { key: string; data: ReplayData; size: number; runId?: string };
 type Overrides = { runId: string; players: Record<string, string> };
-const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility, side: "", setter: "", attacker: "" };
+const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility,
+  wholeGameTraces: false, side: "", setter: "", attacker: "" };
 function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const plan = useMemo(() => reviewedPlan(state), [state.provenance, state.reviewQueue, state.gameStart, state.gameEnd,
     state.activeScoreTracking]);
@@ -249,11 +250,25 @@ function Actions({ analysis }: { analysis: Analysis }) {
   </section>;
 }
 
+function OverlaySettings({ label, enabled, onChange, children }: {
+  label: string; enabled: boolean; onChange: (enabled: boolean) => void; children?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  return <div role="group" aria-label={label}>
+    <label><input type="checkbox" checked={enabled} onChange={e => onChange(e.target.checked)} />{label}</label>
+    {enabled && children && <>
+      <button type="button" className="da-disclosure" aria-label={label + " settings"}
+        aria-expanded={expanded} onClick={() => setExpanded(!expanded)} />
+      {expanded && <div className="da-suboptions da-filters">{children}</div>}
+    </>}
+  </div>;
+}
+
 function Controls({ analysis }: { analysis: Analysis }) {
   const { game, options, names, rename, setOptions } = analysis;
-  const toggle = (key: "boxes" | "ball" | "traces", label: string) =>
-    <label><input type="checkbox" checked={options[key]}
-      onChange={e => setOptions({ ...options, [key]: e.target.checked })} />{label}</label>;
+  const toggle = (key: "boxes" | "ball" | "traces") => ({
+    enabled: options[key], onChange: (enabled: boolean) => setOptions({ ...options, [key]: enabled }),
+  });
   const filter = (key: "setter" | "attacker", label: string) =>
     <label>{label}<select value={options[key]} onChange={e => setOptions({ ...options, [key]: e.target.value })}>
       <option value="">All</option>
@@ -262,27 +277,26 @@ function Controls({ analysis }: { analysis: Analysis }) {
     </select></label>;
   return <>
     <div className="da-toggles">
-      <div role="group" aria-label="Player boxes">
-        {toggle("boxes", "Player boxes")}
-        {options.boxes && <div className="da-suboptions da-filters">
-          <label>Show<select value={options.boxVisibility}
-            onChange={e => setOptions({ ...options, boxVisibility: e.target.value as BoxVisibility })}>
-            <option value="always">Always</option>
-            <option value="play">Only during play</option>
-            <option value="contact">Only during contact</option>
-          </select></label>
-        </div>}
-      </div>
-      <div>{toggle("ball", "Ball trail")}</div>
-      <div role="group" aria-label="Set traces">
-        {toggle("traces", "Set traces")}
-        {options.traces && <div className="da-suboptions da-filters">
-          <label>Side<select value={options.side} onChange={e => setOptions({ ...options, side: e.target.value })}>
-            <option value="">Both</option><option value="near">Near</option><option value="far">Far</option>
-          </select></label>
-          {filter("setter", "Setter")}{filter("attacker", "Attacker")}
-        </div>}
-      </div>
+      <OverlaySettings label="Player boxes" {...toggle("boxes")}>
+        <label>Show<select value={options.boxVisibility}
+          onChange={e => setOptions({ ...options, boxVisibility: e.target.value as BoxVisibility })}>
+          <option value="always">Always</option>
+          <option value="play">Only during play</option>
+          <option value="contact">Only during contact</option>
+        </select></label>
+      </OverlaySettings>
+      <OverlaySettings label="Ball trail" {...toggle("ball")} />
+      <OverlaySettings label="Set traces" {...toggle("traces")}>
+        <label>Range<select value={options.wholeGameTraces ? "game" : "current"}
+          onChange={e => setOptions({ ...options, wholeGameTraces: e.target.value === "game" })}>
+          <option value="current">Up to current time</option>
+          <option value="game">Whole game</option>
+        </select></label>
+        <label>Side<select value={options.side} onChange={e => setOptions({ ...options, side: e.target.value })}>
+          <option value="">Both</option><option value="near">Near</option><option value="far">Far</option>
+        </select></label>
+        {filter("setter", "Setter")}{filter("attacker", "Attacker")}
+      </OverlaySettings>
     </div>
     <details className="da-names"><summary>Player names</summary>
       {game!.players.map(p => <label key={p}>{p}

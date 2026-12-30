@@ -548,12 +548,56 @@ try {
     info: { duration: 60, width: 320, height: 240, mimeType: "video/mp4", videoCodec: "avc",
       canDecodeVideo: true, hasAudio: false, canDecodeAudio: true },
     roi: { x: 0, y: 0, width: 1, height: 1 }, status: "queued", analysis: null, error: null });
+  const peaks = new Map();
+  for (let tick = 120; tick <= 130; tick++) {
+    const row = new Float32Array(36);
+    row.set([tick * 2, 270, .95]);
+    peaks.set(tick, row);
+  }
   const result = { size: 0, key: JSON.stringify([instanceId, trackingVersion, "replay-v1", 0, 0, 60, []]),
     data: { first: 0, players: ["A","B","C","D"], sides: [[0,["A","B","?1"]]],
-      tracks: new Float32Array(), peaks: new Map(), events: [
+      tracks: new Float32Array(), peaks, events: [
         { f: 12, p: "A", a: "set", side: "near" }, { f: 13, p: "B", a: "attack", side: "near" }] } };
   await store.updateReplay(instanceId, "result", () => result);
   await store.updateReplay(instanceId, "names", () => ({ A: "Ari" }));
+  const tracePanel = await openAnalysis(checked, "traceRange", { ...connected, projectInstanceId: instanceId });
+  const traceSelector = '[role="group"][aria-label="Set traces"]';
+  for (let i = 0; i < 20 && !tracePanel.querySelector(traceSelector); i++)
+    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  const traces = tracePanel.querySelector(traceSelector);
+  await act(async () => tracePanel.querySelector('[aria-label="Ball trail"] input').click());
+  await act(async () => traces.querySelector("input").click());
+  const choose = async (select, value) => act(async () => {
+    select.value = value;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  const [range, side] = traces.querySelectorAll("select");
+  const tracePath = () => document.querySelector("svg.da-overlay path");
+  assert.deepEqual([...range.options].map(o => o.textContent), ["Up to current time", "Whole game"]);
+  assert.equal(range.value, "current");
+  assert.equal(tracePath(), null);
+  await choose(range, "game");
+  assert.match(tracePath().getAttribute("d"), /L260,270$/);
+  assert.ok(button("Replay set by Ari"));
+  await choose(side, "far");
+  assert.equal(tracePath(), null);
+  assert.equal(button("Replay set by Ari"), undefined);
+  await choose(side, "near");
+  await click("Set traces settings", traces);
+  assert.equal(traces.querySelector("select"), null);
+  assert.equal(traces.querySelector("input").checked, true);
+  assert.ok(button("Replay set by Ari"));
+  await click("Set traces settings", traces);
+  assert.deepEqual([...traces.querySelectorAll("select")].map(s => s.value), ["game", "near", "", ""]);
+  await choose(traces.querySelector("select"), "current");
+  assert.equal(tracePath(), null);
+  assert.equal(button("Replay set by Ari"), undefined);
+  await act(async () => document.querySelector('.rd-rally-focus-rail .da-markers button[data-action="set"]').click());
+  assert.equal(tracePath().getAttribute("d"), "M240,270");
+  assert.equal(button("Replay set by Ari"), undefined);
+  await act(async () => document.querySelector('.rd-rally-focus-rail .da-markers button[data-action="attack"]').click());
+  assert.match(tracePath().getAttribute("d"), /L260,270$/);
+  assert.ok(button("Replay set by Ari"));
   const restoredPanel = await openAnalysis(checked, "restoredPanel", { ...review, projectInstanceId: instanceId });
   for (let i = 0; i < 20 && !restoredPanel.querySelector(".da-actions"); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
@@ -591,9 +635,11 @@ try {
   assert.equal(boxes.querySelector(".da-suboptions"), null);
   await act(async () => boxes.querySelector("input").click());
   assert.equal(boxes.querySelector("select").value, "always");
-  const trace = [...restoredPanel.querySelectorAll("label")].find(node => node.textContent === "Set traces");
-  await act(async () => trace.querySelector("input").click());
-  assert.equal(trace.parentElement.querySelectorAll(".da-suboptions select").length, 3);
+  await click("Player boxes settings", boxes);
+  assert.equal(boxes.querySelector("input").checked, true);
+  assert.equal(boxes.querySelector("select"), null);
+  await click("Player boxes settings", boxes);
+  assert.equal(boxes.querySelector("select").value, "always");
   const markers = document.querySelectorAll(".rd-timeline-rail .da-markers button");
   assert.ok(markers.length >= 2);
   for (const tick of markers) {
