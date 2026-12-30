@@ -7,6 +7,7 @@ frame, actor, action and optional bbox960 (xyxy in a 960x540 coordinate system).
 An optional tracks path points to a 10 Hz NPZ with players, tracks (xyxy and
 score), ids (negative for missing measurements), and optional valid tick mask.
 Optional ballPeaks points to an NPZ with 10 Hz peaks (tick, 12, x/y/score).
+Optional sides lists [first frame, near player letters] entries from the roster.
 Keep both the configuration and the resulting HTML outside version control.
 """
 
@@ -99,6 +100,8 @@ def prepare_video(record, directory):
     media = (directory / record["media"]).resolve(strict=True)
     video = dict(name=record["name"], src=media.as_uri(), fps=fps, frames=frames,
                  rallies=record["rallies"], events=events)
+    if record.get("sides"):
+        video["sides"] = record["sides"]
     if record.get("tracks"):
         video["tracks"] = prepare_tracks(directory / record["tracks"], video)
     if record.get("ballPeaks"):
@@ -118,7 +121,7 @@ def render(videos, output, font=None):
     replacements = {
         "FONT": font.resolve(strict=True).as_uri() if font else "",
         "STYLE": (ui / "viewer.css").read_text(encoding="utf8"),
-        "SCRIPT": (ui / "viewer.js").read_text(encoding="utf8"),
+        "SCRIPT": (ui / "court.mjs").read_text(encoding="utf8") + "\n" + (ui / "viewer.js").read_text(encoding="utf8"),
         "VIDEOS": json.dumps(videos, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c"),
     }
     for key, value in replacements.items():
