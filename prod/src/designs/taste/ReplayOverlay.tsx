@@ -39,16 +39,17 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
     };
   }, [videoRef, enabled]);
   if (!analysis?.game) return null;
-  const { game, names, options, seek } = analysis;
+  const { game, directory, identities, options, seek } = analysis;
   const time = frame !== undefined && !videoRef.current?.paused ? frame : analysis.time;
+  const names = directory.at(time).names;
   const group = game.groups.find(g => time >= g.start && time < g.end);
   const ball = group?.ball[Math.round(time * 10) - group.first];
   const boxes = options.boxes ? boxesAt(game, time, options.boxVisibility) : [];
   const traceUntil = options.wholeGameTraces ? Infinity : time;
   const traces = options.traces ? game.sets.filter(({ event, attack }) =>
     event.f <= traceUntil && (!options.side || options.side === event.side) &&
-    (!options.setter || options.setter === event.p) &&
-    (!options.attacker || options.attacker === (attack?.p ?? "-"))) : [];
+    (!options.setter || options.setter === identities.key(event)) &&
+    (!options.attacker || options.attacker === (attack ? identities.key(attack) : "-"))) : [];
   return <>
     <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Match Insights overlay">
       {traces.map(({ event, group: rally }, i) => {
@@ -67,7 +68,7 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
         {traces.map(({ event, attack, group: rally }, i) => {
           const dot = attack && attack.f <= traceUntil && rally.ball[Math.round(attack.f * 10) - rally.first];
           return dot && <button key={i} type="button" className="da-target" style={pointStyle(dot)}
-            aria-label={"Replay set by " + playerName(names, event.p)} onClick={() => seek(event.f - 2)} />;
+            aria-label={"Replay set by " + playerName(directory.at(event.f).names, event.p)} onClick={() => seek(event, 2)} />;
         })}
         {options.ball && ball && <i className="da-ball" data-filled={ball.filled || undefined} style={pointStyle(ball)} />}
         {boxes.map(b => <span key={b.p} style={{

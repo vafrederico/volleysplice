@@ -1032,11 +1032,17 @@ function usePrototype(
     setReviewMessage(`${selected.id} ${included ? "kept in" : "removed from"} the final cut.`);
   }
 
-  function selectClip(id: string) {
+  function selectClip(id: string, actionTime?: number) {
+    // Editor selection already follows the playhead. In Rallies, also move
+    // the trim controls and playback bounds to the action's owning rally.
+    if (actionTime !== undefined && followPlayhead) {
+      setPlayhead(actionTime);
+      return;
+    }
     const clip = clips.find((candidate) => candidate.id === id);
     if (!clip) return;
     const draftCut = workingDraft.cuts.find((candidate) => candidate.id === id);
-    const target = draftCut?.keepStart ?? Math.max(gameStart, clip.start - beforePadding);
+    const target = actionTime ?? draftCut?.keepStart ?? Math.max(gameStart, clip.start - beforePadding);
     setSelectedId(id);
     setPlayhead(target);
     setOpenedClipId(id);
@@ -1046,7 +1052,7 @@ function usePrototype(
       setSelectedScoreMarkerId(marker?.id ?? "");
       setSelectedSideSwitchId("");
     }
-    setReviewMessage(`${clip.id} opened at its ${formatTime(target)} padded start.`);
+    setReviewMessage(actionTime === undefined ? `${clip.id} opened at its ${formatTime(target)} padded start.` : "");
   }
 
   function reviewNext() {
@@ -1985,7 +1991,7 @@ function VideoStage({
   return (
     <section className={`td-video ${minimal ? "is-minimal" : ""} ${desk ? "is-rally-desk" : ""} ${rally ? "is-rally-review" : ""}`} data-tour={desk ? "rd-video" : undefined} aria-label="Current volleyball video review">
       <div className="td-video-picture" data-video={state.playbackAvailable || undefined} data-disconnected={!state.playbackAvailable || undefined}>
-        {state.playbackAvailable && desk && <ReplayOverlay videoRef={videoRef} />}
+        {state.playbackAvailable && (desk || rally) && <ReplayOverlay videoRef={videoRef} />}
         {state.playbackAvailable ? (
           <video
             ref={videoRef}

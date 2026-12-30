@@ -8,6 +8,19 @@
 }
 .da-panel summary { cursor: pointer; font-weight: 750; }
 .da-panel > summary { font-size: 16px; }
+.da-panel .da-beta {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 3px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--td-accent) 24%, var(--td-panel));
+  color: var(--td-ink);
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: .06em;
+}
+.da-panel table { color: var(--td-ink); }
 .da-content { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 10px; }
 .da-content p { margin: 0; font-size: 12px; color: var(--td-muted); line-height: 1.45; }
 .da-content p[role="alert"] { color: var(--td-ink); }
@@ -40,6 +53,8 @@
 .da-names input { flex: 1; }
 .da-stats { min-width: 0; border-block: 1px solid var(--td-line); padding: 10px 0; }
 .da-stats > summary { font-size: 13px; }
+.da-scope { margin-top: 9px; }
+.da-scope select { flex: 1; }
 .da-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 9px 0; padding: 3px; background: var(--td-panel-2); border-radius: var(--td-button-radius); }
 .da-tabs button { min-width: 0; min-height: 28px; padding: 3px 1px; color: var(--td-muted); border: 0; border-radius: 4px; background: transparent; font-size: 11px; font-weight: 700; }
 .da-tabs button:hover { color: var(--td-ink); }
@@ -154,7 +169,18 @@
   z-index: 4;
   pointer-events: auto;
 }
-.rd-timeline-rail .da-markers button::before {
+/* Leave the center of each vertical recording slider available for scrubbing. */
+.rw-source-track .da-markers { position: absolute; inset: 8px 0; }
+.rw-source-track .da-markers button {
+  right: 0;
+  width: 10px;
+  height: 4px;
+  margin: 0;
+  transform: translateY(-50%);
+  z-index: 3;
+  pointer-events: auto;
+}
+.da-markers button:not([data-above])::before {
   content: "";
   position: absolute;
   inset: 0 1px 1px;
@@ -162,7 +188,8 @@
   border-radius: 1px;
   box-shadow: inset 0 0 0 .5px rgb(19 32 29 / 30%);
 }
-.rd-timeline-rail .da-markers button:is(:hover, :focus-visible, [aria-current])::before {
+.rw-source-track .da-markers button::before { inset: 1px 0; }
+.da-markers button:not([data-above]):is(:hover, :focus-visible, [aria-current])::before {
   inset: 0;
   box-shadow: 0 0 0 1px var(--td-ink);
 }
@@ -171,9 +198,26 @@
 .rd-rally-focus-rail:has(> .da-markers) { height: auto; }
 .rd-rally-focus-rail:has(> .da-markers) .rd-rally-focus-padding { top: calc(50% - 29px); }
 .rd-rally-focus-rail:has(> .da-markers) .rd-rally-focus-core { top: calc(50% - 16px); color: var(--td-accent-ink); }
-.rd-rally-focus-rail .da-markers button[data-above="true"] { bottom: calc(50% + 7px); }
-.rd-rally-focus-rail .da-markers button[data-above="false"] { top: calc(50% + 7px); }
-.rd-rally-focus-rail .da-markers button::before {
+/* Reserve a separate strip for the context labels, location and switch badge. */
+.rw-bounds-rail:has(> .da-markers) {
+  height: auto;
+  padding-top: 24px;
+  --rw-core-center: calc(50% + 12px);
+}
+.rw-bounds-rail:has(> .da-markers) .rw-context-rally {
+  top: var(--rw-core-center);
+  height: 36px;
+  transform: translateY(-50%);
+}
+.rw-bounds-rail:has(> .da-markers) .rw-trim-handle {
+  top: var(--rw-core-center);
+  height: 44px;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}
+.da-markers button[data-above="true"] { bottom: calc(50% + 7px); }
+.da-markers button[data-above="false"] { top: calc(50% + 7px); }
+.da-markers button[data-above]::before {
   content: "";
   position: absolute;
   z-index: 4;
@@ -181,7 +225,7 @@
   background: linear-gradient(var(--da-action), var(--da-action)) center / 2px 100% no-repeat;
   pointer-events: auto;
 }
-.rd-rally-focus-rail .da-markers button > span {
+.da-markers button[data-above] > span {
   position: absolute;
   z-index: 6;
   display: flex;
@@ -213,13 +257,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.rd-rally-focus-rail .da-markers button:is(:hover, :focus-visible, [aria-current]) > span {
+.da-markers button[data-above]:is(:hover, :focus-visible, [aria-current]) > span {
   z-index: 7;
   border-color: var(--td-ink);
   box-shadow: 0 0 0 1px var(--td-panel);
 }
-.rd-rally-focus-rail .da-markers button:focus-visible { outline: none; }
-.rd-rally-focus-rail .da-markers button:focus-visible > span { outline: 2px solid var(--td-ink); }
+.da-markers button[data-above]:focus-visible { outline: none; }
+.da-markers button[data-above]:focus-visible > span { outline: 2px solid var(--td-ink); }
 @media (max-width: 600px) {
   .da-panel { padding: 14px; }
   .da-panel select, .da-names input { font-size: 16px; }

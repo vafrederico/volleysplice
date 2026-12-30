@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { gunzipSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 
@@ -527,7 +526,7 @@ try {
       review: { ...base, draft, modelDraft: overlap, draftSeed: adjacent } })));
     const panel = document.querySelector(".da-panel");
     const summary = panel.querySelector("summary");
-    assert.equal(summary.textContent, "Match Insights");
+    assert.equal(summary.textContent, "Match Insights BETA");
     assert.equal(panel.open, false);
     await act(async () => summary.click());
     assert.equal(panel.open, true);
@@ -536,6 +535,8 @@ try {
   const checked = { ...overlap, reviewedCutIds: adjacent.rallies.map(r => r.id) };
   const durationHint = /several minutes, depending on your device’s speed/;
   function pendingInsights(panel) {
+    assert.match(panel.textContent, /early version.*individual players.*Larger teams, poor lighting/);
+    assert.match(panel.textContent, /Track players and the ball, identify actions, and explore statistics from your kept rallies\./);
     assert.match(panel.textContent, /Resolve all rallies.*Keep or Remove.*Near or Far/);
     assert.match(panel.textContent, durationHint);
     assert.equal(panel.querySelector("button, select"), null);
@@ -550,6 +551,7 @@ try {
   assert.match(removedPanel.textContent, /Keep at least one rally/);
   assert.equal(removedPanel.querySelector("button, select"), null);
   const panelReady = await openAnalysis(checked, "reviewed");
+  assert.match(panelReady.textContent, /early version.*individual players/);
   assert.match(panelReady.textContent, durationHint);
   assert.doesNotMatch(panelReady.textContent, /Resolve all rallies/);
   assert.equal(button("Generate match insights", panelReady).disabled, false);
@@ -625,6 +627,7 @@ try {
   assert.match(restoredPanel.querySelector(".da-stats").textContent, /Ari/);
   assert.ok(document.querySelectorAll('.da-markers button[aria-label*="Ari"]').length >= 1);
   const stats = restoredPanel.querySelector(".da-stats");
+  assert.equal(stats.querySelector("select"), null);
   assert.deepEqual([...stats.querySelectorAll('[role="tab"]')].map(tab => tab.textContent),
     ["Set pairs", "Kill rate", "Serving", "Passing"]);
   assert.equal(stats.querySelector("summary").textContent, "Statistics");
@@ -704,66 +707,146 @@ try {
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
   const savedSetter = reopened.querySelector(setterSelector);
   assert.equal(savedSetter.value, "D");
-  // A legacy result remains exportable without a source or a tracking cache.
-  const originalClick = window.HTMLAnchorElement.prototype.click;
-  let downloaded;
-  try {
-    window.HTMLAnchorElement.prototype.click = function() {
-      downloaded = { name: this.download, bytes: fetch(this.href).then(response => response.arrayBuffer()) };
-    };
-    await click("Export match insights", reopened);
-    for (let i = 0; i < 50 && !downloaded; i++)
-      await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
-    assert.equal(downloaded.name, "match-insights.json.gz");
-    const json = gunzipSync(await downloaded.bytes).toString();
-    assert.ok(!json.includes(instanceId) && !json.includes(review.sourceName) && !json.includes(review.projectId));
-    const exported = JSON.parse(json);
-    assert.equal(exported.inference, null);
-    assert.equal(exported.playerObservations2Hz, null);
-    assert.equal(exported.rawActions[0].frame, null);
-    assert.equal(exported.rawActions[0].time, 12);
-    assert.equal(exported.rawActions[0].actor, "A");
-    assert.equal(exported.names.A, "Ari");
-    assert.equal(exported.rallies[0].actions.find(e => e.action === "set").actor, "D");
-    assert.equal(exported.statistics.byPlayer.D.setsTo.B, 1);
-  } finally { window.HTMLAnchorElement.prototype.click = originalClick; }
+  const noManagementButtons = panel => {
+    assert.equal(button("Export match insights", panel), undefined);
+    assert.equal(button("Reset match insights for this video", panel), undefined);
+    assert.doesNotMatch(panel.textContent, /Rally Replay comparison/);
+  };
+  noManagementButtons(reopened);
   await act(async () => reopened.querySelector(".da-action-undo").click());
   assert.equal(savedSetter.value, "A");
   assert.equal(reopened.querySelector(".da-action-undo"), null);
   assert.match(reopened.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter Ari → Attacker B/);
   assert.deepEqual((await store.readReplay(instanceId, "actionPlayers")).players, {});
-  const projectBefore = await store.getProject(review.projectId);
-  const other = await store.putProject({ ...projectBefore, id: "other-video", instanceId: undefined });
-  await store.updateReplay(other.instanceId, "result", () => result);
-  await store.updateReplay(other.instanceId, "names", () => ({ A: "Other" }));
-  const shared = { peaks: new Map([[3, Float32Array.of(4,5,6)]]) };
-  await store.updateReplay(instanceId, "tracking", () => shared);
-  const resetButton = "Reset match insights for this video";
-  window.confirm = message => {
-    assert.match(message, /player names and action corrections/);
-    return false;
-  };
-  await click(resetButton, reopened);
-  assert.ok(reopened.querySelector(".da-actions"));
+  await click("Rallies");
+  const rallyCard = document.querySelector(".rw-panel + .da-panel");
+  assert.equal(rallyCard.open, false);
+  assert.equal(rallyCard.querySelector("summary").textContent, "Match Insights BETA");
+  await act(async () => rallyCard.querySelector("summary").click());
+  noManagementButtons(rallyCard);
+  assert.match(rallyCard.querySelector(".da-actions").textContent, /SetAri/);
+  assert.match(rallyCard.querySelector(".da-stats").textContent, /Ari/);
+  // All checked hides the timeline even when a clip is still selected.
+  if (!document.querySelector(".rw-complete")) await click("All checked");
+  assert.ok(document.querySelector(".rw-complete"));
+  await act(async () => rallyCard.querySelectorAll(".da-action-seek")[3].click());
+  assert.equal(document.querySelector(".rw-bound-head h2").textContent, "Rally 2");
+  assert.equal(document.querySelector(".rw-bounds-rail").getAttribute("aria-valuenow"), "30");
+  await click("← Review rallies");
+  assert.ok(document.querySelector(".rw-complete"));
+  await act(async () => rallyCard.querySelector('[data-pairs="1"] button').click());
+  assert.equal(document.querySelector(".rw-bound-head h2").textContent, "Rally 1");
+  assert.equal(document.querySelector(".rw-bounds-rail").getAttribute("aria-valuenow"), "10");
+  await click("← Review rallies");
+  assert.ok(document.querySelector(".rw-complete"));
+  await act(async () => rallyCard.querySelectorAll(".da-action-seek")[1].click());
+  assert.equal(document.querySelector(".rw-bounds-rail").getAttribute("aria-valuenow"), "12");
+  await click("← Review rallies");
+  await click("All rallies (3) →");
+  const mapTicks = [...document.querySelectorAll(".rw-source-map .da-markers button")];
+  assert.equal(mapTicks.length, 5);
+  assert.ok(mapTicks.every(tick => !tick.textContent && tick.style.top && !tick.style.left));
+  assert.equal(mapTicks.find(tick => tick.dataset.action === "set").style.top, "40%");
+  // A serve at the exact midpoint only belongs to the second column.
+  const right = document.querySelectorAll(".rw-source-track")[1];
+  const midpoint = right.querySelector(".da-markers button");
+  assert.equal(midpoint.style.top, "0%");
+  await act(async () => midpoint.click());
+  assert.match(document.querySelector(".rw-browser-position").textContent, /Rally 2 at 0:30.0/);
+  await click("Hide timeline");
+  assert.equal(document.querySelector(".rw-source-map"), null);
+  await click("Show timeline");
+  await click("Edit rally 2");
+  const focusedMarkers = () => [...document.querySelectorAll(".rw-bounds-rail .da-markers button")];
+  assert.equal(focusedMarkers().length, 1);
+  assert.equal(focusedMarkers()[0].dataset.action, "serve");
+  assert.equal(rallyCard.open, true);
+  await act(async () => rallyCard.querySelector('[data-pairs="1"] button').click());
+  assert.equal(document.querySelector(".rw-bound-head h2").textContent, "Rally 1");
+  const rallyRail = document.querySelector(".rw-bounds-rail");
+  assert.equal(rallyRail.getAttribute("aria-valuenow"), "10");
+  assert.deepEqual(focusedMarkers().map(node => node.dataset.action), ["serve","set","attack"]);
+  const focusedSet = focusedMarkers()[1];
+  assert.equal(focusedSet.textContent, "AriSet");
+  await act(async () => focusedSet.click());
+  assert.equal(rallyRail.getAttribute("aria-valuenow"), "12");
+  assert.equal(focusedSet.getAttribute("aria-current"), "true");
+  assert.equal(rallyRail.querySelectorAll(".rw-trim-handle").length, 2);
+  await click("Editor");
+  assert.equal(document.querySelectorAll(".da-panel").length, 1);
+  assert.ok(document.querySelector(".rd-rally-focus-rail .da-markers"));
   assert.ok(await store.readReplay(instanceId, "result"));
-  window.confirm = () => true;
-  await click(resetButton, reopened);
-  for (let i = 0; i < 20 && !button("Generate match insights", reopened); i++)
+  const multi = { ...checked, scoreTracking: { ...checked.scoreTracking, scoreChanges: [
+    { id: "set2", kind: "set", timestamp: 30, rallyId: "R002", team1Score: 0, team2Score: 0,
+      nearTeam: 1, trackSets: true, winner: 1 },
+    { id: "match2", kind: "match", timestamp: 41, rallyId: "R003", team1Score: 0, team2Score: 0,
+      team1Name: "A", team2Name: "B", team1Sets: 0, team2Sets: 0, nearTeam: 1, trackSets: false },
+  ] } };
+  const matches = [0,41].map((start, i) => {
+    const players = result.data.players.map(p => "M" + (i + 1) + "-" + p);
+    return { start, end: i ? 60 : 41, number: i + 1, players, first: start * 10,
+      tracks: result.data.tracks, sides: [[start, [...players.slice(0,2), "?1"]]] };
+  });
+  await store.updateReplay(instanceId, "result", () => ({
+    ...result, key: JSON.stringify([...JSON.parse(result.key),
+      ...matches.map(({ start, number }) => [{ start, number, switches: [] }, 0])]),
+    data: { ...result.data, matches, players: matches.flatMap(m => m.players), sides: matches.flatMap(m => m.sides),
+      events: [...result.data.events.map(e => ({ ...e, p: "M1-" + e.p })),
+        { f: 32, p: "M1-B", a: "set", side: "near" }, { f: 33, p: "M1-A", a: "attack", side: "near" }] },
+  }));
+  const scoped = await openAnalysis(multi, "scoped", { ...connected, projectInstanceId: instanceId });
+  const scopeSelector = 'select[aria-label="Statistics scope"]';
+  for (let i = 0; i < 20 && !scoped.querySelector(scopeSelector); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
-  assert.equal(button(resetButton, reopened), undefined);
-  assert.equal(reopened.querySelector(".da-actions"), null);
-  assert.equal(document.querySelector(".da-markers button"), null);
-  for (const key of ["result", "names", "actionPlayers"])
-    assert.equal(await store.readReplay(instanceId, key), undefined);
-  assert.deepEqual(await store.readReplay(instanceId, "tracking"), shared);
-  assert.deepEqual(await store.getProject(review.projectId), projectBefore);
-  assert.deepEqual(await store.readReplay(other.instanceId, "result"), result);
-  assert.deepEqual(await store.readReplay(other.instanceId, "names"), { A: "Other" });
-  const resetPanel = await openAnalysis(checked, "after-reset", { ...connected, projectInstanceId: instanceId });
-  for (let i = 0; i < 20 && !button("Generate match insights", resetPanel); i++)
-    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
-  assert.equal(button("Generate match insights", resetPanel).disabled, false);
-  assert.equal(resetPanel.querySelector(".da-filters select").value, "0");
+  const scope = scoped.querySelector(scopeSelector);
+  assert.deepEqual([...scope.options].map(opt => opt.textContent),
+    ["All matches", "Match 1 · All sets", "Match 1 · Set 1", "Match 1 · Set 2", "Match 2"]);
+  const pairs = () => scoped.querySelector(".da-pair-key span").textContent;
+  assert.equal(pairs(), "2 pairs");
+  const nameScope = scoped.querySelector(".da-names select");
+  assert.deepEqual([...nameScope.options].map(opt => opt.textContent),
+    ["Match 1 · All sets", "Match 1 · Set 1", "Match 1 · Set 2", "Match 2"]);
+  const nameInput = p => scoped.querySelector('[aria-label="Name for player ' + p + '"]');
+  const editName = async (p, name) => act(async () => {
+    const input = nameInput(p);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, name);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(nameInput("M1-A").value, "Ari");
+  assert.equal(scoped.querySelectorAll(".da-stats tbody tr").length, 11);
+  await editName("M1-B", "Bea");
+  await choose(nameScope, nameScope.options[2].value);
+  assert.equal(nameInput("M1-A").placeholder, "Ari");
+  await editName("M1-A", "Bea");
+  await editName("M1-B", " ari ");
+  assert.match(scoped.querySelector('[data-pairs="2"] button').getAttribute("aria-label"), /Setter Ari → Attacker Bea/);
+  assert.equal(scoped.querySelectorAll(".da-stats tbody tr").length, 10);
+  await choose(nameScope, nameScope.options[3].value);
+  assert.equal(nameInput("M2-A").value, "");
+  await editName("M2-C", "Ari");
+  assert.equal(scoped.querySelectorAll(".da-stats tbody tr").length, 9);
+  await choose(nameScope, nameScope.options[2].value);
+  await editName("M1-A", "");
+  assert.equal(scoped.querySelector('[data-pairs="2"]'), null);
+  assert.equal(scoped.querySelectorAll(".da-stats tbody tr").length, 11);
+  await editName("M1-A", "Bea");
+  await choose(scope, scope.options[3].value);
+  assert.equal(pairs(), "1 pair");
+  assert.equal(scoped.querySelectorAll(".da-action-row").length, 7);
+  assert.match(scoped.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter ari → Attacker Bea/);
+  await click("Serving", scoped);
+  const serveTotal = () => scoped.querySelector("tfoot td").textContent;
+  assert.equal(serveTotal(), "1");
+  await choose(scope, scope.options[1].value);
+  assert.equal(serveTotal(), "2");
+  await choose(scope, scope.options[0].value);
+  assert.equal(serveTotal(), "3");
+  assert.equal([...scoped.querySelectorAll("tbody th")].filter(th => th.textContent.includes("Unknown")).length, 3);
+  await choose(scope, scope.options[2].value);
+  await click("Rallies");
+  assert.equal(document.querySelector(scopeSelector).value, scope.options[2].value);
+  assert.ok(document.querySelector(".rw-player .da-overlay"));
+  await click("Editor");
   const detached = await openAnalysis(checked, "disconnected", review);
   assert.equal(button("Generate match insights", detached).disabled, true);
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");

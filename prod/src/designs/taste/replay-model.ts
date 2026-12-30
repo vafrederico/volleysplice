@@ -99,6 +99,49 @@ export function summarize(game: Replay) {
 }
 
 export type Summary = ReturnType<typeof summarize>;
+
+export type StatsScope = {
+  id: string; label: string; start: number; end: number;
+  matchNumber?: number; matchId?: string; setNumber?: number;
+};
+
+// Use the same numbering as the scoreboard, including matches that start
+// with sets already won. Corrections and court switches don't start a set.
+export function statisticsScopes(score: Review["activeScoreTracking"], start: number, end: number) {
+  const boundaries = (score.scoreChanges ?? [])
+    .filter(c => c.kind !== "correction" && c.timestamp > start && c.timestamp < end)
+    .map(c => c.timestamp).sort((a,b) => a - b);
+  if (!boundaries.length) return [];
+  const matches = new Map<number, StatsScope[]>();
+  for (const [i, time] of [start, ...boundaries].entries()) {
+    const { matchNumber, match, set, sides } = scoreContext(score, time);
+    const sets = matches.get(matchNumber) ?? [];
+    sets.push({ id: "set:" + (sides?.id ?? ""), label: "Set " + set, start: time, end: boundaries[i] ?? end,
+      matchNumber, matchId: match.id, setNumber: set });
+    matches.set(matchNumber, sets);
+  }
+  const scopes: StatsScope[] = [{ id: "all", label: matches.size > 1 ? "All matches" : "All sets", start, end }];
+  for (const [number, sets] of matches) {
+    if (matches.size === 1) scopes.push(...sets);
+    else {
+      const match = "Match " + number;
+      scopes.push({ id: "match:" + sets[0].id, label: sets.length > 1 ? match + " · All sets" : match,
+        start: sets[0].start, end: sets[sets.length - 1].end, matchNumber: number, matchId: sets[0].matchId });
+      if (sets.length > 1) scopes.push(...sets.map(s => ({ ...s, label: match + " · " + s.label })));
+    }
+  }
+  return scopes;
+}
+
+export function scopedStatistics(game: Summary, scope?: StatsScope) {
+  if (!scope || scope.id === "all") return game;
+  // Keep each rally intact and never use the next set's serve as evidence.
+  const groups = game.groups.filter(g => g.start >= scope.start && g.start < scope.end);
+  const players = game.matches?.filter(m => m.number === scope.matchNumber).flatMap(m => m.players)
+    ?? game.players;
+  return summarize({ ...game, players, groups });
+}
+
 export const actionLabel = { serve: "Serve", pass: "Pass", set: "Set", attack: "Attack", block: "Block", freeball: "Free ball" };
 export function clock(time: number) {
   const ticks = Math.round(time * 10);

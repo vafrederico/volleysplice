@@ -47,7 +47,8 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 ## Match Insights
 
-In **Editor**, expand **Match Insights** above **Current rally**. Finish any
+Expand **Match Insights** below the controls in **Rallies** or above
+**Current rally** in **Editor**. Both views share the same results. Finish any
 pending rally and serving-side decisions in **Rallies** and keep at least one
 rally. Then choose **Generate match insights**. Processing runs locally and
 can take several minutes depending on your device’s speed. Review
@@ -61,6 +62,18 @@ changes. Ignored and suppressed footage, export padding and joined gaps do not
 add attempts. A replayed rally stays visible in the action list but contributes
 no statistics. A missing serve or a score reset cannot award an inferred point.
 The statistics use the same outcome rules as the Rally Replay viewer.
+For projects with multiple sets or matches, choose a set, a whole match
+or all matches under **Statistics**. The selection applies to all four
+tabs and their play shortcuts. The action list, overlays and timelines
+continue to show the full game.
+
+Under **Player names**, name the roster for a match or override a name for
+one set. Clear a set override to use the match default again. The tracker
+aims to keep letters stable across sets, but can mix up similar players.
+Combined statistics link players by name, ignoring case and extra spaces.
+Unnamed players and duplicate names within a set stay separate. Give
+different players distinct names. Selecting an action or statistic from
+**All checked** opens its rally and timeline.
 
 Match Insights runs in a dedicated browser worker using TypeScript, the
 shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
@@ -88,11 +101,6 @@ examples. Both automatic and supplied rosters feed the same feature and scoring
 code. Sixes requires another video pass for the roster-dependent far-court crop.
 Older results remain available until **Update player tracking** succeeds.
 Recheck saved names because the new run can assign different letters.
-To start over, choose **Reset match insights for this video** and confirm.
-This clears the saved run, player names and individual action corrections
-for the current project and restores automatic team sizing. Rally edits,
-scores, shared detections and downloaded models stay available.
-
 On FP16 WebGPU, each batched pose model call uses eight frames. A bounded
 queue adjusts how many batches can be in flight based on completed batches
 per second. It starts at two when memory allows. Submissions stay in source
@@ -119,33 +127,6 @@ For serves, choose a player on the reviewed serving side. Undo restores the
 original assignment. Corrections stay with the saved analysis on this device
 and reset when you run a new analysis. Names, corrections and Replay results
 are excluded from regular project exports and feedback files.
-
-### Temporary Rally Replay comparison export
-
-Under **Match Insights → Actions**, select **Export match insights**. The browser
-saves `match-insights.json.gz` (plain JSON if gzip is unavailable). Keep this file
-private. It contains player names and cached appearance descriptors. It omits
-source media, filenames and project IDs. The export works without reconnecting
-the video and includes every player regardless of the overlay filters.
-
-- `rawActions` covers the whole analysis window before review. With a matching
-  inference window, map each row to `[frame, actor, action]` for `compareReplay`
-  in `scripts/replay-parity.mjs`. Model frames and roster anchors start at
-  `grid.originSeconds`. For a full-video reference, use
-  `Math.round(time * referenceFps)`. All times are absolute source seconds.
-- `inference` includes the frame rate, frame count, roster, identity anchors
-  and timing profile. Older results have null inference metadata and frame
-  indices. `nearSideByTime` lists the near players at each side change.
-- `tracks` contains 10 Hz box rows in `players` order, including between
-  rallies. A nonpositive confidence means no box. Divide absolute ticks by
-  10 for source seconds. `ballPeaks` stores flattened candidate triples in
-  descending confidence order. See `grid` for coordinate dimensions and
-  column order. `playerObservations2Hz` is null if its cache is unavailable.
-- `rallies` contains kept boundaries, reviewed serves, replay flags, action
-  assignments and outcomes. Each action references its zero-based
-  `rawActionIndex` when available. A set's `attackIndex` points into that
-  rally's actions. Ball paths start at `firstTick`, with null gaps and
-  `filled` on interpolated samples. `statistics` excludes replayed rallies.
 
 ## Testing
 

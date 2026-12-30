@@ -1045,21 +1045,8 @@ export async function deleteProject(projectIdToDelete: string, expectedInstanceI
 }
 
 // Keep large observations out of project listings and routine draft saves.
-const analysisKeys = ["result", "names", "actionPlayers"] as const;
-const replayKeys = ["tracking", ...analysisKeys] as const;
+const replayKeys = ["tracking", "result", "names", "actionPlayers"] as const;
 type ReplayKey = typeof replayKeys[number];
-
-/** Drop the local Replay run in one transaction. Tracking is shared with the main pass. */
-export async function resetDeepAnalysis(instance: string): Promise<void> {
-  const database = await openProjectDatabase();
-  try {
-    const tx = database.transaction(REPLAY_STORE, "readwrite");
-    const complete = transactionComplete(tx);
-    const store = tx.objectStore(REPLAY_STORE);
-    for (const key of analysisKeys) store.delete([instance, key]);
-    await complete;
-  } finally { database.close(); }
-}
 
 export async function readReplay<T>(instance: string, key: ReplayKey): Promise<T | undefined> {
   const database = await openProjectDatabase();

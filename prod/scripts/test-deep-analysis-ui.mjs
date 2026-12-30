@@ -34,7 +34,8 @@ test("rally labels follow teams through switches and stay apart even on a narrow
 });
 
 const server = await createTestServer();
-const { reviewedPlan, summarize, playerName } = await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
+const { reviewedPlan, summarize, playerName, statisticsScopes, scopedStatistics } =
+  await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
 const { comparisonFile } = await server.ssrLoadModule("/src/designs/taste/replay-export.ts");
 const { replayFrameRange } = await server.ssrLoadModule("/src/lib/on-device/replay-processing.ts");
 await server.close();
@@ -232,6 +233,33 @@ test("score resets break point attribution and set boundaries reset court assign
   assert.equal(summarize(game).serving.has(game.groups[0].events[0]), false);
   state.activeScoreTracking.serveMarkers.splice(2,1);
   assert.equal(reviewedPlan(state).rallies[1].serves.length, 0);
+});
+
+test("statistics follow project match and set numbering without counting corrections or removed rallies", () => {
+  const state = review();
+  const score = state.activeScoreTracking;
+  assert.deepEqual(statisticsScopes(score, 0, 18), []);
+  score.scoreChanges = [
+    { id: "second", kind: "match", timestamp: 13, nearTeam: 1, team1Score: 0, team2Score: 0 },
+    { id: "first", kind: "match", timestamp: 0, nearTeam: 1, team1Score: 0, team2Score: 0, team2Sets: 1 },
+    { id: "fix", kind: "correction", timestamp: 6, team1Score: 3, team2Score: 1 },
+    { id: "third", kind: "set", timestamp: 9, nearTeam: 1, team1Score: 0, team2Score: 0 },
+  ];
+  const ranges = statisticsScopes(score, 0, 18);
+  assert.deepEqual(ranges.map(s => s.label),
+    ["All matches", "Match 1 · All sets", "Match 1 · Set 2", "Match 1 · Set 3", "Match 2"]);
+  assert.deepEqual(statisticsScopes(score, 1, 13).map(s => s.label), ["All sets", "Set 2", "Set 3"]);
+  const plan = reviewedPlan(state);
+  const game = summarize(fixture(plan, new Map(), [[60,"A","set"], [90,"B","attack"], [155,"B","pass"],
+    [300,"C","set"], [315,"D","attack"], [415,"D","pass"]]));
+  assert.deepEqual(ranges.map(range => scopedStatistics(game, range).statEvents.length), [8,6,3,3,2]);
+  assert.deepEqual(ranges.map(range => scopedStatistics(game, range).statSets.length), [2,2,1,1,0]);
+  assert.equal(scopedStatistics(game, ranges[2]).kills.size, 0);
+  assert.equal(scopedStatistics(game, ranges[3]).kills.size, 0);
+  plan.rallies[1].replayed = true;
+  const withRedo = summarize(fixture(plan));
+  assert.equal(scopedStatistics(withRedo, ranges[1]).statEvents.length, 1);
+  assert.equal(scopedStatistics(withRedo, ranges[3]).statEvents.length, 0);
 });
 
 test("ball path bridges brief gaps, preserves long gaps and never crosses a rally boundary", () => {

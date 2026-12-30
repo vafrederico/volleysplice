@@ -2,16 +2,15 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import type { ReadyDesignReview } from "../useDesignReview";
 import type { Prototype } from "./index";
 import { applyReview, playersAt, playerSide, withPlayerOverrides, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
-import { readReplay, resetDeepAnalysis, updateReplay } from "@/lib/project-store";
-import { readTracking, trackingVersion } from "@/lib/on-device/tracking-cache";
-import { downloadBlob } from "@/lib/on-device/export-delivery";
-import { comparisonFile } from "./replay-export";
-import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, summarize, type Names } from "./replay-model";
+import { readReplay, updateReplay } from "@/lib/project-store";
+import { trackingVersion } from "@/lib/on-device/tracking-cache";
+import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, statisticsScopes, summarize, type Names } from "./replay-model";
 import { prepareAnalysisDownload } from "@/lib/offline-app";
 import { advanceReplayProgress, startReplayProgress, type ReplayMatch, type ReplayStep } from "@/lib/on-device/replay-progress";
 import { ReplayProgress } from "./ReplayProgress";
 import { placeMarkers } from "./replay-markers";
 import { ReplayStats } from "./ReplayStats";
+import { playerDirectory } from "./replay-names";
 import "./deep-analysis.css";
 
 type Saved = { key: string; data: ReplayData; size: number; sizes?: Record<number, number>; runId?: string };
@@ -30,14 +29,13 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     size, plan.start, plan.end, plan.switches, ...(plan.matches?.map(m => [m, sizes[m.number] || 0]) ?? [])]) : "";
   const [saved, setSaved] = useState<Saved>();
   const [loading, setLoading] = useState(true);
-  const [resetting, setResetting] = useState(false);
-  const pendingReset = useRef<Promise<void> | null>(null);
   const [names, setNames] = useState<Names>({});
   const [overrides, setOverrides] = useState<Overrides>();
   const [options, setOptions] = useState(defaults);
+  const [scope, setScope] = useState("all");
+  const scopes = useMemo(() => statisticsScopes(state.activeScoreTracking, state.gameStart, state.gameEnd),
+    [state.activeScoreTracking, state.gameStart, state.gameEnd]);
   const [error, setError] = useState("");
-  const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState("");
   const [job, setJob] = useState<ReplayStep[]>();
   const [match, setMatch] = useState<ReplayMatch>();
   const [notice, setNotice] = useState("");
@@ -46,13 +44,11 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   useEffect(() => {
     let live = true;
     setLoading(true);
-    pendingReset.current = null;
-    setResetting(false);
+    setScope("all");
     setOptions(defaults);
     setNames({});
     setOverrides(undefined);
     setSaved(undefined);
-    setExportError("");
     setSize(0);
     setSizes({});
     if (!instance) { setLoading(false); return; }
@@ -67,7 +63,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
         setOverrides(corrections);
       }).catch(() => { if (live) setError("Local storage is unavailable. Results may only last until you close this page."); })
       .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; pendingReset.current = null; };
+    return () => { live = false; };
   }, [instance]);
   useEffect(() => {
     setJob(undefined);
@@ -83,6 +79,16 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const runId = saved?.runId ?? saved?.key;
   const game = useMemo(() => reviewed && summarize(overrides && overrides.runId === runId
     ? withPlayerOverrides(reviewed, overrides.players) : reviewed), [reviewed, overrides, runId]);
+  const directory = useMemo(() => playerDirectory(game, scopes, names), [game, scopes, names]);
+  const identities = useMemo(() => directory.identities(), [directory]);
+  // A rename can split or combine previously selected trace filters.
+  useEffect(() => {
+    setOptions(previous => {
+      const setter = identities.labels.has(previous.setter) ? previous.setter : "";
+      const attacker = previous.attacker === "-" || identities.labels.has(previous.attacker) ? previous.attacker : "";
+      return setter === previous.setter && attacker === previous.attacker ? previous : { ...previous, setter, attacker };
+    });
+  }, [identities]);
 
   const correctPlayer = useCallback((event: Contact, player: string) => {
     if (!runId) return;
@@ -98,34 +104,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
       .catch(() => setError("Player corrections could not be saved on this device."));
   }, [instance, runId]);
 
-  async function reset() {
-    if (pendingReset.current || current.current || loading || exporting) return;
-    if (!window.confirm("Reset Match Insights for this video? This deletes the saved results, player names and action corrections. Your rally edits, scores and downloaded models will stay.")) return;
-    const request = instance ? resetDeepAnalysis(instance) : Promise.resolve();
-    pendingReset.current = request;
-    setResetting(true);
-    try {
-      await request;
-      if (pendingReset.current !== request) return;
-      setSaved(undefined);
-      setSize(0);
-      setNames({});
-      setOverrides(undefined);
-      setOptions(defaults);
-      setExportError("");
-      setError("");
-    } catch {
-      if (pendingReset.current === request) setError("Couldn’t reset Match Insights. Check browser storage and try again.");
-    } finally {
-      if (pendingReset.current === request) {
-        pendingReset.current = null;
-        setResetting(false);
-      }
-    }
-  }
-
   async function run() {
-    if (!plan || !file || current.current || pendingReset.current || loading) return;
+    if (!plan || !file || current.current || loading) return;
     const controller = new AbortController();
     current.current = controller;
     const { signal } = controller;
@@ -166,26 +146,14 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  async function exportAnalysis() {
-    if (!plan || !game || !saved || exporting) return;
-    setExporting(true);
-    setExportError("");
-    try {
-      const cache = instance ? await readTracking(instance, plan).catch(() => undefined) : undefined;
-      const file = await comparisonFile({ data: saved.data, game, plan, names, requestedTeamSize: saved.size,
-        people: cache?.people });
-      downloadBlob(file, file.name);
-    } catch {
-      setExportError("Couldn’t prepare the Match Insights export. Try again or free up browser memory.");
-    } finally {
-      setExporting(false);
-    }
-  }
   return { plan, game, size, setSize, sizes, setSizes, match, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
-    exportAnalysis, exporting, exportError, reset, resetting, pendingReview: !plan && hasPendingReview(state),
+    directory, identities, scopes, scope, setScope, pendingReview: !plan && hasPendingReview(state),
     legacyRoster: !!game && !game.matches && !saved?.data.inference?.rosterSource,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
-    seek: (time: number) => { state.setFinalPreview(false); state.setPlayhead(time); }, time: state.playhead };
+    seek: (event: Contact, lead = 0) => {
+      state.setFinalPreview(false);
+      state.selectClip(event.rally, event.f - lead);
+    }, time: state.playhead };
 }
 
 type Analysis = ReturnType<typeof useAnalysis>;
@@ -227,8 +195,8 @@ const ActionPlayer = memo(function ActionPlayer({ event, players, sides, names, 
   </>;
 });
 
-function Actions({ analysis }: { analysis: Analysis }) {
-  const { game, time, seek, names } = analysis;
+function Actions({ analysis, seek }: { analysis: Analysis; seek: Analysis["seek"] }) {
+  const { game, time, directory } = analysis;
   const list = useRef<HTMLDivElement>(null);
   const events = game!.events;
   const index = events.findIndex(e => e.f > time);
@@ -248,10 +216,10 @@ function Actions({ analysis }: { analysis: Analysis }) {
         <small>Rally {i + 1} · {clock(group.start)}{group.replayed && " · Replay"}</small>
         {group.events.map(e => <div className="da-action-row" key={e.id} aria-current={events[active] === e || undefined}
           data-side={e.side}>
-          <button type="button" className="da-action-seek" onClick={() => seek(e.f)}>
+          <button type="button" className="da-action-seek" onClick={() => seek(e)}>
             <time>{clock(e.f)}</time><span>{actionLabel[e.a]}</span>
           </button>
-          <ActionPlayer event={e} names={names} players={playersAt(game!, e.f)} sides={game!.sides} correctPlayer={analysis.correctPlayer} />
+          <ActionPlayer event={e} names={directory.at(e.f).names} players={playersAt(game!, e.f)} sides={game!.sides} correctPlayer={analysis.correctPlayer} />
           <span>{e.side}</span>
         </div>)}
       </div>)}
@@ -274,7 +242,9 @@ function OverlaySettings({ label, enabled, onChange, children }: {
 }
 
 function Controls({ analysis }: { analysis: Analysis }) {
-  const { game, options, names, rename, setOptions } = analysis;
+  const { options, names, rename, setOptions, directory, identities } = analysis;
+  const [editing, setEditing] = useState("");
+  const choice = directory.choices.find(c => c.id === editing) ?? directory.choices[0];
   const toggle = (key: "boxes" | "ball" | "traces") => ({
     enabled: options[key], onChange: (enabled: boolean) => setOptions({ ...options, [key]: enabled }),
   });
@@ -282,7 +252,7 @@ function Controls({ analysis }: { analysis: Analysis }) {
     <label>{label}<select value={options[key]} onChange={e => setOptions({ ...options, [key]: e.target.value })}>
       <option value="">All</option>
       {key === "attacker" && <option value="-">No attack</option>}
-      {game!.players.map(p => <option key={p} value={p}>{playerName(names, p)}</option>)}
+      {[...identities.labels].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
     </select></label>;
   return <>
     <div className="da-toggles">
@@ -308,28 +278,51 @@ function Controls({ analysis }: { analysis: Analysis }) {
       </OverlaySettings>
     </div>
     <details className="da-names"><summary>Player names</summary>
-      {game!.players.map(p => <label key={p}>{p}
-        <input aria-label={"Name for player " + p} placeholder={"Player " + p} maxLength={32}
-          value={names[p] ?? ""} onChange={e => rename(p, e.target.value)} /></label>)}
+      {directory.choices.length > 1 && <>
+        <label className="da-scope">Edit names for
+          <select value={choice.id} onChange={e => setEditing(e.target.value)}>
+            {directory.choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+          </select>
+        </label>
+        <p>{choice.parent ? "Leave a field blank to use that player’s name for the match." :
+          "Use the same name for the same player across sets and matches. Give different players distinct names."}</p>
+      </>}
+      {choice.players.map(p => <label key={choice.key(p)}>{p}
+        <input aria-label={"Name for player " + p} placeholder={(choice.parent && names[choice.parent(p)]?.trim()) || "Player " + p}
+          maxLength={32} value={names[choice.key(p)] ?? ""} onChange={e => rename(choice.key(p), e.target.value)} /></label>)}
     </details>
   </>;
 }
 
 const processingTime = "Processing can take several minutes, depending on your device’s speed.";
+const description = "Track players and the ball, identify actions, and explore statistics from your kept rallies.";
+const betaNote = "This is an early version. Results depend on how well it tracks individual players. Larger teams, poor lighting and players blocking one another can reduce accuracy.";
 
-export function MatchInsights() {
+export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
   const analysis = useReplay()!;
-  const { plan, job, game, run, cancel, loading, stale, connected, error, names, seek } = analysis;
+  const { plan, job, game, run, cancel, loading, stale, connected, error } = analysis;
+  // Keep the statistics matrix stable during playback, while seeking with
+  // the latest workspace selection and review mode.
+  const seekRef = useRef(analysis.seek);
+  useLayoutEffect(() => {
+    seekRef.current = (event, lead) => {
+      onSeek?.();
+      analysis.seek(event, lead);
+    };
+  }, [onSeek, analysis.seek]);
+  const seek = useCallback((event: Contact, lead = 0) => seekRef.current(event, lead), []);
   return <details className="da-panel">
-    <summary>Match Insights</summary>
+    <summary>Match Insights <span className="da-beta" title={betaNote}>BETA</span></summary>
     {!plan ? <div className="da-content">
+      <p>{description}</p>
+      <p>{betaNote}</p>
       <p role="status">{analysis.pendingReview
-        ? "Resolve all rallies before generating insights. In the Rallies tab, choose Keep or Remove for flagged rallies and Near or Far for flagged serves."
+        ? "Resolve all rallies before generating insights. Choose Keep or Remove for flagged rallies and Near or Far for flagged serves."
         : "Keep at least one rally to generate match insights."}</p>
       <p>{processingTime}</p>
     </div> : <div className="da-content">
       {error && <p role="alert">{error}</p>}
-      {!loading && !analysis.resetting && !job && connected && <div className="da-filters">
+      {!loading && !job && connected && <div className="da-filters">
         {(plan.matches ?? [undefined]).map(m => <label key={m?.number ?? 0}>
           {m ? "Match " + m.number + " players per team" : "Players per team"}
           <select disabled={!!analysis.notice} value={m ? analysis.sizes[m.number] ?? 0 : analysis.size}
@@ -340,8 +333,7 @@ export function MatchInsights() {
           </select>
         </label>)}
       </div>}
-      {analysis.resetting ? <p role="status">Resetting Match Insights…</p> :
-        loading ? <p role="status">Checking for saved insights…</p> : game && !job ? <>
+      {loading ? <p role="status">Checking for saved insights…</p> : game && !job ? <>
         {analysis.legacyRoster && <>
           <p role="status">{analysis.notice || (connected
             ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
@@ -353,13 +345,9 @@ export function MatchInsights() {
         <p>{analysis.size ? "Selected" : "Detected"} {game.players.length / 2} players per team ({game.players.length} total).
           {connected && " Change Players per team above to correct the count."}</p>}
         <Controls analysis={analysis} />
-        <ReplayStats game={game} names={names} seek={seek} />
-        <Actions analysis={analysis} />
-        <button type="button" disabled={analysis.exporting} onClick={analysis.exportAnalysis}>
-          {analysis.exporting ? "Preparing export…" : "Export match insights"}
-        </button>
-        {analysis.exportError ? <p role="alert">{analysis.exportError}</p> :
-          <p>For Rally Replay comparison. Includes player names and tracking data. Video and audio stay out of the file.</p>}
+        <ReplayStats game={game} directory={analysis.directory} seek={seek}
+          scopes={analysis.scopes} scope={analysis.scope} setScope={analysis.setScope} />
+        <Actions analysis={analysis} seek={seek} />
       </> : job ? <>
         {analysis.match && <strong>Match {analysis.match.index} of {analysis.match.total}</strong>}
         <ReplayProgress steps={job} duration={analysis.match?.duration ?? plan.end - plan.start} />
@@ -367,30 +355,29 @@ export function MatchInsights() {
       </> : <>
         <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to generate match insights." : stale
           ? "Update match insights to reflect changes to the game window, lineup or court assignments."
-          : "Track players and the ball, review actions, and see statistics for kept rallies.")}</p>
+          : description)}</p>
+        {!analysis.notice && <p>{betaNote}</p>}
         {!analysis.notice && <p>{processingTime}</p>}
         <button type="button" className="td-primary-button" disabled={!connected || !!analysis.notice} onClick={run}>
           {stale ? "Update match insights" : "Generate match insights"}
         </button>
       </>}
-      {!loading && !analysis.resetting && !job && (game || stale) &&
-        <button type="button" disabled={!!analysis.notice || analysis.exporting} onClick={analysis.reset}>
-          Reset match insights for this video
-        </button>}
     </div>}
   </details>;
 }
 
-export function ActionMarkers({ start, end, rallyId }: { start: number; end: number; rallyId?: string }) {
+export function ActionMarkers({ start, end, rallyId, vertical, onSeek }: {
+  start: number; end: number; rallyId?: string; vertical?: boolean; onSeek?: () => void;
+}) {
   const analysis = useReplay();
   const rail = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const game = analysis?.game;
-  const names = analysis?.names;
-  const markers = useMemo(() => game && names && end > start
+  const directory = analysis?.directory;
+  const markers = useMemo(() => game && directory && end > start
     ? game.events.filter(e => e.f >= start && e.f < end && (!rallyId || e.rally === rallyId)).map(e => ({
-      event: e, ratio: (e.f - start) / (end - start), player: playerName(names, e.p), action: actionLabel[e.a],
-    })) : [], [game, names, start, end, rallyId]);
+      event: e, ratio: (e.f - start) / (end - start), player: playerName(directory.at(e.f).names, e.p), action: actionLabel[e.a],
+    })) : [], [game, directory, start, end, rallyId]);
   const labeled = !!rallyId && markers.length > 0;
   useLayoutEffect(() => {
     if (!labeled || !rail.current) return;
@@ -412,10 +399,11 @@ export function ActionMarkers({ start, end, rallyId }: { start: number; end: num
       const title = action + " · " + player + " · " + e.side + " · " + clock(e.f);
       const active = time >= e.f && time < Math.min(e.f + 1, markers[i + 1]?.event.f ?? end);
       return <button key={i} type="button" title={label ? title : undefined} aria-label={title} data-action={e.a}
-        style={{ left: ratio * 100 + "%", height: label ? 13 + label.lane * 21 : undefined }}
+        style={vertical ? { top: ratio * 100 + "%" }
+          : { left: ratio * 100 + "%", height: label ? 13 + label.lane * 21 : undefined }}
         data-above={label?.above} aria-current={active || undefined}
         onPointerDown={event => event.stopPropagation()}
-        onClick={event => { event.stopPropagation(); seek(e.f); }}>
+        onClick={event => { event.stopPropagation(); onSeek?.(); seek(e); }}>
         {label && <span style={{ left: 4 + label.offset, width: label.size }}><b>{player}</b>{action}</span>}
       </button>;
     })}
