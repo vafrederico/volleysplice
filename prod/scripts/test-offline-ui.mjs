@@ -13,7 +13,7 @@ function fixture(script = "assets/worker.js") {
   const files = ["index.html", script, "runtime/model.onnx"].map(path => [
     path, createHash("sha256").update(scope + path).digest("hex"),
   ]);
-  const network = { online: true, corrupt: false, cached: false, requests: 0 };
+  const network = { online: true, corrupt: false, cached: false, requests: 0, entryRequests: [] };
   runInNewContext(source.replace("/* ASSET_MANIFEST */ {}", JSON.stringify({ files, version: "v1" })), {
     URL, Response, crypto,
     self: { registration: { scope }, addEventListener: (name, handle) => { handlers[name] = handle; } },
@@ -26,6 +26,11 @@ function fixture(script = "assets/worker.js") {
         if (!network.online) throw new Error("Offline");
       }
       const url = input.url ?? input;
+      if (url === scope || url === scope + "index.html") {
+        network.entryRequests.push([url, options.redirect]);
+        if (url !== scope) throw new TypeError("307 redirect to scope root");
+        return new Response(network.staleEntry ? "stale HTML" : scope + "index.html");
+      }
       if (network.htmlFallback && url.endsWith(".js"))
         return new Response("<html>New build</html>", { headers: { "Content-Type": "text/html" } });
       return new Response(network.corrupt && url.endsWith(".onnx") ? "invalid" : url);
@@ -78,6 +83,20 @@ test("offline install requires explicit opt-in, caches app assets and leaves dow
   assert.equal(request("__volleycut_export_download__/session"), undefined);
   assert.equal(request("runtime/model.onnx", "cors", { Range: "bytes=0-5" }), undefined);
   assert.equal(request("private.mp4"), undefined);
+});
+
+test("canonical scope root serves the verified entry without following redirects", async () => {
+  const { message, network, request } = fixture();
+  network.staleEntry = true;
+  assert.deepEqual({ ...await message(true) }, { changed: true });
+  network.staleEntry = false;
+  assert.equal((await message(true)).ready, true);
+  assert.ok(network.entryRequests.length > 0);
+  for (const [url, redirect] of network.entryRequests) assert.deepEqual([url, redirect], [scope, "error"]);
+  network.online = false;
+  for (const path of ["", "index.html", "?project=local"]) {
+    assert.equal(await (await request(path, "navigate")).text(), scope + "index.html");
+  }
 });
 
 test("corrupt offline assets cannot mark the installation complete", async () => {
