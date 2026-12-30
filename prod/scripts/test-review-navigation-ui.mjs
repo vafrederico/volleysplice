@@ -85,6 +85,7 @@ try {
   await reviewNextAt("0:08.0");
   await key("k");
   assert.ok(savedDraft.reviewedCutIds.includes("R001"));
+  assert.doesNotMatch(document.querySelector(".td-clip-inspector").textContent, /Automatic cleanup suggestion/);
   await reviewNextAt("0:08.0"); // still needs a serving side
   await key("n");
   assert.equal(savedDraft.scoreTracking.serveMarkers.find((marker) => marker.id === "serve-1").side, "near");

@@ -359,7 +359,7 @@ try {
   await click("Remove rally");
   assert.deepEqual(cleanupIntervals(), []);
   assert.equal(savedCleanup.suppressionDecisionOverrides["rally:R001"], "suppress");
-  assert.equal(document.querySelector('.td-suppression-review').dataset.state, "excluded");
+  assert.equal(button("Remove rally").getAttribute("aria-pressed"), "true");
   await checkCleanupReadiness(0);
   await undoCleanup("z");
   assert.deepEqual(cleanupIntervals(), retainedRally);
@@ -371,7 +371,7 @@ try {
   await click("Keep rally");
   assert.deepEqual(cleanupIntervals(), retainedRally);
   assert.equal(savedCleanup.suppressionDecisionOverrides["rally:R001"], "keep");
-  assert.equal(document.querySelector('.td-suppression-review').dataset.state, "kept");
+  assert.equal(button("Keep rally").getAttribute("aria-pressed"), "true");
   await checkCleanupReadiness(0);
 
   // Each fresh component must explain the effective cut, including explicit

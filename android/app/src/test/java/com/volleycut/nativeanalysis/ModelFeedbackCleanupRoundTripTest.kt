@@ -91,7 +91,7 @@ class ModelFeedbackCleanupRoundTripTest {
                     exported.getJSONObject("corrections").put("suppressionInitialBehavior", invalid)
                     val error = assertThrows("scope=$scope cache=$cachePresent value=$invalid",
                         IllegalArgumentException::class.java) { ModelFeedbackImporter.parse(exported.toString()) }
-                    assertTrue(error.message.orEmpty().contains("Invalid suppression initial behavior"))
+                    assertTrue(error.message.orEmpty().contains("Invalid default for saved exclusions"))
                 }
             }
         }
@@ -193,7 +193,7 @@ class ModelFeedbackCleanupRoundTripTest {
             }
             assertEquals(!cachePresent, exported.isNull("features"))
             assertEquals(!cachePresent, warnings.any { it.contains("feature cache") })
-            assertEquals(!cachePresent, warnings.any { it.contains("Suppression probability traces") })
+            assertEquals(!cachePresent, warnings.any { it.contains("original timeline for these saved exclusions") })
             assertFalse(exported.getJSONObject("initialInference").isNull("suppression"))
             val cleanup = exported.getJSONObject("initialInference").getJSONObject("suppression")
             val expectedRows = if (cachePresent) analysis().timestamps.size else 0

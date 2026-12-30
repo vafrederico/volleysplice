@@ -15,11 +15,11 @@ final class EditorParityUITests: XCTestCase {
         app.buttons["deleteCurrentProject"].tap()
         XCTAssertTrue(app.alerts["Delete current project?"].waitForExistence(timeout: 15))
         app.alerts.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["reviewCleanup"].exists)
+        XCTAssertTrue(app.buttons["reviewClips"].exists)
         app.buttons["deleteCurrentProject"].tap()
         app.alerts.buttons["Delete"].tap()
         XCTAssertTrue(app.buttons["chooseRecording"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["reviewCleanup"].exists)
+        XCTAssertFalse(app.buttons["reviewClips"].exists)
         XCTAssertEqual(app.state, .runningForeground)
         capture("deleted-project-returns-to-setup", app: app)
     }
@@ -35,7 +35,7 @@ final class EditorParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["editorSettings"].waitForExistence(timeout: 30), app.debugDescription)
         if skip.exists { skip.tap() }
         app.buttons["workspace-editor-tab"].tap()
-        XCTAssertTrue(app.buttons["reviewCleanup"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["reviewClips"].waitForExistence(timeout: 15), app.debugDescription)
         return app
     }
     @MainActor private func wait(_ element: XCUIElement, predicate: String, _ arguments: Any..., file: StaticString = #filePath, line: UInt = #line) {
@@ -91,7 +91,7 @@ final class EditorParityUITests: XCTestCase {
             let choose = app.buttons["chooseRecording"]
             XCTAssertTrue(choose.waitForExistence(timeout: 15), app.debugDescription)
             XCTAssertEqual(app.state, .runningForeground)
-            XCTAssertFalse(app.buttons["reviewCleanup"].exists)
+            XCTAssertFalse(app.buttons["reviewClips"].exists)
             // Also exercise the freshly reset view, so a delayed teardown crash
             // cannot be mistaken for a successful navigation.
             choose.tap()
@@ -109,7 +109,7 @@ final class EditorParityUITests: XCTestCase {
                 // Launch a new fixture process for the other layout without
                 // requiring the reset screen to retain a video selection.
                 app.terminate(); app.launch()
-                XCTAssertTrue(app.buttons["reviewCleanup"].waitForExistence(timeout: 30))
+                XCTAssertTrue(app.buttons["editorSettings"].waitForExistence(timeout: 30))
             }
         }
     }
@@ -144,28 +144,15 @@ final class EditorParityUITests: XCTestCase {
         app.buttons["queueDone"].tap()
     }
 
-    @MainActor func testCleanupDecisionsResolveUnreviewedSuggestions() {
+    @MainActor func testKeepRallyDoesNotShowCleanupControls() {
         let app = launchFixture(); defer { app.terminate() }
-        let queue = app.buttons["reviewCleanup"]
-        // C-ignored is entirely outside reviewable time, leaving C01 and C02.
-        wait(queue, predicate: "label == %@", "Review cleanup 2")
-        reveal(queue, in: app); queue.tap()
-        let selected = app.descendants(matching: .any).matching(identifier: "cleanupSelection").firstMatch
-        wait(selected, predicate: "value == %@", "C01")
+        XCTAssertFalse(app.buttons["reviewCleanup"].exists)
+        app.buttons["reviewClips"].tap()
         let keep = app.buttons["keepRally"]
-        reveal(keep, in: app)
-        wait(keep, predicate: "value == %@", "automatically excluded")
-        keep.tap()
-        wait(queue, predicate: "label == %@", "Review cleanup 1")
+        reveal(keep, in: app); keep.tap()
         wait(keep, predicate: "value == %@", "included")
-        capture("cleanup-kept", app: app)
-        reveal(queue, in: app); queue.tap()
-        wait(selected, predicate: "value == %@", "C02")
-        let remove = app.buttons["removeRally"]
-        reveal(remove, in: app); remove.tap()
-        wait(queue, predicate: "exists == false")
-        wait(keep, predicate: "value == %@", "removed")
-        capture("cleanup-explicitly-removed", app: app)
+        XCTAssertFalse(app.descendants(matching: .any)["cleanupSelection"].exists)
+        XCTAssertFalse(app.staticTexts["AUTOMATIC CLEANUP"].exists)
     }
 
     @MainActor func testSettingsHaveNoUndoOrPerSuggestionList() {
@@ -187,7 +174,7 @@ final class EditorParityUITests: XCTestCase {
     @MainActor func testServeReviewSelectsAndRevealsMarker() {
         let app = launchFixture(); defer { app.terminate() }
         let queue = app.buttons["reviewServes"]
-        wait(queue, predicate: "label == %@", "Review serves 1")
+        wait(queue, predicate: "label == %@", "Review serves, 1")
         reveal(queue, in: app); queue.tap()
         // S09 starts below the marker list's first 220pt viewport. This asserts
         // automatic reveal rather than manually scrolling to make it pass.
@@ -215,7 +202,7 @@ final class EditorParityUITests: XCTestCase {
         }
         capture("reviewed-serve-selected", app: app)
         reveal(near, in: app); near.tap()
-        wait(queue, predicate: "label == %@ AND enabled == false", "Review serves 0")
+        wait(queue, predicate: "label == %@ AND enabled == false", "Review serves, 0")
     }
 
     @MainActor func testDesktopClipRegisterUsesKeptBoundsAndIndependentInclusion() throws {
@@ -233,7 +220,6 @@ final class EditorParityUITests: XCTestCase {
         let range = app.staticTexts["currentRallyRange"]
         XCTAssertTrue(range.label.contains("0:00.50"))
         XCTAssertTrue(range.label.contains("0:03.00"))
-        let cleanupBefore = app.buttons["reviewCleanup"].label
         let clipsBefore = app.buttons["reviewClips"].label
         let toggle = app.buttons["toggleClip-R001"]
         reveal(toggle, in: app)
@@ -241,7 +227,6 @@ final class EditorParityUITests: XCTestCase {
         toggle.tap()
         wait(toggle, predicate: "label == %@", "Off")
         wait(row, predicate: "value == %@", "Left out")
-        XCTAssertEqual(app.buttons["reviewCleanup"].label, cleanupBefore)
         XCTAssertEqual(app.buttons["reviewClips"].label, clipsBefore)
         XCTAssertTrue(clock.label.hasPrefix("0:00 /"))
         toggle.tap()

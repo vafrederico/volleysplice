@@ -525,23 +525,23 @@ class EditorMathTest {
     }
 
     @Test
-    fun nextSuppressionUsesThePlayheadWhenThePreviousSelectionIsStale() {
-        val first = suppression(10_000, 11_000).suggestions().single()
-        val second = suppression(20_000, 21_000).suggestions().single()
-        val suggestions = listOf(first, second)
-
-        assertEquals(first.fragmentId(), EditorMath.nextSuppressionSuggestion(
-            suggestions, 5_000, null,
-        )?.fragmentId())
-        assertEquals(second.fragmentId(), EditorMath.nextSuppressionSuggestion(
-            suggestions, 15_000, first.fragmentId(),
-        )?.fragmentId())
-        assertEquals(second.fragmentId(), EditorMath.nextSuppressionSuggestion(
-            suggestions, 8_000, first.fragmentId(),
-        )?.fragmentId())
-        assertEquals(first.fragmentId(), EditorMath.nextSuppressionSuggestion(
-            suggestions, 25_000, second.fragmentId(),
-        )?.fragmentId())
+    fun savedExclusionsDoNotPromptForReviewAndKeepRestoresTheRally() {
+        val regions = suppression(12_000, 13_000)
+        val draft = EditorDraft(
+            sourceRevision = "fixture", updatedAtMs = 0,
+            cuts = listOf(cut("R001", 10_000, 20_000).copy(confidence = .2f)),
+        )
+        val state = EditorDerivedState(draft, regions, 0, 30_000)
+        assertTrue(state.finalIntervals.isEmpty())
+        assertTrue(state.rallyQueue.isEmpty())
+        val rally = state.editableRallies.single()
+        val kept = EditorMath.decideRally(draft, rally, true, regions)
+        val reviewed = EditorDerivedState(kept, regions, 0, 30_000)
+        assertEquals(setOf("R001"), reviewed.effectiveIds)
+        assertTrue(reviewed.pendingReview.isEmpty())
+        assertTrue(reviewed.rallyQueue.isEmpty())
+        val removed = EditorMath.decideRally(kept, rally, false, regions)
+        assertTrue(EditorMath.finalIntervals(removed, regions).isEmpty())
     }
 
     @Test

@@ -30,29 +30,6 @@ internal class EditorDerivedState(
     val visibleIgnoredIntervals = draft.ignoredIntervals.filter {
         it.endMs > windowStartMs && it.startMs < windowEndMs
     }
-    val activeSuggestions = EditorMath.activeSuggestions(draft, suppression)
-    val appliedSuggestionIds = activeSuggestions.filter {
-        EditorMath.suggestionEffectiveDecision(draft, it) == SuppressionDecision.SUPPRESS
-    }.map { it.fragmentId() }.toSet()
-    val userRemovedSuggestionIds = activeSuggestions.filter { suggestion ->
-        draft.suppressionDecisionOverrides[suggestion.logicalId()] == SuppressionDecision.SUPPRESS
-    }.mapTo(mutableSetOf()) { it.fragmentId() }
-    val userRemovedCleanupCutIds = sortedCuts.filter { cut ->
-        cut.id !in effectiveIds && activeSuggestions.any { suggestion ->
-            suggestion.fragmentId() in userRemovedSuggestionIds &&
-                cut.coreStartMs < suggestion.endMs() && suggestion.startMs() < cut.coreEndMs
-        }
-    }.mapTo(mutableSetOf()) { it.id }
-    val reviewableCleanupSuggestions = activeSuggestions.filter { suggestion ->
-        EditorMath.firstReviewableTime(
-            suggestion.startMs(),
-            suggestion.endMs(),
-            visibleIgnoredIntervals,
-        ) != null
-    }
-    val pendingCleanupReview = reviewableCleanupSuggestions.filter { suggestion ->
-        suggestion.logicalId() !in draft.suppressionDecisionOverrides
-    }
     val lowConfidence = editableRallies.filter { rally ->
         rally.cuts.any {
             it.origin == CutOrigin.INFERRED && it.included && it.id in effectiveIds &&
@@ -77,14 +54,12 @@ internal class EditorDerivedState(
     val rallyQueue = rallyReviewQueue(
         editableRallies,
         pendingReview.mapTo(mutableSetOf()) { it.id },
-        pendingCleanupReview.map { RallyReviewCleanup(it.logicalId(), it.startMs(), it.endMs()) },
         reviewableServeReviews,
         visibleIgnoredIntervals,
     )
     val reviewAttentionCount = rallyQueue.size
     val reviewAttentionBreakdown = buildList {
         if (pendingReview.isNotEmpty()) add("${pendingReview.size} ${if (pendingReview.size == 1) "clip" else "clips"}")
-        if (pendingCleanupReview.isNotEmpty()) add("${pendingCleanupReview.size} cleanup")
         if (reviewableServeReviews.isNotEmpty()) add(
             "${reviewableServeReviews.size} ${if (reviewableServeReviews.size == 1) "serve" else "serves"}",
         )

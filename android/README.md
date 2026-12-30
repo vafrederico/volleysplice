@@ -52,10 +52,10 @@ manual corrections remain available. Project feedback carries eight features
 per eligible player gap or 34 per legacy proposal, with distinct feature and
 candidate versions. Neither format stores player images or descriptors.
 
-### Project export/import & cacheless cleanup compatibility
+### Project export/import and compatibility with older projects
 
 - Project exports include model ID, all four raw neural probability heads (`live`, `serve`, `end`, `keep`) for new neural runs, AV features, and score edits—never image embeddings. Import restores results without re-analyzing video (older projects without saved neural scores import with a warning).
-- Legacy cleanup events, suggestions, and review decisions survive export/import even after the AV feature cache is evicted: schema v3's aligned traces stay empty, while optional `initialInference.suppression.retainedProbabilities` archives saved native suppression values for Android re-export (note: web import/re-export currently drops `retainedProbabilities`, though cleanup suggestions and final cuts remain separate). Neural imports ignore Legacy cleanup.
+- Saved exclusions and review decisions survive export/import even after the AV feature cache is evicted: schema v3's aligned traces stay empty, while optional `initialInference.suppression.retainedProbabilities` archives saved native suppression values for Android re-export (note: web import/re-export currently drops `retainedProbabilities`, though exclusions and final cuts remain separate). Neural imports ignore those legacy fields.
 - Strict parsing: if `corrections.suppressionInitialBehavior` is present, it must be `"highlight-only"` or `"disable-initially"` (other strings, types, or `null` fail parsing before publishing caches or projects; absent defaults to `"disable-initially"`).
 
 ## Serving-side and score tracking
@@ -132,7 +132,7 @@ After analysis completes, tap **Open native cut editor**. Unpadded inferred inte
 - Global before/after output padding and short-gap joining (`0–10 s`, default `3 s`), matching preview and export
 - Game-window timeline and focused range timeline with draggable handles, exact seeking, `1x/2x/4x/8x` playback, and final-cut-only preview
 - Keep/Remove review, single-model disagreement review, confidence review, `0.1 s` / `1 s` nudges, per-range reset, manual cuts, and ignored sections
-- Older projects retain their saved rallies, edits and cleanup decisions. New analyses never generate cleanup suggestions.
+- Older projects retain their saved rallies, edits and exclusions.
 - Score tracking (near/far/review serves, replays, manual serves, side switches, timeline markers, reversible edits)
 - Atomic draft saves, **Resume native cut editor**, and validated source relinking preserving inference/caches/edits
 - Edit-list JSON, schema v3 model-feedback export/import (no raw video), and exact-boundary MP4 export

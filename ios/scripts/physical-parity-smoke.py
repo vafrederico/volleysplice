@@ -6,11 +6,7 @@ decisions, scores, export options, or start analysis/export. Screenshots still
 need human comparison against Android; WDA timings are not app benchmarks.
 
 --project accepts an exact observed project-<filename> button identifier. No
-project is guessed. --disposable-project selects that exact project and permits
-the optional --cleanup-action keep/remove test, which PERSISTS its decision.
---cleanup-resolved-count must explicitly state the expected fragment count for
-that logical cleanup group; a single decision can resolve several fragments.
-It does not undo or restore that decision. Use only a separately created copy.
+project is guessed.
 The harness never creates a synthetic fixture or assumes canonical predictions.
 
 Every execution resolves the live WDA session and ends in verified parking,
@@ -138,13 +134,12 @@ class PhysicalParitySmoke(editor_module.EditorSmoke):
         if not self.nodes("timelineLegend"):
             raise AssertionError("Timeline legend is missing")
         counters = {}
-        for name, label in (("reviewCleanup", "Review cleanup"), ("reviewClips", "Review clips"),
+        self.absent("reviewCleanup", "cleanupSelection", prefixes=("timelineCleanup-",))
+        for name, label in (("reviewClips", "Review clips"),
                             ("reviewServes", "Review serves")):
-            if name == "reviewCleanup" and not self.nodes(name):
-                continue
             node = self.node(name, require_visible=False)
             value = node.get("label", "")
-            if not re.fullmatch(re.escape(label) + r" \d+", value):
+            if not re.fullmatch(re.escape(label) + r", \d+", value):
                 raise AssertionError(f"Review counter has unexpected copy: {name}={value!r}")
             counters[name] = value
         self.capture("editor-" + orientation.lower())
@@ -199,44 +194,7 @@ class PhysicalParitySmoke(editor_module.EditorSmoke):
                 self.wait(lambda: bool(self.visible("reviewClips")), "Editor header did not return after settings")
 
     def review_navigation(self):
-        cleanup = self.nodes("reviewCleanup")
-        if cleanup and cleanup[0].get("enabled") == "true":
-            before = cleanup[0].get("label")
-            self.click("reviewCleanup")
-            self.wait(lambda: bool(self.nodes("cleanupSelection")), "Cleanup did not select a suggestion")
-            selected = self.value("cleanupSelection")
-            self.node("keepRally", scroll=True)
-            self.capture("cleanup-selected")
-            if self.args.cleanup_action:
-                action = "keepRally" if self.args.cleanup_action == "keep" else "removeRally"
-                expected = "included" if self.args.cleanup_action == "keep" else "removed"
-                count = int(re.search(r"\d+$", before).group())
-                resolved_count = self.args.cleanup_resolved_count
-                if resolved_count > count:
-                    raise AssertionError(f"Expected resolved fragment count {resolved_count} exceeds pending count {count}")
-                remaining_count = count - resolved_count
-                # Write intent before the persistent decision so interrupted runs
-                # leave an explicit record of which disposable project changed.
-                intent = {"project": self.project_button, "suggestion": selected, "action": action,
-                          "pendingBefore": count, "expectedResolvedFragments": resolved_count,
-                          "expectedPendingAfter": remaining_count}
-                (self.output / "persistent-cleanup-intent.json").write_text(json.dumps(intent, indent=2), encoding="utf-8")
-                self.click(action)
-                self.wait(lambda: self.value("keepRally") == expected
-                          and (self.node("reviewCleanup", require_visible=False).get("label") == f"Review cleanup {remaining_count}"
-                               if remaining_count else not self.nodes("reviewCleanup")),
-                          f"Cleanup decision did not resolve the expected {resolved_count} logical-group fragments")
-                self.capture("cleanup-" + self.args.cleanup_action)
-                self.record("cleanup-decision", **intent, restored=False)
-            else:
-                if self.node("reviewCleanup", require_visible=False).get("label") != before:
-                    raise AssertionError("Navigation alone changed unresolved cleanup count")
-                self.record("cleanup-navigation", selected=selected, decisionChanged=False)
-        elif self.args.cleanup_action:
-            raise AssertionError("Disposable project has no unresolved cleanup to test")
-        else:
-            self.results.append({"test": "cleanup-navigation", "result": "skipped", "reason": "No unresolved cleanup"})
-
+        self.absent("reviewCleanup", "cleanupSelection")
         serves = self.node("reviewServes", require_visible=False)
         if serves.get("enabled") == "true":
             self.click("reviewServes")
@@ -314,23 +272,10 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:18100")
     parser.add_argument("--mjpeg", default="http://127.0.0.1:19100/")
     parser.add_argument("--bundle", default="com.volleysplice.VolleySplice")
-    projects = parser.add_mutually_exclusive_group()
-    projects.add_argument("--project", help="Exact observed project-<filename> identifier; otherwise inspect already-open editor")
-    projects.add_argument("--disposable-project", help="Exact observed disposable project identifier; authorizes persistent cleanup decision")
-    parser.add_argument("--cleanup-action", choices=("keep", "remove"), help="Resolve one logical cleanup group on --disposable-project; not restored")
-    parser.add_argument("--cleanup-resolved-count", type=int, help="Required with --cleanup-action: expected number of pending fragments resolved by its logical-group decision (>=1)")
+    parser.add_argument("--project", help="Exact observed project-<filename> identifier; otherwise inspect already-open editor")
     parser.add_argument("--orientations", nargs="+", choices=("PORTRAIT", "LANDSCAPE"), default=["PORTRAIT", "LANDSCAPE"])
     parser.add_argument("--output", type=Path, help="Fresh evidence directory; default timestamped lab artifact directory")
     args = parser.parse_args()
-    if args.cleanup_action and not args.disposable_project:
-        parser.error("--cleanup-action requires --disposable-project with an exact observed ID")
-    if args.cleanup_action and args.cleanup_resolved_count is None:
-        parser.error("--cleanup-action requires explicit --cleanup-resolved-count from the selected logical group")
-    if args.cleanup_resolved_count is not None and args.cleanup_resolved_count < 1:
-        parser.error("--cleanup-resolved-count must be at least 1")
-    if args.cleanup_resolved_count is not None and not args.cleanup_action:
-        parser.error("--cleanup-resolved-count requires --cleanup-action")
-    args.project = args.disposable_project or args.project
     if args.project and not args.project.startswith("project-"):
         parser.error("Project must be the exact accessibility identifier starting with project-")
     args.output = args.output or args.lab / "artifacts/volleysplice" / time.strftime("physical-parity-%Y%m%d-%H%M%S")
