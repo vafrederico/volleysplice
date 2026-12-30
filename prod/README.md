@@ -47,6 +47,13 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 
 ## Match Insights
 
+**Beta.** Results depend on how well the tracker can distinguish individual
+players. Larger teams, poor lighting and overlapping players make this harder.
+See the [models](../MODELS.md#match-insights-models),
+[features](../FEATURE_PIPELINE.md#match-insights-features) and
+[architecture](../MODEL_ARCHITECTURE.md#match-insights-architecture)
+for the web implementation.
+
 Expand **Match Insights** below the controls in **Rallies** or above
 **Current rally** in **Editor**. Both views share the same results. Finish any
 pending rally and serving-side decisions in **Rallies** and keep at least one
@@ -69,7 +76,7 @@ continue to show the full game.
 
 Under **Player names**, name the roster for a match or override a name for
 one set. Clear a set override to use the match default again. The tracker
-aims to keep letters stable across sets, but can mix up similar players.
+aims to keep letters stable across sets. Each new match starts a fresh roster.
 Combined statistics link players by name, ignoring case and extra spaces.
 Unnamed players and duplicate names within a set stay separate. Give
 different players distinct names. Selecting an action or statistic from
@@ -112,15 +119,16 @@ single-frame pose inference. Missing ball inputs share the pose video decode.
 Devices without compatible WebGPU use the single-frame WASM path.
 The original Replay decoder uses two 10 Hz pose views, aligned appearance,
 grayscale motion, trajectories and 16 kHz audio. Sixes adds a far-court view.
-Model predictions use the whole analysis window for temporal context.
-The browser approximates the source clock at 30 or 60 fps. Browser video
+Model predictions use the whole match window for temporal context.
+The model clock runs at 30 or 60 fps. For joined recordings, the browser
+uses each source's frame rate and first timestamp to refine contact times. Browser video
 conversion, audio resampling, inference backends and automatic roster anchors
 can change results compared with an offline run with human roster boxes.
 
 Names, tracks, raw contacts and ball observations stay in project-local
 IndexedDB and are removed with the project. Keep/remove, boundary, serving-side
-and replay edits regroup existing observations. Changes to court switches, team
-size or the analysis window require another inference pass. Labels identify
+and replay edits regroup existing observations. Changes to match boundaries,
+court switches, team size or the analysis window require another inference pass. Labels identify
 estimated player tracks and can be wrong when players cross or are occluded.
 In Actions, use the arrow beside a player's name to correct a single contact.
 For serves, choose a player on the reviewed serving side. Undo restores the

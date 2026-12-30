@@ -83,7 +83,13 @@ See [`docs/labeling-guide.md`](docs/labeling-guide.md) for the rally boundary ru
 
 New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. Both models combine audiovisual features with image embeddings. Serving-side and team-side-switch models seed editable score markers when enabled.
 
-Model documentation:
+**Match Insights (web beta)** is a separate, optional step after review.
+It tracks players and the ball, estimates actions and calculates statistics
+for kept rallies. See the [model inventory](MODELS.md#match-insights-models),
+[feature layout](FEATURE_PIPELINE.md#match-insights-features) and
+[inference and review flow](MODEL_ARCHITECTURE.md#match-insights-architecture).
+
+### Model documentation
 
 - [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md) — rally detection, temporal decoding and score tracking
 - [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md) — feature formulas, profiles, and rebuild/parity rules
