@@ -1,25 +1,24 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ReadyDesignReview } from "../useDesignReview";
 import type { Prototype } from "./index";
 import { applyReview, playersAt, playerSide, withPlayerOverrides, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
 import { readReplay, updateReplay } from "@/lib/project-store";
 import { trackingVersion } from "@/lib/on-device/tracking-cache";
 import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, statisticsScopes, summarize, type Names } from "./replay-model";
+import { ProjectQueue } from "@/lib/project-queue";
+import { InsightContext, InsightJobs, precision, type SavedInsights } from "../insight-jobs";
+import { replayRange, replayWork } from "@/lib/on-device/replay-estimate";
 import { replayAdapter } from "@/lib/on-device/replay-support";
-import { prepareAnalysisDownload } from "@/lib/offline-app";
-import { replayRange, replayTimer, replayWork, type ReplayJob } from "@/lib/on-device/replay-estimate";
-import { readTimings, replayTimingKey, saveTimings, timingsFor } from "@/lib/on-device/replay-history";
+import { readTimings, replayTimingKey, timingsFor } from "@/lib/on-device/replay-history";
 import { ReplayProgress } from "./ReplayProgress";
 import { placeMarkers } from "./replay-markers";
 import { ReplayStats } from "./ReplayStats";
 import { playerDirectory } from "./replay-names";
 import "./deep-analysis.css";
 
-type Saved = { key: string; data: ReplayData; size: number; sizes?: Record<number, number>; runId?: string };
 type Overrides = { runId: string; players: Record<string, string> };
 const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility,
   wholeGameTraces: false, side: "", setter: "", attacker: "" };
-const precision = (adapter: GPUAdapter) => adapter.features.has("shader-f16") ? "fp16" : "fp32";
 
 function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const plan = useMemo(() => reviewedPlan(state), [state.provenance, state.reviewQueue, state.gameStart, state.gameEnd,
@@ -31,7 +30,13 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   // the first file's clock, even if the next file had a different rate.
   const key = plan ? JSON.stringify([instance, trackingVersion, state.recordings?.length ? "replay-joined-v2" : "replay-v1",
     size, plan.start, plan.end, plan.switches, ...(plan.matches?.map(m => [m, sizes[m.number] || 0]) ?? [])]) : "";
-  const [saved, setSaved] = useState<Saved>();
+  const shared = useContext(InsightContext);
+  const [jobs] = useState(() => shared ?? new InsightJobs(new ProjectQueue()));
+  useEffect(() => () => { if (!shared) jobs.clear(); }, [jobs, shared]);
+  const jobId = instance ?? review.projectId;
+  const entry = useSyncExternalStore(jobs.subscribe, () => jobs.get(jobId));
+  const busy = entry && entry.status !== "done" && entry.status !== "error" ? entry : undefined;
+  const [saved, setSaved] = useState<SavedInsights>();
   const [loading, setLoading] = useState(true);
   const [names, setNames] = useState<Names>({});
   const [overrides, setOverrides] = useState<Overrides>();
@@ -40,10 +45,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const scopes = useMemo(() => statisticsScopes(state.activeScoreTracking, state.gameStart, state.gameEnd),
     [state.activeScoreTracking, state.gameStart, state.gameEnd]);
   const [error, setError] = useState("");
-  const [job, setJob] = useState<ReplayJob>();
   const timingKey = replayTimingKey(review);
-  const [notice, setNotice] = useState("");
-  const current = useRef<AbortController | null>(null);
   const file = review.sourceFile;
   useEffect(() => {
     let live = true;
@@ -55,8 +57,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     setSaved(undefined);
     setSize(0);
     setSizes({});
-    if (!instance) { setLoading(false); return; }
-    void Promise.all([readReplay<Saved>(instance, "result"), readReplay<Names>(instance, "names"),
+    if (!instance) { setSaved(entry?.unsaved); setLoading(false); return; }
+    void Promise.all([entry?.unsaved ?? readReplay<SavedInsights>(instance, "result"), readReplay<Names>(instance, "names"),
       readReplay<Overrides>(instance, "actionPlayers")])
       .then(([result, labels, corrections]) => {
         if (!live) return;
@@ -65,16 +67,17 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
         setSizes(result?.sizes ?? {});
         setNames(labels ?? {});
         setOverrides(corrections);
-      }).catch(() => { if (live) setError("Local storage is unavailable. Results may only last until you close this page."); })
+      }).catch(() => {
+        if (!live) return;
+        setSaved(entry?.unsaved);
+        setSize(entry?.unsaved?.size ?? 0);
+        setSizes(entry?.unsaved?.sizes ?? {});
+        setError("Local storage is unavailable. Results may only last until you close this page.");
+      })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [instance]);
-  useEffect(() => {
-    setJob(undefined);
-    setNotice("");
-    setError("");
-    return () => { current.current?.abort(); current.current = null; };
-  }, [key, file]);
+  }, [instance, entry?.runId, entry?.unsaved]);
+  useEffect(() => { setError(""); }, [key, file]);
   // Boundary, keep/remove and scoring edits only regroup saved predictions.
   const reviewed = useMemo(() => plan && saved?.key === key
     ? applyReview(plan, saved.data) : undefined, [saved, key, plan]);
@@ -108,58 +111,20 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
       .catch(() => setError("Player corrections could not be saved on this device."));
   }, [instance, runId]);
 
-  async function run() {
-    if (!plan || !file || current.current || loading) return;
-    const controller = new AbortController();
-    current.current = controller;
-    const { signal } = controller;
+  function run() {
+    if (!plan || !file || busy || loading) return;
     setError("");
-    try {
-      setNotice("Checking device support...");
-      const adapter = await replayAdapter();
-      signal.throwIfAborted();
-      setNotice("");
-      if (import.meta.env.PROD && !await prepareAnalysisDownload(signal, message => {
-        if (!signal.aborted) setNotice(message);
-      })) return;
-      signal.throwIfAborted();
-      setNotice("");
-      const timer = replayTimer(replayWork(plan, size, sizes), timingsFor(timingKey + precision(adapter)), performance.now());
-      setJob(timer.initial);
-      const { processReplay } = await import("@/lib/on-device/replay-processing");
-      signal.throwIfAborted();
-      const result = await processReplay(file, instance, plan, signal, (...args) => {
-        if (!signal.aborted) setJob(timer.update(performance.now(), ...args));
-      }, undefined, plan.matches ? sizes : size || undefined);
-      signal.throwIfAborted();
-      const next = { key, size, sizes, data: result, runId: crypto.randomUUID() };
-      setJob(timer.update(performance.now(), "save", 0.5));
-      if (instance) await updateReplay(instance, "result", () => next).catch(() => {
-        if (!signal.aborted) setError("Results are visible but could not be saved. Check your browser storage.");
-      });
-      signal.throwIfAborted();
-      const timings = timer.finish(performance.now());
-      saveTimings((result.matches ?? [result]).flatMap((item, i) => {
-        const actual = item.inference?.profile.posePrecision;
-        return actual && timings[i] ? [{ key: timingKey + actual, timing: timings[i] }] : [];
-      }));
-      setSaved(next);
-      setOptions(defaults);
-    } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Processing failed. Try again.");
-    } finally {
-      if (current.current === controller) { current.current = null; setNotice(""); setJob(undefined); }
-    }
+    void jobs.enqueue({ id: review.projectId, instanceId: jobId, sourceFile: file, plan, key, size, sizes, timingKey });
   }
   function rename(id: string, value: string) {
     setNames(previous => ({ ...previous, [id]: value }));
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  return { plan, game, size, setSize, sizes, setSizes, timingKey, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
+  return { plan, game, size, setSize, sizes, setSizes, timingKey, names, rename, correctPlayer, options, setOptions, error: error || entry?.error, busy, run, loading,
     directory, identities, scopes, scope, setScope, pendingReview: !plan && hasPendingReview(state),
     legacyRoster: !!game && !game.matches && !saved?.data.inference?.rosterSource,
-    connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
+    connected: !!file, stale: !!saved && !game, cancel: () => jobs.cancel(jobId),
     seek: (event: Contact, lead = 0) => {
       state.setFinalPreview(false);
       state.selectClip(event.rally, event.f - lead);
@@ -331,7 +296,8 @@ const betaNote = "This is an early version. Results depend on how well it tracks
 export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
   const analysis = useReplay()!;
   const [open, setOpen] = useState(false);
-  const { plan, job, game, run, cancel, loading, stale, connected, error } = analysis;
+  const { plan, busy, game, run, cancel, loading, stale, connected, error } = analysis;
+  const job = busy?.progress;
   // Keep the statistics matrix stable during playback, while seeking with
   // the latest workspace selection and review mode.
   const seekRef = useRef(analysis.seek);
@@ -345,7 +311,13 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
   const estimate = open && connected ? <ProcessingEstimate key={analysis.timingKey} analysis={analysis} /> : <p>{processingTime}</p>;
   return <details className="da-panel" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Match Insights <span className="da-beta" title={betaNote}>BETA</span></summary>
-    {!plan ? <div className="da-content">
+    {busy ? <div className="da-content">
+      {job ? <>
+        {job.match && <strong>Match {job.match.index} of {job.match.total}</strong>}
+        <ReplayProgress {...job} duration={job.match?.duration ?? busy.duration} />
+      </> : <p role="status">{busy.notice ?? "Match Insights queued. You can edit this project or open another while you wait."}</p>}
+      <button type="button" disabled={job?.steps.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
+    </div> : !plan ? <div className="da-content">
       <p>{description}</p>
       <p>{betaNote}</p>
       <p role="status">{analysis.pendingReview
@@ -354,10 +326,10 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
       <p>{processingTime}</p>
     </div> : <div className="da-content">
       {error && <p role="alert">{error}</p>}
-      {!loading && !job && connected && <div className="da-filters">
+      {!loading && connected && <div className="da-filters">
         {(plan.matches ?? [undefined]).map(m => <label key={m?.number ?? 0}>
           {m ? "Match " + m.number + " players per team" : "Players per team"}
-          <select disabled={!!analysis.notice} value={m ? analysis.sizes[m.number] ?? 0 : analysis.size}
+          <select value={m ? analysis.sizes[m.number] ?? 0 : analysis.size}
             onChange={e => m ? analysis.setSizes({ ...analysis.sizes, [m.number]: Number(e.target.value) })
               : analysis.setSize(Number(e.target.value))}>
             <option value={0}>Detect automatically</option>
@@ -365,13 +337,13 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
           </select>
         </label>)}
       </div>}
-      {loading ? <p role="status">Checking for saved insights…</p> : game && !job ? <>
+      {loading ? <p role="status">Checking for saved insights…</p> : game ? <>
         {analysis.legacyRoster && <>
-          <p role="status">{analysis.notice || (connected
+          <p role="status">{connected
             ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
-            : "Reconnect the source video to update player tracking.")}</p>
-          {connected && !analysis.notice && estimate}
-          <button type="button" disabled={!connected || !!analysis.notice} onClick={run}>Update player tracking</button>
+            : "Reconnect the source video to update player tracking."}</p>
+          {connected && estimate}
+          <button type="button" disabled={!connected} onClick={run}>Update player tracking</button>
         </>}
         {game.matches ? <p>{game.matches.map(m => "Match " + m.number + " · " + m.players.length / 2 + " per team").join(" / ")}</p> :
         <p>{analysis.size ? "Selected" : "Detected"} {game.players.length / 2} players per team ({game.players.length} total).
@@ -380,17 +352,13 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
         <ReplayStats game={game} directory={analysis.directory} seek={seek}
           scopes={analysis.scopes} scope={analysis.scope} setScope={analysis.setScope} />
         <Actions analysis={analysis} seek={seek} />
-      </> : job ? <>
-        {job.match && <strong>Match {job.match.index} of {job.match.total}</strong>}
-        <ReplayProgress {...job} duration={job.match?.duration ?? plan.end - plan.start} />
-        <button type="button" disabled={job.steps.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
       </> : <>
-        <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to generate match insights." : stale
+        <p role="status">{!connected ? "Reconnect the source video to generate match insights." : stale
           ? "Update match insights to reflect changes to the game window, lineup or court assignments."
-          : description)}</p>
-        {!analysis.notice && <p>{betaNote}</p>}
-        {!analysis.notice && estimate}
-        <button type="button" className="td-primary-button" disabled={!connected || !!analysis.notice} onClick={run}>
+          : description}</p>
+        <p>{betaNote}</p>
+        {estimate}
+        <button type="button" className="td-primary-button" disabled={!connected} onClick={run}>
           {stale ? "Update match insights" : "Generate match insights"}
         </button>
       </>}

@@ -60,7 +60,7 @@ export type DesignVideoExportRequest = {
 export type DesignWorkActivity = {
   projectId: string;
   name: string;
-  kind: "analysis" | "export";
+  kind: "analysis" | "export" | "insights";
   status: "analyzing" | "queued" | "exporting";
   progress: number | null;
   detail: string;

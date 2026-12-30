@@ -22,7 +22,13 @@ const server = await createTestServer({
       export const DEFAULT_FEATURE_REDUCTION_KERNEL = "synthetic";
       export const DEFAULT_VIDEO_DECODE_STRATEGY = "synthetic";
       export const VIDEO_DECODER_HARDWARE_ACCELERATION = "synthetic";
-      export async function analyzeOpenedMedia() { throw new Error("Unexpected rally inference"); }`;
+      export async function analyzeOpenedMedia() {
+        const p = globalThis.__appExportProbe;
+        if (!p.rally) throw new Error("Unexpected rally inference");
+        return p.rally();
+      }`;
+    if (id.endsWith("/src/lib/on-device/replay-processing.ts")) return `
+      export async function processReplay(...args) { return globalThis.__appExportProbe.insights(...args); }`;
     if (id.endsWith("/src/lib/on-device/export.ts")) return `
       export async function exportRawQualityReel(...args) {
         const p = globalThis.__appExportProbe; p.exports.push(args);
@@ -218,6 +224,110 @@ try {
   delete navigator.storage;
   window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, first.id);
   window.localStorage.setItem("volleycut:rally-desk-tour:v1", "dismissed");
+  // Use separate projects so this exercises the actual editor lifetime, queued
+  // File validation and result reload, including a trip through the setup view.
+  {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map(id => fixture("priority-" + id));
+    const output = d.analysis;
+    Object.assign(d, { status: "waiting", analysis: null, servingSideEnabled: false });
+    for (const project of [a, b, c, d]) {
+      Object.assign(project, await store.putProject(project, { expectedSource: null }));
+    }
+    navigator.gpu = { requestAdapter: async () => ({ features: new Set() }) };
+    const calls = [], tracking = deferred(), analysis = deferred(), exporting = deferred(), last = deferred();
+    probe.insights = async (file, instance, plan, signal, report) => {
+      calls.push(file.name);
+      report("models"); report("video", .25);
+      const resume = instance === a.instanceId ? tracking : last;
+      await resume.promise;
+      signal.throwIfAborted();
+      report("save");
+      return { first: 0, players: ["A", "B", "C", "D"], sides: [[0, ["A", "B"]]],
+        peaks: new Map(), tracks: new Float32Array(0), events: [] };
+    };
+    probe.rally = async () => { calls.push("rallies"); await analysis.promise; return output; };
+    probe.nextExport = async () => { calls.push("export"); await exporting.promise; };
+    window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, a.id);
+    await act(async () => root.render(React.createElement(App)));
+    await waitFor(() => document.querySelector(".taste-rally-desk"));
+    const panel = () => document.querySelector(".da-panel");
+    const generate = async () => {
+      await waitFor(() => panel()?.textContent.includes("Generate match insights"));
+      await click("Generate match insights");
+    };
+    await attach(a); await generate();
+    await waitFor(() => calls.length === 1);
+    await select(b.id); await attach(b); await generate();
+    await waitFor(() => panel()?.textContent.includes("Match Insights queued"));
+    await act(async () => panel().querySelector("button").click());
+    await generate();
+    await select(c.id); await attach(c); await click("Export"); await click("Save MP4");
+    const selector = document.querySelector('select[aria-label="Current review project"]');
+    await act(async () => { selector.value = d.id; selector.dispatchEvent(new window.Event("change", { bubbles: true })); });
+    await waitFor(() => document.body.textContent.includes("Choose original video"));
+    const input = document.querySelector('input[type="file"]');
+    Object.defineProperty(input, "files", { value: [new File(["video"], d.source.name, { type: "video/mp4", lastModified: 100 })] });
+    await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+    await waitFor(() => document.body.textContent.includes("Waiting to start"));
+    await select(a.id);
+    await waitFor(() => panel()?.querySelector(".da-progress"));
+    assert.deepEqual(calls, [a.source.name], "Switching projects must not abort or preempt running insights");
+    assert.match(document.querySelector(".rd-analysis-popover").textContent, /Match Insights/);
+    const boundary = () => document.querySelector(".td-range-editor output").textContent;
+    const original = boundary();
+    await act(async () => document.querySelector('[aria-label="Move rally core start 0.5 seconds later"]').click());
+    const edited = boundary();
+    assert.notEqual(edited, original);
+    await act(async () => tracking.resolve());
+    await waitFor(() => calls.length === 2);
+    assert.equal(calls[1], "rallies");
+    await waitFor(() => panel()?.textContent.includes("4 total"));
+    assert.equal(boundary(), edited, "Finishing insights must preserve edits made while tracking");
+    await act(async () => analysis.resolve());
+    await waitFor(() => calls.length === 3);
+    assert.equal(calls[2], "export");
+    await act(async () => exporting.resolve());
+    await waitFor(() => calls.length === 4);
+    assert.equal(calls[3], b.source.name);
+    await act(async () => last.resolve());
+    await waitFor(async () => await store.readReplay(b.instanceId, "result"));
+    await select(b.id);
+    await waitFor(() => panel()?.textContent.includes("4 total"));
+    assert.equal(probe.exports.length, 1);
+    // Stop an active worker after navigating away and back. Its successor
+    // fails while in the background and must keep that error on its own project.
+    const stopping = deferred();
+    probe.insights = async (file, instance, plan, signal, report) => {
+      calls.push(file.name);
+      if (instance !== c.instanceId) throw new Error("Synthetic tracking error");
+      report("video", .5);
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      await stopping.promise;
+      signal.throwIfAborted();
+    };
+    await select(c.id); await generate();
+    await waitFor(() => calls.length === 5);
+    await select(d.id); await generate();
+    await waitFor(() => panel()?.textContent.includes("Match Insights queued"));
+    await select(c.id);
+    await waitFor(() => panel()?.querySelector(".da-progress"));
+    await act(async () => panel().querySelector("button").click());
+    assert.equal(calls.length, 5, "Wait for the cancelled worker to exit");
+    await act(async () => stopping.resolve());
+    await waitFor(() => calls.length === 6);
+    assert.doesNotMatch(panel().textContent, /Synthetic tracking error/);
+    await select(d.id);
+    await waitFor(() => panel()?.textContent.includes("Synthetic tracking error"));
+    assert.equal(await store.readReplay(c.instanceId, "result"), undefined);
+    assert.equal(await store.readReplay(d.instanceId, "result"), undefined);
+    await act(async () => root.render(null));
+    for (const project of [a, b, c, d]) await store.deleteProject(project.id, project.instanceId);
+    delete navigator.gpu;
+    delete probe.rally;
+    delete probe.insights;
+    probe.exports.length = 0;
+    window.localStorage.setItem(store.SELECTED_PROJECT_STORAGE_KEY, first.id);
+  }
   await act(async () => root.render(React.createElement(App)));
   await waitFor(() => document.querySelector(".taste-rally-desk"));
   await attach(first); await click("Export");

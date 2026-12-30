@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { ProjectQueue } from "@/lib/project-queue";
+import { InsightJobs, InsightContext } from "@/designs/insight-jobs";
 import { MobileAppBanner } from "@/components/MobileAppBanner";
 import { GuidedTour } from "@/components/GuidedTour";
 import { InferenceProgressPanel } from "@/components/InferenceProgressPanel";
@@ -325,10 +327,17 @@ function WebApp() {
   const validatedSourcesRef = useRef(new Map<string, { source: ProjectSource; instanceId?: string }>());
   const videoUrlsRef = useRef(new Map<string, string>());
   const exportJobsRef = useRef(new Map<string, AppExportJob>());
-  const exportQueueRef = useRef<QueuedVideoExport[]>([]);
-  const exportWorkerRunningRef = useRef(false);
+  const [queue] = useState(() => new ProjectQueue());
+  const [insights] = useState(() => new InsightJobs(queue, async (work, signal) => {
+    try {
+      await validateQueuedProject(work, signal);
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof ProjectSourceConflictError) sourceFailure(work.id, cause, work.instanceId);
+      throw cause;
+    }
+  }));
+  const insightJobs = useSyncExternalStore(insights.subscribe, insights.activitySnapshot);
   const exportTargetRequestsRef = useRef(new Set<string>());
-  const activeJobRef = useRef<string | null>(null);
   const activeProjectWorkRef = useRef<QueuedProjectWork | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const activeMediaRef = useRef<OpenedMedia | null>(null);
@@ -392,7 +401,10 @@ function WebApp() {
     if (current && current.instanceId !== project.instanceId) {
       exportJobsRef.current.delete(project.id);
       exportTargetRequestsRef.current.delete(project.id);
-      exportQueueRef.current = exportQueueRef.current.filter((job) => job.projectId !== project.id || job.projectInstanceId === project.instanceId);
+      if (current.instanceId) {
+        queue.remove(current.instanceId, "export");
+        insights.cancel(current.instanceId);
+      }
       setExportJobs([...exportJobsRef.current.values()]);
       const active = activeProjectWorkRef.current;
       if (active?.id === project.id && active.instanceId === current.instanceId) activeAbortRef.current?.abort();
@@ -509,107 +521,91 @@ function WebApp() {
     }
   }, []);
 
-  const drainVideoExportQueue = useCallback(async () => {
-    if (exportWorkerRunningRef.current) return;
-    exportWorkerRunningRef.current = true;
+  const runVideoExport = useCallback(async (request: QueuedVideoExport) => {
+    if (wasDeleted(request.projectId, request.projectInstanceId) ||
+        !projectsRef.current.some(p => p.id === request.projectId && p.instanceId === request.projectInstanceId)) return;
+    const startedJob: AppExportJob = {
+      projectId: request.projectId,
+      projectName: request.projectName,
+      projectInstanceId: request.projectInstanceId,
+      status: "exporting",
+      progress: 1,
+      speed: null,
+      etaSeconds: null,
+      detail: "Preparing the final video from the original local source…",
+    };
+    updateExportJob(startedJob);
     try {
-      while (exportQueueRef.current.length > 0) {
-        const request = exportQueueRef.current.shift();
-        if (
-          !request ||
-          wasDeleted(request.projectId, request.projectInstanceId) ||
-          !projectsRef.current.some(
-            (project) => project.id === request.projectId && project.instanceId === request.projectInstanceId,
-          )
-        ) {
-          continue;
-        }
-        const startedJob: AppExportJob = {
-          projectId: request.projectId,
-          projectName: request.projectName,
-          projectInstanceId: request.projectInstanceId,
-          status: "exporting",
-          progress: 1,
-          speed: null,
-          etaSeconds: null,
-          detail: "Preparing the final video from the original local source…",
-        };
-        updateExportJob(startedJob);
-        try {
-          const { exportRawQualityReel } = await import(
-            "@/lib/on-device/export"
+      const { exportRawQualityReel } = await import(
+        "@/lib/on-device/export"
+      );
+      // Queue waits and module loading can outlive the source proof or project
+      // generation captured when the export was queued. Keep its frozen cuts,
+      // but confirm its immutable File against storage before encoding.
+      await validateQueuedProject({ id: request.projectId,
+        instanceId: request.projectInstanceId, sourceFile: request.sourceFile });
+      const prepared = await exportRawQualityReel(
+        request.sourceFile,
+        request.intervals,
+        (progress) => {
+          const percent =
+            progress.totalSeconds > 0
+              ? Math.round(
+                  (progress.completedSeconds / progress.totalSeconds) *
+                    100,
+                )
+              : 0;
+          const speed =
+            progress.elapsedSeconds > 0 && progress.completedSeconds > 0
+              ? progress.completedSeconds / progress.elapsedSeconds
+              : null;
+          const remainingSeconds = Math.max(
+            0,
+            progress.totalSeconds - progress.completedSeconds,
           );
-          // Queue waits and module loading can outlive the source proof or project
-          // generation captured when the export was queued. Keep its frozen cuts,
-          // but confirm its immutable File against storage before encoding.
-          await validateQueuedProject({ id: request.projectId,
-            instanceId: request.projectInstanceId, sourceFile: request.sourceFile });
-          const prepared = await exportRawQualityReel(
-            request.sourceFile,
-            request.intervals,
-            (progress) => {
-              const percent =
-                progress.totalSeconds > 0
-                  ? Math.round(
-                      (progress.completedSeconds / progress.totalSeconds) *
-                        100,
-                    )
-                  : 0;
-              const speed =
-                progress.elapsedSeconds > 0 && progress.completedSeconds > 0
-                  ? progress.completedSeconds / progress.elapsedSeconds
-                  : null;
-              const remainingSeconds = Math.max(
-                0,
-                progress.totalSeconds - progress.completedSeconds,
-              );
-              updateExportJob({
-                ...startedJob,
-                progress: Math.max(1, Math.min(99, percent)),
-                speed,
-                etaSeconds:
-                  speed && speed > 0 && remainingSeconds > 0
-                    ? remainingSeconds / speed
-                    : null,
-                detail: progress.detail,
-                videoWarning: progress.videoWarning,
-              });
-            },
-            request.duration,
-            () => undefined,
-            request.target ? "compatible" : "stream-download",
-            {
-              scoreOverlay: request.scoreOverlay,
-              target: request.target ?? undefined,
-            },
-          );
-          if (prepared) downloadPreparedVideo(prepared);
           updateExportJob({
             ...startedJob,
-            status: "saved",
-            progress: 100,
-            speed:
-              exportJobsRef.current.get(request.projectId)?.speed ?? null,
-            etaSeconds: 0,
-            detail: request.target
-              ? "Your final MP4 was saved."
-              : "MP4 sent to your browser. Check Downloads for the file.",
+            progress: Math.max(1, Math.min(99, percent)),
+            speed,
+            etaSeconds:
+              speed && speed > 0 && remainingSeconds > 0
+                ? remainingSeconds / speed
+                : null,
+            detail: progress.detail,
+            videoWarning: progress.videoWarning,
           });
-        } catch (cause) {
-          if (cause instanceof ProjectSourceConflictError) sourceFailure(request.projectId, cause, request.projectInstanceId);
-          updateExportJob({
-            ...startedJob,
-            status: "error",
-            progress: 0,
-            detail:
-              cause instanceof DOMException && cause.name === "AbortError"
-                ? "Video export was canceled."
-                : `Could not create the video: ${cause instanceof Error ? cause.message : String(cause)}`,
-          });
-        }
-      }
-    } finally {
-      exportWorkerRunningRef.current = false;
+        },
+        request.duration,
+        () => undefined,
+        request.target ? "compatible" : "stream-download",
+        {
+          scoreOverlay: request.scoreOverlay,
+          target: request.target ?? undefined,
+        },
+      );
+      if (prepared) downloadPreparedVideo(prepared);
+      updateExportJob({
+        ...startedJob,
+        status: "saved",
+        progress: 100,
+        speed:
+          exportJobsRef.current.get(request.projectId)?.speed ?? null,
+        etaSeconds: 0,
+        detail: request.target
+          ? "Your final MP4 was saved."
+          : "MP4 sent to your browser. Check Downloads for the file.",
+      });
+    } catch (cause) {
+      if (cause instanceof ProjectSourceConflictError) sourceFailure(request.projectId, cause, request.projectInstanceId);
+      updateExportJob({
+        ...startedJob,
+        status: "error",
+        progress: 0,
+        detail:
+          cause instanceof DOMException && cause.name === "AbortError"
+            ? "Video export was canceled."
+            : `Could not create the video: ${cause instanceof Error ? cause.message : String(cause)}`,
+      });
     }
   }, [updateExportJob]);
 
@@ -639,9 +635,8 @@ function WebApp() {
         ) {
           return;
         }
-        const waitsForAnotherExport =
-          exportWorkerRunningRef.current || exportQueueRef.current.length > 0;
-        exportQueueRef.current.push({
+        const waitsForAnotherExport = queue.has("export");
+        const work: QueuedVideoExport = {
           ...request,
           projectId: project.id,
           projectName: project.source.name,
@@ -649,7 +644,7 @@ function WebApp() {
           sourceFile,
           duration: project.info.duration,
           target,
-        });
+        };
         updateExportJob({
           projectId: project.id,
           projectName: project.source.name,
@@ -662,7 +657,7 @@ function WebApp() {
             ? "Waiting for the current video export to finish…"
             : "MP4 export queued…",
         });
-        void drainVideoExportQueue();
+        queue.add({ kind: "export", instanceId: work.projectInstanceId, run: () => runVideoExport(work) });
       };
 
       exportTargetRequestsRef.current.add(projectIdToExport);
@@ -704,7 +699,7 @@ function WebApp() {
         });
       }
     },
-    [drainVideoExportQueue, updateExportJob],
+    [queue, runVideoExport, updateExportJob],
   );
 
   function replacePreviewUrl(next: string | null) {
@@ -807,6 +802,8 @@ function WebApp() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      queue.clear();
+      insights.clear();
       joinController.current?.abort();
       activeAbortRef.current?.abort();
       activeMediaRef.current?.input.dispose();
@@ -940,12 +937,14 @@ function WebApp() {
   function enqueueProject(project: VolleySpliceProject) {
     const sourceFile = filesRef.current.get(project.id);
     if (!project.instanceId || !sourceFile || queuedProjectWorkRef.current.has(project.id)) return;
-    queuedProjectWorkRef.current.set(project.id, { id: project.id, instanceId: project.instanceId, sourceFile });
+    const work = { id: project.id, instanceId: project.instanceId, sourceFile };
+    queuedProjectWorkRef.current.set(project.id, work);
     setQueueIds((current) =>
       current.includes(project.id)
         ? current
         : [...current, project.id],
     );
+    queue.add({ kind: "analysis", instanceId: work.instanceId, run: () => runAnalysis(work) });
   }
 
   function setGameBoundary(side: "start" | "end", requestedTime: number) {
@@ -1076,6 +1075,8 @@ function WebApp() {
       updateScoreJob(projectId, "cancelling", "Stopping score markers…");
       activeAbortRef.current?.abort();
     } else {
+      const work = queuedProjectWorkRef.current.get(projectId);
+      if (work) queue.remove(work.instanceId, "analysis");
       scoreRecoveryIdsRef.current.delete(projectId);
       queuedProjectWorkRef.current.delete(projectId);
       setQueueIds((current) => current.filter((id) => id !== projectId));
@@ -1322,17 +1323,15 @@ function WebApp() {
     }
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the active-job ref serializes work while runProject reads the latest project and file refs.
-  useEffect(() => {
-    const next = queueIds[0];
-    if (!next || activeJobRef.current) return;
-    const work = queuedProjectWorkRef.current.get(next);
-    if (!work) { setQueueIds((current) => current.filter((id) => id !== next)); return; }
-    activeJobRef.current = next;
+  async function runAnalysis(work: QueuedProjectWork) {
+    const next = work.id;
+    if (queuedProjectWorkRef.current.get(next) !== work) return;
     activeProjectWorkRef.current = work;
     setActiveJobId(next);
     const recovery = scoreRecoveryIdsRef.current.has(next);
-    void (recovery ? runScoreRecovery(work) : runProject(work)).finally(() => {
+    try {
+      await (recovery ? runScoreRecovery(work) : runProject(work));
+    } finally {
       // A same-ID project may have been recreated and queued while the old
       // lifetime was unwinding. Only remove the entry this invocation owned.
       const ownsEntry = queuedProjectWorkRef.current.get(next) === work;
@@ -1340,7 +1339,6 @@ function WebApp() {
         queuedProjectWorkRef.current.delete(next);
         scoreRecoveryIdsRef.current.delete(next);
       }
-      activeJobRef.current = null;
       activeProjectWorkRef.current = null;
       if (mountedRef.current) {
         if (ownsEntry) setScoreJobs((current) => { const updated = { ...current }; delete updated[next]; return updated; });
@@ -1351,8 +1349,8 @@ function WebApp() {
         setActiveInferenceSteps([]);
         setWakeLockState("idle");
       }
-    });
-  }, [queueIds]);
+    }
+  }
 
   function queueAttachedProject(project: VolleySpliceProject) {
     const selected = filesRef.current.get(project.id);
@@ -1417,9 +1415,10 @@ function WebApp() {
     queuedProjectWorkRef.current.delete(selectedProject.id);
     scoreRecoveryIdsRef.current.delete(selectedProject.id);
     setScoreJobs((current) => { const next = { ...current }; delete next[selectedProject.id]; return next; });
-    exportQueueRef.current = exportQueueRef.current.filter(
-      (job) => job.projectId !== selectedProject.id,
-    );
+    if (selectedProject.instanceId) {
+      queue.remove(selectedProject.instanceId);
+      insights.cancel(selectedProject.instanceId);
+    }
     exportTargetRequestsRef.current.delete(selectedProject.id);
     exportJobsRef.current.delete(selectedProject.id);
     setExportJobs([...exportJobsRef.current.values()]);
@@ -1474,7 +1473,15 @@ function WebApp() {
     : queuedVideoExportCount > 0
       ? `${queuedVideoExportCount} export ${queuedVideoExportCount === 1 ? "queued" : "jobs queued"}`
       : null;
-  const queueLabel = [analysisQueueLabel, exportQueueLabel]
+  const insightActivityItems = [...insightJobs].flatMap(([instance, job]) => {
+    const project = projects.find(p => p.instanceId === instance);
+    return project ? [{ ...job, projectId: project.id, name: project.source.name }] : [];
+  });
+  const runningInsights = insightActivityItems.find(item => item.status !== "queued");
+  const queuedInsights = insightActivityItems.length - Number(!!runningInsights);
+  const queueLabel = [analysisQueueLabel, exportQueueLabel,
+    runningInsights && `${runningInsights.name} · ${runningInsights.detail} · ${runningInsights.progress}%`,
+    queuedInsights > 0 && `${queuedInsights} Match Insights queued`]
     .filter(Boolean)
     .join(" · ") || null;
   const activeStep = activeInferenceSteps.find(
@@ -1514,7 +1521,7 @@ function WebApp() {
       name: job.projectName,
       kind: "export",
       status: job.status as "queued" | "exporting",
-      progress: job.progress,
+      progress: job.status === "queued" ? null : job.progress,
       detail: job.detail,
     }));
   const scoreActivity: DesignWorkActivity[] = Object.entries(scoreJobs).flatMap(([projectId, job]) => {
@@ -1523,7 +1530,8 @@ function WebApp() {
       status: job.status === "queued" ? "queued" as const : "analyzing" as const,
       progress: projectId === activeJobId ? activePercent : null, detail: job.detail }] : [];
   });
-  const workActivity = [...analysisActivity, ...scoreActivity, ...exportActivity];
+  const workActivity = [...analysisActivity, ...scoreActivity, ...exportActivity, ...insightActivityItems]
+    .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued"));
   const projectHeader = (
     <>
       <MobileAppBanner />
@@ -1610,32 +1618,34 @@ function WebApp() {
 
   if (selectedProject && productAnalysis) {
     return (
-      <ReadyProjectEditor
-        key={`${productAnalysis.id}:${selectedProject.instanceId}`}
-        sourceError={error}
-        projectId={selectedProject.id}
-        storageError={error}
-        projects={projects}
-        workActivity={workActivity}
-        exportJobs={designExportJobs}
-        productAnalysis={productAnalysis}
-        sourceFile={selectedSourceFile}
-        videoUrl={selectedVideoUrl}
-        onSelectProject={selectProject}
-        onAttachSource={(selected) => attachSource(selectedProject, selected)}
-        onQueueVideoExport={(request) =>
-          queueProjectVideoExport(selectedProject.id, request)
-        }
-        onDeleteProject={() => void removeSelectedProject()}
-        scoreRecovery={{
-          stages: scoreSpecialistReadiness(selectedProject),
-          status: scoreJobs[selectedProject.id]?.status ?? "idle",
-          detail: [scoreJobs[selectedProject.id]?.detail, selectedProject.id === activeJobId && activeVideoWarning].filter(Boolean).join(" "),
-          steps: selectedProject.id === activeJobId && scoreRecoveryIdsRef.current.has(selectedProject.id) ? activeInferenceSteps : [],
-          retry: () => retryScoreSpecialists(selectedProject.id),
-          cancel: () => cancelScoreSpecialists(selectedProject.id),
-        }}
-      />
+      <InsightContext.Provider value={insights}>
+        <ReadyProjectEditor
+          key={`${productAnalysis.id}:${selectedProject.instanceId}`}
+          sourceError={error}
+          projectId={selectedProject.id}
+          storageError={error}
+          projects={projects}
+          workActivity={workActivity}
+          exportJobs={designExportJobs}
+          productAnalysis={productAnalysis}
+          sourceFile={selectedSourceFile}
+          videoUrl={selectedVideoUrl}
+          onSelectProject={selectProject}
+          onAttachSource={(selected) => attachSource(selectedProject, selected)}
+          onQueueVideoExport={(request) =>
+            queueProjectVideoExport(selectedProject.id, request)
+          }
+          onDeleteProject={() => void removeSelectedProject()}
+          scoreRecovery={{
+            stages: scoreSpecialistReadiness(selectedProject),
+            status: scoreJobs[selectedProject.id]?.status ?? "idle",
+            detail: [scoreJobs[selectedProject.id]?.detail, selectedProject.id === activeJobId && activeVideoWarning].filter(Boolean).join(" "),
+            steps: selectedProject.id === activeJobId && scoreRecoveryIdsRef.current.has(selectedProject.id) ? activeInferenceSteps : [],
+            retry: () => retryScoreSpecialists(selectedProject.id),
+            cancel: () => cancelScoreSpecialists(selectedProject.id),
+          }}
+        />
+      </InsightContext.Provider>
     );
   }
 
