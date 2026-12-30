@@ -23,12 +23,15 @@
   }
 
   async function verifiedCopy(url, expected, localOnly) {
+    // Cloudflare redirects index.html to the scope root. Request the
+    // canonical URL directly, keeping the existing cache key and file hash.
+    const source = url === entry ? root : url;
     // Stable runtime URLs can point to new weights. Check both the previous
     // offline install and the ordinary browser cache before forcing a reload.
     const sources = localOnly ? [null, "only-if-cached"] : [null, "force-cache", "reload"];
     for (const cache of sources) {
       const response = cache
-        ? await fetch(url, { cache, mode: "same-origin", redirect: "error", priority: "low" })
+        ? await fetch(source, { cache, mode: "same-origin", redirect: "error", priority: "low" })
         : await caches.match(url);
       if (!response?.ok) continue;
       const hash = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
