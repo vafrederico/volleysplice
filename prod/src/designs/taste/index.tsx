@@ -2223,11 +2223,6 @@ function ClipInspector({ state, condensed = false, current = false }: { state: P
         <small>Core plus {state.beforePadding.toFixed(1)}s before and {state.afterPadding.toFixed(1)}s after. Excluded ranges are still removed.</small>
       </div>
       <button className="td-split-button" type="button" onClick={state.splitSelectedAtPlayhead}>Split {current ? "current rally" : "selected clip"} at {formatPreciseTime(state.playhead)}</button>
-      {suppression && (
-        <aside className="td-suppression-review" data-state={suppression}>
-          <div><strong>Automatic cleanup suggestion</strong><span>{suppression === "pending" ? "VolleySplice suggested leaving this footage out. Watch it before deciding." : suppression === "kept" ? "Kept after your review." : "Confirmed as left out. You can still keep it."}</span></div>
-        </aside>
-      )}
       {current ? (
         <div className="rd-rally-decision" role="group" aria-label="Keep or remove current rally">
           <button type="button" aria-pressed={effectiveIncluded} data-active={effectiveIncluded || undefined} onClick={() => state.setCurrentRallyIncluded(true)}>Keep rally</button>

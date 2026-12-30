@@ -29,7 +29,7 @@ final class RallyReviewTests: XCTestCase {
         navigation.selectInBrowser(target)
         XCTAssertEqual(navigation.selectedId, "B")
         XCTAssertEqual(navigation.listCenterId, "B")
-        draft = RallyReview.decide(draft, rally: target, cleanup: [], keep: true)
+        draft = RallyReview.decide(draft, rally: target, keep: true)
         draft.scoreTracking = try ScoreReducer.removeServe(score, markerId: "serve-B").jsonValue()
         let reopened = presentation(try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(draft)))
         XCTAssertEqual(reopened.groups.map(\.id), ["A", "B", "C"])
@@ -80,7 +80,7 @@ final class RallyReviewTests: XCTestCase {
         let previous = try XCTUnwrap(RallyReview.neighbor(of: serve, direction: -1, rallies: p.groups))
         XCTAssertEqual(selection(previous), true)
         XCTAssertNil(selection(try XCTUnwrap(p.groups.first { $0.id == "clip" })))
-        XCTAssertNil(selection(try XCTUnwrap(p.groups.first { $0.id == "cleanup" })))
+        XCTAssertEqual(selection(try XCTUnwrap(p.groups.first { $0.id == "cleanup" })), false)
     }
     func testNextReviewAfterRemovalFollowsRallyOrderThroughOverlappingPadding() throws {
         var a = cut("a", 10_000, 14_000), b = cut("b", 17_750, 20_000)
@@ -92,7 +92,7 @@ final class RallyReviewTests: XCTestCase {
         ]).jsonValue()
         let initial = presentation(draft)
         let focus = try XCTUnwrap(RallyReview.queue(presentation: initial, ignored: []).first)
-        draft = RallyReview.decide(draft, rally: initial.groups[0], cleanup: [], keep: false)
+        draft = RallyReview.decide(draft, rally: initial.groups[0], keep: false)
         let p = presentation(draft)
         let queue = RallyReview.queue(presentation: p, ignored: [])
         let next = try XCTUnwrap(RallyReview.nextReview(focus: focus, selected: p.groups[0], rallies: p.groups, queue: queue))
@@ -105,17 +105,17 @@ final class RallyReviewTests: XCTestCase {
         XCTAssertEqual(RallyReview.selectedDecision(for: previous, queue: queue, effectiveIds: p.keptIds), false)
         XCTAssertNil(RallyReview.nextReview(focus: next, selected: p.groups[1], rallies: p.groups, queue: queue))
 
-        draft = RallyReview.decide(draft, rally: p.groups[1], cleanup: [], keep: true)
+        draft = RallyReview.decide(draft, rally: p.groups[1], keep: true)
         let updated = presentation(draft)
         let remaining = RallyReview.queue(presentation: updated, ignored: [])
         XCTAssertEqual(RallyReview.nextReview(focus: nil, selected: updated.groups[0], rallies: updated.groups,
                                               queue: remaining)?.rallyId, b.id, "Serve-only review must remain reachable")
-        draft = RallyReview.decide(draft, rally: updated.groups[2], cleanup: [], keep: true)
+        draft = RallyReview.decide(draft, rally: updated.groups[2], keep: true)
         let last = presentation(draft)
         XCTAssertEqual(RallyReview.nextReview(focus: nil, selected: last.groups[2], rallies: last.groups,
                                               queue: RallyReview.queue(presentation: last, ignored: []))?.rallyId, b.id)
     }
-    func testNextReviewWaitsForClipCleanupAndEveryServingDecision() throws {
+    func testNextReviewWaitsForClipAndEveryServingDecision() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000), cut("b", 30_000, 35_000)])
         draft.scoreTracking = try ScoreTracking(serveMarkers: [
             .init(id: "first", timestampMs: 10_000, side: .review, rallyId: "a"),
@@ -130,11 +130,12 @@ final class RallyReviewTests: XCTestCase {
             return RallyReview.canAdvance(focus: focus, selected: p.groups.first { $0.cutIds.contains("a") },
                 queue: RallyReview.queue(presentation: p, ignored: []))
         }
-        XCTAssertTrue(focus.clipReview); XCTAssertEqual(focus.cleanupIds, ["cleanup"])
+        XCTAssertTrue(focus.clipReview)
         XCTAssertEqual(focus.serveIds, ["first", "second"])
         XCTAssertFalse(canAdvance(draft))
-        draft = RallyReview.decide(draft, rally: initial.groups.first { $0.cutIds.contains("a") }, cleanup: [cleanup], keep: true)
-        XCTAssertFalse(canAdvance(draft), "Keep resolves clip/cleanup, while both serves still need decisions")
+        let rally = try XCTUnwrap(initial.groups.first { $0.cutIds.contains("a") })
+        draft = RallyReview.decide(draft, rally: rally, suggestions: [cleanup], keep: true)
+        XCTAssertFalse(canAdvance(draft), "Keep resolves the clip, while both serves still need decisions")
         var score = try ScoreTracking.fromJSON(draft.scoreTracking, durationMs: bounds.endMs)
         score.serveMarkers[0].side = .near; draft.scoreTracking = try score.jsonValue()
         XCTAssertFalse(canAdvance(draft), "Every unresolved serve must be decided")
@@ -154,16 +155,11 @@ final class RallyReviewTests: XCTestCase {
             queue: RallyReview.queue(presentation: updated, ignored: [])))
         XCTAssertFalse(RallyReview.canAdvance(focus: nil, selected: updated.groups[0], queue: []))
     }
-    func testNextReviewWaitsForOrphanCleanupDecisions() throws {
+    func testSavedExclusionsDoNotCreateReviewStops() {
         let draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("b", 30_000, 35_000)])
         let cleanup = SuppressionRegion(id: "gap", logicalId: "gap", startMs: 10_000, endMs: 12_000, eligiblePolicyIds: ["aggressive"])
         let queue = RallyReview.queue(presentation: presentation(draft, cleanup: [cleanup]), ignored: [])
-        let focus = try XCTUnwrap(queue.first)
-        XCTAssertNil(focus.rallyId)
-        XCTAssertFalse(RallyReview.canAdvance(focus: focus, selected: nil, queue: queue))
-        let resolved = RallyReview.decide(draft, rally: nil, cleanup: [cleanup], keep: false)
-        XCTAssertTrue(RallyReview.canAdvance(focus: focus, selected: nil,
-            queue: RallyReview.queue(presentation: presentation(resolved, cleanup: [cleanup]), ignored: [])))
+        XCTAssertEqual(queue.map(\.id), ["rally-b"])
     }
     func testQueueCoalescesRelatedWorkAndRetainsOrphanEvidence() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000)])
@@ -175,14 +171,11 @@ final class RallyReviewTests: XCTestCase {
             SuppressionRegion(id: "gap", logicalId: "gap", startMs: 30_000, endMs: 32_000, eligiblePolicyIds: ["aggressive"])]
         draft.suppressionScopeOverrides["c"] = "veto-region"
         let queue = RallyReview.queue(presentation: presentation(draft, cleanup: cleanup), ignored: [])
-        XCTAssertEqual(queue.map(\.id), ["rally-a", "cleanup-gap", "serve-orphan"])
+        XCTAssertEqual(queue.map(\.id), ["rally-a", "serve-orphan"])
         XCTAssertTrue(queue[0].clipReview)
-        XCTAssertEqual(queue[0].cleanupIds, ["c"])
         XCTAssertEqual(queue[0].serveIds, ["inside"])
         XCTAssertEqual(RallyReview.nextReview(focus: queue[0], selected: nil, rallies: presentation(draft).groups,
-                                              queue: Array(queue.dropFirst()))?.id, "cleanup-gap")
-        XCTAssertEqual(RallyReview.nextReview(focus: queue[1], selected: nil, rallies: presentation(draft).groups,
-                                              queue: [queue[0], queue[2]])?.id, "serve-orphan")
+                                              queue: Array(queue.dropFirst()))?.id, "serve-orphan")
     }
     func testFullyIgnoredEvidenceNeverEntersQueueButPartiallyVisibleWorkDoes() throws {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000), cut("b", 30_000, 35_000)])
@@ -242,12 +235,12 @@ final class RallyReviewTests: XCTestCase {
         var draft = EditorDraft(sourceRevision: "synthetic", cuts: [cut("a", 10_000, 15_000)])
         draft.scoreTracking = try ScoreTracking(serveMarkers: [.init(id: "s", timestampMs: 10_000, side: .review, rallyId: "a")]).jsonValue()
         let cleanup = SuppressionRegion(id: "c", logicalId: "logical", startMs: 11_000, endMs: 12_000, eligiblePolicyIds: ["aggressive"])
-        let kept = RallyReview.decide(draft, rally: .init(cuts: draft.cuts), cleanup: [cleanup], keep: true)
+        let kept = RallyReview.decide(draft, rally: .init(cuts: draft.cuts), suggestions: [cleanup], keep: true)
         XCTAssertEqual(kept.reviewedCutIds, ["a"])
         XCTAssertEqual(kept.suppressionDecisionOverrides["logical"], "keep")
         XCTAssertTrue(presentation(kept, cleanup: [cleanup]).reviewCuts.isEmpty)
         XCTAssertEqual(presentation(kept, cleanup: [cleanup]).reviewServes.map(\.id), ["s"])
-        let removed = RallyReview.decide(kept, rally: .init(cuts: kept.cuts), cleanup: [cleanup], keep: false)
+        let removed = RallyReview.decide(kept, rally: .init(cuts: kept.cuts), suggestions: [cleanup], keep: false)
         XCTAssertFalse(removed.cuts[0].included)
         XCTAssertTrue(presentation(removed, cleanup: [cleanup]).intervals.isEmpty)
         XCTAssertEqual(removed.scoreTracking, kept.scoreTracking)
@@ -257,14 +250,14 @@ final class RallyReviewTests: XCTestCase {
         let manual = EditableCut(id: "manual", coreStartMs: 16_000, coreEndMs: 20_000, origin: .manual)
         let draft = EditorDraft(sourceRevision: "synthetic", cuts: [inferred, manual])
         for keep in [true, false] {
-            let manualOnly = RallyReview.decide(draft, rally: .init(cuts: [manual]), cleanup: [], keep: keep)
+            let manualOnly = RallyReview.decide(draft, rally: .init(cuts: [manual]), keep: keep)
             XCTAssertTrue(manualOnly.reviewedCutIds.isEmpty)
             let p = presentation(manualOnly)
             let group = try XCTUnwrap(p.groups.first { $0.cutIds.contains(manual.id) })
             XCTAssertEqual(RallyReview.selectedDecision(for: group, queue: RallyReview.queue(presentation: p, ignored: []),
                                                         effectiveIds: p.keptIds), keep)
             try manualOnly.validate(durationMs: bounds.endMs)
-            let mixed = RallyReview.decide(draft, rally: .init(cuts: draft.cuts), cleanup: [], keep: keep)
+            let mixed = RallyReview.decide(draft, rally: .init(cuts: draft.cuts), keep: keep)
             XCTAssertEqual(mixed.reviewedCutIds, [inferred.id])
             XCTAssertTrue(mixed.cuts.allSatisfy { $0.included == keep })
             try mixed.validate(durationMs: bounds.endMs)
@@ -466,7 +459,7 @@ extension RallyReviewTests {
         XCTAssertTrue(off.reviewServes.isEmpty)
         XCTAssertEqual(RallyReview.nextReview(focus: original.first, selected: off.groups[1],
             rallies: off.groups, queue: queue())?.rallyId, "clip")
-        draft = RallyReview.decide(draft, rally: off.groups[3], cleanup: [], keep: true)
+        draft = RallyReview.decide(draft, rally: off.groups[3], keep: true)
         XCTAssertEqual(queue().compactMap(\.rallyId), ["clip"])
         game.enabled = true
         draft.scoreTracking = try game.jsonValue()

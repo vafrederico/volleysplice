@@ -26,8 +26,8 @@ class ExplicitSplitUiInstrumentedTest {
     @get:Rule val compose = createEmptyComposeRule()
     @Test fun highConfidenceSplitSelectTrimRemoveAndReopen() = exercise(false)
     @Test fun manualSplitSelectTrimRemoveAndReopen() = exercise(true)
-    @Test fun cleanupReviewThenNextRemovesOnlySecondExplicitPart() = exerciseCleanup(true)
-    @Test fun cleanupReviewCannotOverrideFirstExplicitPart() = exerciseCleanup(false)
+    @Test fun savedExclusionDoesNotBlockRemovingSecondPart() = exerciseCleanup(true)
+    @Test fun savedExclusionDoesNotBlockRemovingFirstPart() = exerciseCleanup(false)
 
     private fun exerciseCleanup(nextPart: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -60,19 +60,18 @@ class ExplicitSplitUiInstrumentedTest {
             compose.onNodeWithTag("workspace-editor-tab").performClick()
             compose.onAllNodesWithContentDescription("Game timeline", substring = true)[1]
                 .performScrollTo().performTouchInput {
-                    // Drag seeks without selecting the overlapping cleanup suggestion.
                     swipe(Offset(width * .4f, height - 2f), Offset(width * .1f, height - 2f), 300)
                 }
             compose.onNodeWithText("Split at playhead").performScrollTo().performClick()
             compose.waitUntil(10_000) { saved().cuts.size == 2 }
             val split = saved()
-            compose.onNodeWithText("Review cleanup", substring = true).performScrollTo().performClick()
-            if (nextPart) compose.onNodeWithText("Next").performScrollTo().performClick()
+            compose.onNodeWithText("Review cleanup", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("AUTOMATIC CLEANUP").assertDoesNotExist()
+            if (!nextPart) compose.onNodeWithText("Previous").performScrollTo().performClick()
             compose.onNodeWithText(if (nextPart) "2 / 2" else "1 / 2").assertExists()
             compose.onNodeWithText("Remove").performScrollTo().performClick()
             compose.waitUntil(10_000) {
-                saved().let { draft -> draft.cuts.any { !it.included } ||
-                    draft.suppressionDecisionOverrides.values.any { it == SuppressionDecision.SUPPRESS } }
+                saved().cuts.any { !it.included }
             }
             val changed = saved()
             File(evidence, "after-remove.json").writeText(editListJson(seed, changed,

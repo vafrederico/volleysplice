@@ -433,10 +433,6 @@
 .td-final-range > small { grid-column: 1 / -1; color: var(--td-muted); font-size: 8px; line-height: 1.4; }
 .td-split-button,
 .td-replay-button { width: 100%; min-height: 34px; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--td-line); border-radius: var(--td-button-radius); color: var(--td-ink); background: var(--td-panel-2); font-size: 9px; font-weight: 750; }
-.td-suppression-review { margin-bottom: 12px; padding: 12px; display: grid; gap: 10px; border: 1px solid var(--td-alert); border-radius: var(--td-button-radius); background: color-mix(in srgb, var(--td-alert), var(--td-panel) 92%); }
-.td-suppression-review > div:first-child { display: grid; gap: 3px; }
-.td-suppression-review strong { font-size: 10px; }
-.td-suppression-review span { color: var(--td-muted); font-size: 8px; line-height: 1.45; }
 .td-clip-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .td-range-drafts { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--td-line); }
 .td-range-drafts > header { display: flex; justify-content: space-between; gap: 12px; }

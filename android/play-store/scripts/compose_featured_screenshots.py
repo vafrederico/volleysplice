@@ -32,7 +32,7 @@ SCREENS = [
         "output": "02-fine-tune-when-needed.png",
         "step": "2 · SETTINGS",
         "headline": ("Fine-tune only", "when you need to"),
-        "support": "Automatic cleanup, clip padding, short breaks, and review sensitivity live in Settings.",
+        "support": "Adjust clip padding, short breaks, and review sensitivity in Settings.",
     },
     {
         "source": "03-save-final-video.png",
@@ -53,7 +53,7 @@ SCREENS = [
         "output": "05-start-with-attention.png",
         "step": "5 · REVIEW",
         "headline": ("Start with what", "needs attention"),
-        "support": "Review automatic cleanup, clips, and serves; ignored footage stays out of the queues.",
+        "support": "Review clips and serves. Ignored footage stays out of the queues.",
     },
     {
         "source": "06-review-game-timeline.png",

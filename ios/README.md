@@ -56,7 +56,7 @@ container and all asset checks but skips compression. The archive is about
 
 ## Analysis, models, and project formats
 
-New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. Each model has its own encoder, TCN, normalizer and decoder. Changing models creates a separate project. Older projects retain their saved rallies, edits and cleanup decisions. New analyses never generate cleanup suggestions.
+New analyses default to **Maximum coverage** (highest recall). Choose **Balanced** for the highest F1. Each model has its own encoder, TCN, normalizer and decoder. Changing models creates a separate project. Older projects retain their saved rallies, edits and exclusions.
 
 - **Shared video analysis** extracts 4 Hz audiovisual features. Neural modes add 2 Hz image embeddings and four temporal heads. Every neural rally remains a serving candidate. The independent serve gates can still require review even when the serving side is confident.
 - **Serving side** defaults to the [two-window player and ball model](../models/serving-side/joint-v1/manifest.json) for all rally choices on unrotated, full-frame 16:9 video at least 224 × 126. The main decode supplies 2 Hz player samples. A separate 10 Hz pass covers the union of ball windows near rally starts. A valid review remains a review. Unsupported inputs or unavailable evidence use the previous centered serving head paired with the selected model.

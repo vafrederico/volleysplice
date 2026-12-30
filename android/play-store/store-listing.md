@@ -97,13 +97,13 @@ build on 2026-09-08. Use these sets for the VolleySplice listing; the legacy
 1. `screenshots/phone-upload-featured/01-choose-game-window.png`
    - Alt text: "Bump. Set. Splice. VolleySplice setup screen for choosing a game video and finding rallies on the device."
 2. `screenshots/phone-upload-featured/02-fine-tune-when-needed.png`
-   - Alt text: "VolleySplice Settings with interface sizing, Strong automatic cleanup, and two seconds of padding before and after clips."
+   - Alt text: "VolleySplice Settings with interface sizing and two seconds of padding before and after clips."
 3. `screenshots/phone-upload-featured/03-save-finished-video.png`
    - Alt text: "Final-video card showing included duration, items needing attention, score options, video export, and YouTube chapters."
 4. `screenshots/phone-upload-featured/04-check-score-markers.png`
    - Alt text: "Score marker editor at 1:51.1 with a 1–2 score, point history, serving team, and Near and Far controls."
 5. `screenshots/phone-upload-featured/05-start-with-attention.png`
-   - Alt text: "Video review at 1:51.1 with review cleanup, clip, and serve queues above the two-row game timeline."
+   - Alt text: "Video review at 1:51.1 with clip and serve review queues above the two-row game timeline."
 6. `screenshots/phone-upload-featured/06-review-suggested-clips.png`
    - Alt text: "Whole-game rally timeline with serve markers and selected rally controls."
 7. `screenshots/phone-upload-featured/07-fix-one-clip.png`
@@ -127,7 +127,7 @@ visible. The current source captures remain in
 2. `screenshots/tablet-release-sources-v1/02-desktop-review-workspace.png`
    - Alt text: "VolleySplice's three-column tablet workspace with score markers, a resizable video player, rally controls, and a two-row game timeline."
 3. `screenshots/tablet-release-sources-v1/03-editor-settings.png`
-   - Alt text: "Tablet Settings dialog with interface sizing, Strong automatic cleanup, and clip padding controls."
+   - Alt text: "Tablet Settings dialog with interface sizing and clip padding controls."
 4. `screenshots/tablet-release-sources-v1/04-export-options.png`
    - Alt text: "Tablet Export tab with options to save an MP4, generate YouTube chapters, and save the editable project."
 5. `screenshots/tablet-release-sources-v1/05-project-library.png`
@@ -135,7 +135,7 @@ visible. The current source captures remain in
 6. `screenshots/tablet-release-sources-v1/06-score-and-rally-review.png`
    - Alt text: "Tablet rally editor with an expanded score sidebar, point history, selected serve, trim handles, and keep or remove controls."
 7. `screenshots/tablet-release-sources-v1/07-review-attention-queue.png`
-   - Alt text: "Guided tutorial highlighting the cleanup, clip, and serve review queues above the tablet workspace."
+   - Alt text: "Guided tutorial highlighting the clip and serve review queues above the tablet workspace."
 8. `screenshots/tablet-release-sources-v1/08-game-timeline-tour.png`
    - Alt text: "Guided review of the two-row game timeline with rally, padding, review, serve, side-switch, excluded-footage, and joined-gap legend."
 

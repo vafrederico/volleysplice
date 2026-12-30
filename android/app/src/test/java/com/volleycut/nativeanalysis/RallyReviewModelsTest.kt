@@ -41,8 +41,8 @@ class RallyReviewModelsTest {
     fun nextReviewPreservesListOrderAtSharedStartsAndWrapsAcrossOrphanReviews() {
         val rallies = listOf(rally("z", 5_000, 6_000), rally("a", 5_000, 7_000), rally("last", 18_000, 20_000))
         val queue = rallyReviewQueue(rallies, setOf("z", "a", "last"),
-            listOf(RallyReviewCleanup("gap", 10_000, 11_000)), emptyList(), emptyList())
-        assertEquals(listOf("rally-z", "rally-a", "cleanup-gap", "rally-last"), queue.map { it.key })
+            listOf(ServeMarker("gap", 10_000, ServingSide.REVIEW, ServeMarkerOrigin.MANUAL)), emptyList())
+        assertEquals(listOf("rally-z", "rally-a", "serve-gap", "rally-last"), queue.map { it.key })
         for ((index, stop) in queue.withIndex()) {
             val selected = rallies.firstOrNull { it.id == stop.rallyId }
             assertEquals(queue[(index + 1) % queue.size], nextRallyReview(rallies, queue - stop, selected, stop))
@@ -51,14 +51,12 @@ class RallyReviewModelsTest {
     }
 
     @Test
-    fun combinesClipCleanupAndServeDecisionsForTheSameRally() {
+    fun combinesClipAndServeDecisionsForTheSameRally() {
         val rally = rally("R1", 5_000, 10_000)
         val queue = rallyReviewQueue(listOf(rally), setOf("R1"),
-            listOf(RallyReviewCleanup("cleanup", 6_000, 8_000)),
             listOf(ServeMarker("serve", 5_000, ServingSide.REVIEW, ServeMarkerOrigin.MODEL, rallyId = "R1")), emptyList())
         assertEquals(1, queue.size)
         assertTrue(queue.single().clipReview)
-        assertEquals(setOf("cleanup"), queue.single().cleanupIds)
         assertEquals(setOf("serve"), queue.single().serveIds)
         assertEquals("R1", queue.single().rallyId)
     }
@@ -66,17 +64,15 @@ class RallyReviewModelsTest {
     @Test
     fun keepsOrphanEvidenceAndOrdersItChronologically() {
         val queue = rallyReviewQueue(listOf(rally("R1", 10_000, 15_000)), setOf("R1"),
-            listOf(RallyReviewCleanup("cleanup", 1_000, 2_000)),
             listOf(ServeMarker("serve", 20_000, ServingSide.REVIEW, ServeMarkerOrigin.MANUAL)), emptyList())
-        assertEquals(listOf("cleanup-cleanup", "rally-R1", "serve-serve"), queue.map { it.key })
-        assertNull(queue.first().rallyId)
+        assertEquals(listOf("rally-R1", "serve-serve"), queue.map { it.key })
         assertNull(queue.last().rallyId)
     }
 
     @Test
     fun ignoredEvidenceAndResolvedServesDoNotCreateReviewStops() {
         val queue = rallyReviewQueue(listOf(rally("R1", 5_000, 7_000)), setOf("R1"),
-            listOf(RallyReviewCleanup("cleanup", 4_000, 6_000)), listOf(
+            listOf(
                 ServeMarker("review", 5_000, ServingSide.REVIEW, ServeMarkerOrigin.MANUAL),
                 ServeMarker("resolved", 15_000, ServingSide.NEAR, ServeMarkerOrigin.MANUAL),
             ), listOf(IgnoredSourceInterval("ignored", 3_000, 9_000, "non-game")))
@@ -87,7 +83,7 @@ class RallyReviewModelsTest {
     fun serveIdentityWinsOverOverlappingPadding() {
         val rallies = listOf(rally("R1", 5_000, 8_000), rally("R2", 9_000, 12_000))
         val marker = ServeMarker("serve", 8_000, ServingSide.REVIEW, ServeMarkerOrigin.MODEL, rallyId = "R2")
-        assertEquals("R2", rallyReviewQueue(rallies, emptySet(), emptyList(), listOf(marker), emptyList()).single().rallyId)
+        assertEquals("R2", rallyReviewQueue(rallies, emptySet(), listOf(marker), emptyList()).single().rallyId)
         assertEquals(listOf(marker), rallyServeMarkers(rallies[1], listOf(marker)))
         assertTrue(rallyServeMarkers(rallies[0], listOf(marker)).isEmpty())
     }
@@ -107,7 +103,7 @@ class RallyReviewModelsTest {
             ServeMarker("serve-$index", time, ServingSide.REVIEW, ServeMarkerOrigin.MANUAL)
         }
         assertEquals(setOf("serve-0", "serve-1"),
-            rallyReviewQueue(listOf(rally), emptySet(), emptyList(), markers, emptyList()).single().serveIds)
+            rallyReviewQueue(listOf(rally), emptySet(), markers, emptyList()).single().serveIds)
     }
 
     @Test

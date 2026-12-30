@@ -130,7 +130,6 @@ internal class RallyWorkspaceState(val list: LazyListState = LazyListState()) {
                 "missingStart" to (state.missingStartMs ?: -1L),
                 "focus" to state.focus?.key.orEmpty(), "rally" to state.focus?.rallyId.orEmpty(),
                 "start" to (state.focus?.startMs ?: 0L), "end" to (state.focus?.endMs ?: 0L),
-                "cleanup" to ArrayList(state.focus?.cleanupIds.orEmpty()),
                 "serves" to ArrayList(state.focus?.serveIds.orEmpty()),
                 "listIndex" to state.list.firstVisibleItemIndex,
                 "listOffset" to state.list.firstVisibleItemScrollOffset,
@@ -149,7 +148,6 @@ internal class RallyWorkspaceState(val list: LazyListState = LazyListState()) {
                     if (key.isNotEmpty()) focus = RallyReviewItem(
                         key, (values["rally"] as String).ifEmpty { null },
                         values["start"] as Long, values["end"] as Long,
-                        cleanupIds = (values["cleanup"] as List<*>).filterIsInstance<String>().toSet(),
                         serveIds = (values["serves"] as List<*>).filterIsInstance<String>().toSet(),
                     )
                 }
@@ -394,9 +392,9 @@ internal fun RallyReviewWorkspace(
                                 val decision = if (state.editingRally && rally != null) {
                                     RallyReviewItem("rally-" + rally.id, rally.id, rally.keepStartMs, rally.keepEndMs)
                                 } else currentFocus
-                                if (decision != null && (rally != null || decision.cleanupIds.isNotEmpty())) {
-                                    val kept = rally?.cutIds?.any { it in effectiveIds } == true
-                                    val unresolved = pending?.clipReview == true || pending?.cleanupIds?.isNotEmpty() == true
+                                if (decision != null && rally != null) {
+                                    val kept = rally.cutIds.any { it in effectiveIds }
+                                    val unresolved = pending?.clipReview == true
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         RallyChoice("Keep", !unresolved && kept, { onDecision(decision, true) }, Modifier.weight(1f))
                                         RallyChoice("Remove", !unresolved && !kept, { onDecision(decision, false) }, Modifier.weight(1f))

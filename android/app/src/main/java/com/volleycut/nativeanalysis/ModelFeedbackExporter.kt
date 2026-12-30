@@ -75,7 +75,7 @@ internal object ModelFeedbackExporter {
         val suppression = project.suppression.takeUnless { RallyModels.isNeural(project.modelId) }
         require(analysis == null || suppression == null ||
             suppression.probabilities().size == analysis.timestamps.size
-        ) { "Suppression probabilities do not match the retained feature-cache timeline" }
+        ) { "Saved exclusion data does not match the project timeline" }
         val warnings = JSONArray(project.feedbackWarnings.distinct())
         if (RallyModels.isNeural(project.modelId) && project.neuralScores == null) {
             warnings.put("Neural scores were not retained by this older analysis; saved rally ranges and corrections are still included.")
@@ -85,7 +85,7 @@ internal object ModelFeedbackExporter {
                 "Base features and probability traces are unavailable because the retained feature cache is missing; inference ranges and corrections are still included.",
             )
             if (suppression != null) warnings.put(
-                "Suppression probability traces have no retained feature-cache timeline; saved cleanup events, suggestions and review state are still included.",
+                "The original timeline for these saved exclusions is unavailable. The project still includes the exclusions and review decisions.",
             )
         }
         if (sampledFingerprint == null && project.source.recordings.isEmpty()) {
