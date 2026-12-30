@@ -53,11 +53,15 @@ test("audio padding cannot add a tracking tick past the last video picture", asy
 });
 
 test("tracking covers all joined recordings even when the first video track is shorter", async () => {
-  const media = {
-    parts: [{ start: 0 }, { start: 4 }], info: { duration: 9 },
-    videoTrack: { computePacketStats: async () => ({ averagePacketRate: 59.94 }), computeDuration: async () => 4 },
-  };
-  assert.deepEqual(await replayFrameRange(media, { start: 0, end: 9 }), { origin: 0, count: 540, fps: 60 });
+  const parts = [30, 59.94].map((averagePacketRate, i) => ({
+    start: i * 4, info: { duration: 4 + i },
+    videoTrack: { computePacketStats: async () => ({ averagePacketRate }), getFirstTimestamp: async () => 0 },
+  }));
+  const media = { parts, info: { duration: 9 }, videoTrack: parts[0].videoTrack };
+  assert.deepEqual(await replayFrameRange(media, { start: 0, end: 9 }), { origin: 0, count: 540, fps: 60,
+    sources: [{ start: 0, end: 4, first: 0, fps: 30 }, { start: 4, end: 9, first: 4, fps: 59.94 }] });
+  assert.equal((await replayFrameRange(media, { start: 0, end: 4 })).fps, 30);
+  assert.equal((await replayFrameRange(media, { start: 5, end: 9 })).sources[0].first, -1);
 });
 
 function review() {

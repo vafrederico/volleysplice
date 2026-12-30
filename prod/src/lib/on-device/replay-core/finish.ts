@@ -145,6 +145,20 @@ function reception(
     ? pick.j
     : i;
 }
+// The models use a uniform 10 Hz grid. Refine contacts on the original
+// file's frame clock before applying frame-sensitive sequence rules.
+export function contactFrame(g: Pick<Grid, "step" | "sources">, frame: number, offset: number) {
+  const rate = g.step * 10;
+  const time = frame / rate;
+  const source = g.sources?.find(s => s.start <= time && time < s.end);
+  if (!source) return frame + round(offset);
+  const first = Math.ceil((source.start - source.first) * source.fps - 1e-7);
+  const last = Math.ceil((source.end - source.first) * source.fps - 1e-7) - 1;
+  if (last < first) return frame;
+  const index = round(((frame + offset) / rate - source.first) * source.fps);
+  return (source.first + clip(index, first, last) / source.fps) * rate;
+}
+
 export function retime(g: Grid, d: Scores, events: Event[], views: View[]) {
   const edges = [...g.roster.sides.map((v) => v[0]), ...(g.roster.ignored ?? []).flat()];
   let last = 0;
@@ -152,7 +166,7 @@ export function retime(g: Grid, d: Scores, events: Event[], views: View[]) {
     .map((e) => {
       const { t } = e,
         j = +(e.a === "block");
-      let frame = e.frame;
+      let offset = 0;
       if (
         t > 0 &&
         t + 1 < g.n &&
@@ -161,12 +175,13 @@ export function retime(g: Grid, d: Scores, events: Event[], views: View[]) {
         const a = d.u[t - 1][j],
           b = d.u[t][j],
           c = d.u[t + 1][j];
-        if (b > Math.max(a, c)) frame += round((0.5 * g.step * (c - a)) / (2 * b - a - c));
+        if (b > Math.max(a, c)) offset = (0.5 * g.step * (c - a)) / (2 * b - a - c);
       }
+      let frame = contactFrame(g, e.frame, offset);
       last = Math.max(last, frame);
       frame = last;
       if (edges.some((f) => Math.min(e.frame, frame) < f && f <= Math.max(e.frame, frame))) frame = e.frame;
-      return { ...e, t: round(frame / g.step), frame };
+      return { ...e, t: clip(round(frame / g.step), 0, g.n - 1), frame };
     })
     .sort(ordered);
   const removed = new Set<Event>();

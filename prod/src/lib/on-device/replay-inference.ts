@@ -6,7 +6,7 @@ import { audioSamples } from "./recording-samples";
 import { sampleBgr, trackingRoot } from "./tracking-samples";
 import { detectorProfile, type ReplayProfile } from "./replay-profile";
 import { reportFraction, type ReplayReporter } from "./replay-progress";
-import { missingBallTicks, type Action, type Roster, type ReplayPlan } from "./replay";
+import { missingBallTicks, type Action, type Roster, type ReplayPlan, type SourceClock } from "./replay";
 
 type Result = { hashes?: string[]; tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
 type SixesSetup = { sixesRoster: Roster; timings: Record<string, number>; audio: Float32Array };
@@ -38,6 +38,8 @@ async function audio(media: OpenedMedia, start: number, end: number, signal: Abo
 
 class GpuError extends Error {}
 export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
+  sources?: SourceClock[];
+  sampleStart?: number;
   concurrency?: number; verifyFeatures?: boolean; cpu?: boolean; serial?: boolean; ballCpu?: boolean };
 
 export async function predict(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
@@ -154,7 +156,8 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
         }
       }
     }
-    await sampleBgr(media, times, plan, "pose", async (bgr, i, small) => {
+    const bounds = { start: config.sampleStart ?? plan.start, end: plan.end };
+    await sampleBgr(media, times, bounds, "pose", async (bgr, i, small) => {
       frames.push(bgr);
       balls.push(small);
       if (small && i >= 2 && !peaks.has(first+i-1)) targets.push(i-1);

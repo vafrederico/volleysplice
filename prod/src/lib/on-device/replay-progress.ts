@@ -15,7 +15,8 @@ const steps = [
 
 export type ReplayStage = (typeof steps)[number][0];
 type Progress = number | "cached" | "skipped";
-export type ReplayReporter = (stage: ReplayStage, progress?: Progress, label?: string) => void;
+export type ReplayMatch = { index: number; total: number; duration: number };
+export type ReplayReporter = (stage: ReplayStage, progress?: Progress, label?: string, match?: ReplayMatch) => void;
 
 export type ReplayStep = {
   id: ReplayStage;

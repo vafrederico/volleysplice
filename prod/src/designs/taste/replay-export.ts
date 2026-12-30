@@ -60,6 +60,7 @@ function* comparisonJson({ data, game, plan, names, requestedTeamSize, people }:
     players, names: Object.fromEntries(players.map(p => [p, names[p] ?? ""])),
     requestedTeamSize: requestedTeamSize || null, nearSideByTime: data.sides,
     inference: inference ?? null,
+    matches: data.matches?.map(({ number, start, end, players, inference }) => ({ number, start, end, players, inference })),
     rawActions: data.events.map(({ f, p, a, side }) => ({
       time: f, frame: inference ? Math.round((f - origin) * inference.fps) : null, actor: p, action: a, side,
     })),
@@ -82,14 +83,18 @@ function* comparisonJson({ data, game, plan, names, requestedTeamSize, people }:
     };
   });
   yield ',"tracks":';
-  const stride = players.length * 5;
-  yield* rows(tracks.length / stride, i => ({
-    tick: first + i,
-    boxes: players.map((_, j) => {
-      const start = i * stride + j * 5;
-      return Array.from(tracks.subarray(start, start + 5));
-    }),
-  }));
+  const blocks = data.matches ?? [{ first, players, tracks }];
+  const last = blocks[blocks.length - 1];
+  yield* rows(last.first + last.tracks.length / (last.players.length * 5) - first, i => {
+    const tick = first + i;
+    const block = blocks.find(b => b.first <= tick && tick < b.first + b.tracks.length / (b.players.length * 5));
+    return { tick, boxes: players.map(p => {
+      const j = block?.players.indexOf(p) ?? -1;
+      if (!block || j < 0) return [0, 0, 0, 0, 0];
+      const start = ((tick - block.first) * block.players.length + j) * 5;
+      return Array.from(block.tracks.subarray(start, start + 5));
+    }) };
+  });
   yield ',"ballPeaks":';
   const ticks = [...peaks.keys()].sort((a, b) => a - b);
   yield* rows(ticks.length, i => ({ tick: ticks[i], values: Array.from(peaks.get(ticks[i])!) }));

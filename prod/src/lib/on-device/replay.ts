@@ -9,7 +9,9 @@ export type ReviewedRally = AnalysisWindow & {
   serves: { id?: string; time: number; side: Side; countsPrevious: boolean }[];
   replayed?: boolean;
 };
-export type ReplayPlan = AnalysisWindow & { rallies: ReviewedRally[]; switches: number[] };
+export type MatchStart = { start: number; number: number; switches: number[]; sourceIndex?: number };
+export type ReplayPlan = AnalysisWindow & { rallies: ReviewedRally[]; switches: number[]; matches?: MatchStart[] };
+export type SourceClock = AnalysisWindow & { fps: number; first: number };
 export type Action = "serve" | "pass" | "set" | "attack" | "block" | "freeball";
 // The viewer's f and side boundaries share one clock. Here both use source seconds.
 type Prediction = { f: number; p: string; a: Action; side: Side };
@@ -24,7 +26,9 @@ export type Group = ReviewedRally & {
 };
 export type Sides = [number, string[]][];
 export type Roster = { players: string[]; sides: Sides; anchors: [number, string, number[]][]; ignored?: number[][] };
-export type Replay = Pick<ReplayData, "players" | "sides" | "first" | "tracks"> & { groups: Group[] };
+type Tracking = { players: string[]; sides: Sides; first: number; tracks: Float32Array };
+export type MatchTracks = Tracking & AnalysisWindow & { number: number; inference?: Inference };
+export type Replay = Tracking & { matches?: MatchTracks[]; groups: Group[] };
 export type BoxVisibility = "always" | "play" | "contact";
 
 // Pass attribution can request samples anywhere in the inference window,
@@ -46,8 +50,14 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 // Read only the visible samples from the saved 10 Hz tracks. Between-rally
 // boxes don't require expanding the whole recording into per-frame objects.
+export function playersAt(game: Replay, time: number) {
+  return game.matches?.find(m => m.start <= time && time < m.end)?.players ?? (game.matches ? [] : game.players);
+}
+
 export function boxesAt(game: Replay, time: number, visibility: BoxVisibility) {
-  const { players, sides, first, tracks } = game;
+  const match = game.matches?.find(m => m.start <= time && time < m.end);
+  if (game.matches && !match) return [];
+  const { players, sides, first, tracks } = match ?? game;
   const group = visibility !== "always" ? game.groups.find(g => time >= g.start && time < g.end) : undefined;
   if (visibility !== "always" && !group) return [];
   const tick = Math.round(time * 10), delta = time * 10 - tick;
@@ -87,12 +97,10 @@ function smoothBall(rows: (Float32Array | undefined)[]) {
   return ball;
 }
 
-export type ReplayData = {
-  inference?: { fps: number; count: number; roster: Roster; rosterSource?: "replay-poses"; profile: ReplayProfile };
-  players: string[];
-  sides: Sides;
-  first: number;
-  tracks: Float32Array;
+type Inference = { fps: number; count: number; roster: Roster; rosterSource?: "replay-poses"; profile: ReplayProfile; sources?: SourceClock[] };
+export type ReplayData = Tracking & {
+  inference?: Inference;
+  matches?: MatchTracks[];
   events: Prediction[];
   peaks: Map<number, Float32Array>;
 };
@@ -102,13 +110,14 @@ export function playerSide(sides: Sides, player: string, time: number): Side {
 }
 
 export function modelData(roster: Roster, fps: number, start: number, peaks: Map<number, Float32Array>,
-  result: { events: [number, string, Action][]; tracks: Float32Array }): ReplayData {
-  const { players } = roster;
+  result: { events: [number, string, Action][]; tracks: Float32Array }, match?: number): ReplayData {
+  const id = (p: string) => match === undefined ? p : "M" + match + "-" + p;
+  const players = roster.players.map(id);
   const sides: Sides = roster.sides.map(([frame, names]) => [start + frame / fps,
-    [...names, names.includes(players[0]) ? "?1" : "?2"]]);
+    [...names.map(id), names.includes(roster.players[0]) ? "?1" : "?2"]]);
   const events = result.events.map(([frame, p, a]) => {
     const f = start + frame / fps;
-    return { f, p, a, side: playerSide(sides, p, f) };
+    return { f, p: id(p), a, side: playerSide(sides, id(p), f) };
   });
   return { players, sides, first: Math.round(start * 10), tracks: result.tracks, events, peaks };
 }
@@ -117,7 +126,13 @@ export function modelData(roster: Roster, fps: number, start: number, peaks: Map
 export function applyReview(plan: ReplayPlan, data: ReplayData): Replay {
   const { players, sides, first: origin, tracks, peaks } = data;
   const servers = new Set(data.events.filter(e => e.a === "serve"));
-  const groups = plan.rallies.map((rally, i) => {
+  const rallies = data.matches ? plan.rallies.flatMap(rally => data.matches!.flatMap(match => {
+    const start = Math.max(rally.start, match.start), end = Math.min(rally.end, match.end);
+    if (start >= end) return [];
+    return [{ ...rally, start, end, serves: rally.serves.filter(s => s.time >= start && s.time < end) }];
+  })) : plan.rallies;
+  const groups = rallies.map((rally, i) => {
+    const match = data.matches?.find(m => m.start <= rally.start && rally.start < m.end);
     const first = Math.ceil(rally.start * 10);
     const rows = Array.from({ length: Math.ceil(rally.end * 10) - first }, (_, i) => peaks.get(first + i));
     // Key corrections to the saved prediction stream or reviewed serve marker.
@@ -129,10 +144,10 @@ export function applyReview(plan: ReplayPlan, data: ReplayData): Replay {
     });
     // Replay refines timestamps at source-frame precision. A serve can land
     // a few frames before the core. Use it only for actor attribution.
-    const earliest = Math.max(plan.rallies[i - 1]?.end ?? 0, rally.start - .3);
+    const earliest = Math.max(match?.start ?? 0, rallies[i - 1]?.end ?? 0, rally.start - .3);
     for (const { id, time: f, side } of rally.serves) {
       const near = nearAt(sides, f);
-      const team = near.includes(players[0]) === (side === "near") ? 1 : 2;
+      const team = near.includes((match ?? data).players[0]) === (side === "near") ? 1 : 2;
       const server = [...servers].filter(e => e.f >= earliest && e.f < rally.end && e.side === side
         && near.includes(e.p) === (side === "near") && Math.abs(e.f - f) <= 1.5)
         .sort((a,b) => Math.abs(a.f - f) - Math.abs(b.f - f))[0];
@@ -144,13 +159,13 @@ export function applyReview(plan: ReplayPlan, data: ReplayData): Replay {
     const group: Group = { ...rally, core: true, first, ball: smoothBall(rows), events };
     return group;
   });
-  return { groups, players, sides, first: origin, tracks };
+  return { groups, players, sides, first: origin, tracks, matches: data.matches };
 }
 
 export function withPlayerOverrides(game: Replay, players: Record<string, string>): Replay {
   function corrected(event: Contact): Contact {
     const p = players[event.id];
-    if (!p || p === event.p || !game.players.includes(p)) return event;
+    if (!p || p === event.p || !playersAt(game, event.f).includes(p)) return event;
     const side = playerSide(game.sides, p, event.f);
     if (event.a === "serve" && event.side !== side) return event;
     return { ...event, originalPlayer: event.p, p, side };

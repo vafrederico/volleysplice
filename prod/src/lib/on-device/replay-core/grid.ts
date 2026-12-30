@@ -1,6 +1,6 @@
-import type { Roster, Action } from "../replay";
+import type { Roster, Action, SourceClock } from "../replay";
 export type Cv = typeof import("@techstark/opencv-js");
-export type Config = { count: number; fps: number; roster: Roster };
+export type Config = { count: number; fps: number; roster: Roster; sources?: SourceClock[] };
 export type Event = { t: number; i: number; a: Action; frame: number };
 export const F = Math.fround;
 export const clip = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -100,14 +100,16 @@ export class Samples {
   }
 }
 export class Grid extends Samples {
+  readonly sources?: SourceClock[];
   readonly p: number;
   readonly roster: Roster;
   readonly near: boolean[][];
   readonly valid: boolean[];
   readonly segments: [number, number][] = [];
   readonly anchors: [number, number, number[]][];
-  constructor({ roster, count, fps }: Config, samples?: Samples) {
+  constructor({ roster, count, fps, sources }: Config, samples?: Samples) {
     super({ count, fps }, samples);
+    this.sources = sources;
     this.roster = roster;
     this.p = roster.players.length;
     this.anchors = roster.anchors.map(([f, id, rect]) => [

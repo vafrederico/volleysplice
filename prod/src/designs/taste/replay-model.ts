@@ -1,10 +1,10 @@
 import { deriveScoreAt, orderedServeMarkers } from "@/lib/score-tracking";
 import { scoreContext } from "@/lib/score-changes";
 import type { Prototype } from "./index";
-import type { ReplayPlan, Replay, Contact } from "@/lib/on-device/replay";
+import type { MatchStart, ReplayPlan, Replay, Contact } from "@/lib/on-device/replay";
 import { attackOutcomes, passOutcomes, serveOutcomes } from "../../../../analysis/contact_viewer/court.mjs";
 
-type Review = Pick<Prototype, "reviewQueue" | "provenance" | "gameStart" | "gameEnd" | "activeScoreTracking">;
+type Review = Pick<Prototype, "reviewQueue" | "provenance" | "gameStart" | "gameEnd" | "activeScoreTracking" | "recordings">;
 
 export function hasPendingReview(state: Review) {
   return state.reviewQueue.items.length > 0 || state.activeScoreTracking.serveMarkers.some(m => m.side === "review");
@@ -50,7 +50,33 @@ export function reviewedPlan(state: Review): ReplayPlan | null {
     if (previous && marker.ignorePreviousPoint && !reviewed[i].serves.length) previous.replayed = true;
     reviewed[i].serves.push({ id: marker.id, time: marker.timestamp, side: marker.side, countsPrevious });
   }
-  return { start: state.gameStart, end: state.gameEnd, rallies: reviewed, switches };
+  const start = state.gameStart, end = state.gameEnd;
+  // Recording markers are attached to the first rally for scoring. Start
+  // the new identity gallery at the actual cut, including pre-serve footage.
+  const sections = new Map<string, { start: number; sourceIndex: number }>();
+  let elapsedMs = 0;
+  for (const [i, file] of (state.recordings ?? []).entries()) {
+    if (file.startMode) sections.set("recording-" + elapsedMs, { start: elapsedMs / 1000, sourceIndex: i });
+    elapsedMs += file.durationMs;
+  }
+  const matches: MatchStart[] = [{ start, number: scoreContext(score, start).matchNumber, switches: [] }];
+  for (const change of [...(score.scoreChanges ?? [])].sort((a,b) => a.timestamp - b.timestamp)) {
+    if (change.kind !== "match" || change.timestamp <= start || change.timestamp >= end) continue;
+    const section = sections.get(change.id);
+    const time = section?.start ?? change.timestamp;
+    if (time <= matches.at(-1)!.start) continue;
+    const { matchNumber, nearTeam } = scoreContext(score, change.timestamp);
+    matches.push({ start: time, number: matchNumber, sourceIndex: section?.sourceIndex,
+      switches: nearTeam === 2 ? [time] : [] });
+  }
+  if (matches.length > 1) {
+    for (const time of switches) {
+      if (time >= end || (time > start && score.scoreChanges?.some(c => c.kind === "match" && c.timestamp === time))) continue;
+      const match = matches.filter(m => m.start <= time).at(-1) ?? matches[0];
+      match.switches.push(time);
+    }
+  }
+  return { start, end, rallies: reviewed, switches, matches: matches.length > 1 ? matches : undefined };
 }
 
 export function summarize(game: Replay) {
@@ -64,7 +90,8 @@ export function summarize(game: Replay) {
   // Keep replayed actions available for video navigation, outside stat totals.
   const statEvents = game.groups.flatMap(g => g.replayed ? [] : g.events);
   const statSets = sets.filter(pair => !pair.group.replayed);
-  const groups = game.groups.flatMap(g => g.serves.length === 1 && g.serves[0].countsPrevious
+  const groups = game.groups.flatMap((g, i) => g.serves.length === 1 && g.serves[0].countsPrevious
+    && !game.matches?.some(m => m.start > game.groups[i - 1]?.start && m.start <= g.start)
     ? [g] : [{ core: true, events: [] as Contact[] }, g]);
   const { sides } = game;
   return { ...game, events, sets, statEvents, statSets, kills: attackOutcomes(groups, sides),
