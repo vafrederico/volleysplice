@@ -309,7 +309,7 @@ export function overallInferenceProgress(
 }
 
 export function inferenceStepElapsedSeconds(
-  step: InferenceProgressStep,
+  step: Pick<InferenceProgressStep, "startedAtMs" | "finishedAtMs">,
   nowMs: number,
 ): number {
   if (step.startedAtMs === null) return 0;
@@ -317,7 +317,7 @@ export function inferenceStepElapsedSeconds(
 }
 
 export function inferenceStepEtaSeconds(
-  step: InferenceProgressStep,
+  step: Pick<InferenceProgressStep, "startedAtMs" | "finishedAtMs" | "fraction" | "status">,
   nowMs: number,
 ): number | null {
   if (step.status === "complete" || step.status === "skipped") return 0;

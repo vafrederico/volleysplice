@@ -17,7 +17,7 @@ export type NeuralWorkerRequest =
 export type NeuralWorkerResponse =
   | { id: number; type: "ready"; provider: "webgpu" | "wasm" }
   | { id: number; type: "frame"; tokens: Float32Array; quality: Float32Array; crop?: Uint8Array }
-  | { id: number; type: "detection"; values: Float32Array }
+  | { id: number; type: "detection"; values: Float32Array; setupMs: number; inferenceMs: number }
   | { id: number; type: "progress"; completed: number; total: number }
   | { id: number; type: "temporal"; probabilities: Float32Array; rallies: { start: number; end: number; confidence: number }[];
       embedding: EmbeddingSequence }

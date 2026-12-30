@@ -4,6 +4,7 @@ This document specifies how VolleySplice extracts and normalizes features for it
 
 - Model architecture, decoders, and ensemble rules: [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md)
 - Trained artifacts, datasets, hashes, and lineage: [`MODELS.md`](MODELS.md)
+- Optional web analysis after review: [Match Insights features](#match-insights-features)
 
 ## Status terms
 
@@ -495,6 +496,87 @@ The fallback uses `FULL-UNION-V5-STATE42/union34`—34 ordered inputs (leaving t
 Candidates are every adjacent production range boundary plus internal `deadState >= 0.98` peaks (4 s range-edge exclusion, 14 s within-range NMS, 1 s proposal half-width). Serve-anchor features, suppression, cadence, reliability offsets, the 0.80 expanded union, and internal-specialist geometry are excluded.
 
 Exact spec: [`side-switch-current-research-winner-production-port-v1.json`](data/side-switch-current-research-winner-production-port-v1.json) and [port contract](docs/research/side-switch-current-winner-production-port-contract-2026-08-23.md). When both stages need fallback, serving-side and side-switch timestamps union into one sequential decode pass converting only requested frames (`192×108` gray for serving, `256×144` BGR for side-switch, both on overlap) without changing either model's contract (`SERVSIDE237-FLIGHT`, `SIDE-SWITCH-UNION34-V1`) or invalidating compatible caches. Web asset: `prod/public/runtime/side-switch-c2570481c30d.json`. Android and iOS also retain the earlier classifier for fallback.
+
+## Match Insights features
+
+The web beta runs the [Replay models](MODELS.md#match-insights-models)
+on demand after rally and serving-side review. It processes the full analysis
+window of each match at 10 Hz, including the time between rallies. This gives
+identity matching and temporal inference context before the project selects
+the contacts to display. See [Match Insights architecture](MODEL_ARCHITECTURE.md#match-insights-architecture)
+for the branches that consume these features.
+
+### What the main pass can supply
+
+| Observation | Match Insights behavior |
+| --- | --- |
+| Joint serving detector's 10 Hz ball peaks | Reuse compatible rows from the project [tracking cache](prod/src/lib/on-device/tracking-cache.ts). For each missing interior tick, run the same detector on three adjacent 512 × 288 pictures. Keep up to 12 `(x, y, score)` triples. All three pictures must belong to the same match. |
+| Serving-side 2 Hz player observations | These lack the two pose views and 17 keypoints needed at every Replay tick. Decode and estimate poses even on a ball-cache hit. |
+| Rally embeddings, 4 Hz visual and audio features, serving and side-switch classifier inputs | Compute the Replay scene, motion, appearance and audio inputs below. The reviewed court assignments supply the side mask. |
+| Completed Match Insights run | Load saved tracks, contacts, ball observations and roster data when the project and analysis settings still match. Reapplying the review needs no media decode. |
+
+The [frame planner](prod/src/lib/on-device/replay-processing.ts) rounds the
+first tick up to the absolute tenth of a second and limits a single file to
+its video duration. The model clock is 30 or 60 fps (60 at 45 fps or above).
+Joined recordings use the highest contributing rate to choose that clock
+and retain each file's rate and first timestamp for contact timing.
+
+### Observations for one match
+
+- **Pose and appearance.** From a 960 × 540 BGR picture, the [visual pass](prod/src/lib/on-device/replay-core/visual.ts)
+  takes a 960 × 360 crop at (0, 180) and a 576 × 252 crop at (192, 170).
+  Resize to 1280 × 480 and 960 × 420 respectively. Pad the center view by
+  14 rows above and below with value 114. Both graphs take normalized RGB
+  in FP16 channel-first order. Merge the views into at most 20 detections
+  per tick. Each carries a box, confidence, 17 keypoint triples and a
+  128-value appearance descriptor from a 16 × 32 HSV and grayscale crop.
+  Sixes uses far-side roster anchors for an additional zoom and retains
+  extra appearance and body landmarks.
+- **Motion and paths.** Keep a 256 × 144 grayscale frame. [Motion maps](prod/src/lib/on-device/replay-core/maps.ts)
+  use camera alignment, adjacent frame differences, compact motion and
+  contrast. Build short paths from motion peaks and project [parabolic
+  trajectories](prod/src/lib/on-device/replay-core/trajectory.ts) forward
+  and backward. These image-derived paths have a different source from
+  the shared ball detector used for reception checks and the ball overlay.
+- **Audio.** [Contact audio](prod/src/lib/on-device/replay-core/audio.ts)
+  uses 16 kHz samples, 25 ms Hann windows, a 512-point FFT and twenty
+  5 ms hops per tick. The 36 channels capture seven-band levels, peaks,
+  local contrasts and rises, total energy, flux, centroid and onset timing.
+
+### Ordered contact model inputs
+
+[`features.ts`](prod/src/lib/on-device/replay-core/features.ts) defines the
+following zero-based, inclusive offsets. For `T` ticks and `P` roster slots,
+the team graph receives FP32 `scene[1,T,88]`, `local[1,T,P,199]` and
+`side[1,T,P]` (near = 1, far = 0).
+
+| Tensor | Columns | Contents in order |
+| --- | --- | --- |
+| Scene | 0–23 | Two 4 × 3 grids of frame difference and compact motion |
+| Scene | 24–41 | Three path summaries of confidence, position, velocity and speed |
+| Scene | 42–51 | Visible player count and nine maxima over local channels |
+| Scene | 52–87 | Contact audio |
+| Player | 0–10 | Visibility, confidence, normalized box geometry and deviations from local height and position |
+| Player | 11–36 | Availability and displacement at −4, −1, +1 and +4 ticks, then two second differences |
+| Player | 37–60 | Four motion and contrast maps pooled over six body regions |
+| Player | 61–88 | Three eight-value path associations and four incoming/outgoing comparisons |
+| Player | 89–150 | Pose symmetry, relative keypoint positions, confidence, distances and wrist offsets |
+| Player | 151–198 | Player-relative trajectory features |
+
+Standardize each scene channel over valid ticks and each player channel
+over all visible, valid player observations in the match. Floor the population
+standard deviation at `1e-5`, clip to ±6, zero masked rows and restore the
+binary visibility flag at player column 0. The [event verifier](prod/src/lib/on-device/replay-core/verify.ts)
+uses the same normalized rows at offsets −6 through +6, clamped to the
+current segment. Append signed court membership (+1 near, −1 far) at
+column 199. The [return classifier](prod/src/lib/on-device/replay-core/exchange.ts)
+uses 18 player summaries and four audio summaries with its own centering,
+scaling and ±4 clip.
+
+For parity checks, compare observations first, then the normalized tensors
+and decoded contacts. The [synthetic feature check](prod/scripts/check-replay-features.mjs)
+compares the 128, 88 and 199 channels against the offline reference. It is a
+developer test. The production browser worker runs offline without Python.
 
 ## Extended feature registry and research lineage
 

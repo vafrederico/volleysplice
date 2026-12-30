@@ -4,6 +4,7 @@ This registry tracks every model trained for VolleySplice: what inputs it takes,
 
 - Feature formulas and profiles: [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md)
 - Inference topology, decoders, and ensemble rules: [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md)
+- Optional web analysis after review: [Match Insights models](#match-insights-models)
 
 Entries were reconstructed from checked-in bundles, private artifacts, manifests, and research reports. Fields marked "not recorded" are genuinely unknown—never infer lineage from a version number.
 
@@ -146,6 +147,46 @@ Web assets are prepared under `prod/public/runtime/`. Android includes `android/
 | `model-9c92b8e9333f` | `full-audiovisual-audio-normalized-v3` rally, `serve-specialist-audio-normalized-v5` serve, `dead-state-transition-audio-normalized-v5-no-legacy-final` dead-state | `F104` | `GOLD-NB-T4` | vs. prior `F90` models: added 14 noise-normalized audio features; tested legacy/new audio ablations | Score tracking support (SHA-256 `9c92b8e9333f…`). |
 | `suppression-overlap-exclusion-retrained` | Binary FP suppression head | `F104` | `FEEDBACK16` | vs. original suppression v3: excluded FPs overlapping included rally cores from positive targets; decoder fixed | Retired, research replay only (SHA-256 `39eddf581639…`; weights `a943…`). |
 | `serving-side-fixed-flight-v3` | Camera-space near/far class-balanced logistic head | `SERVSIDE237-FLIGHT` | 1,027 clean rows (28 videos, 9 dev groups, protected excluded) | Adds 155 fixed-anchor flight ranks to 82 court-flow ranks | Centered models reuse its extractor and gate (`serving-side-85bc3325fbd4.json`, file SHA-256 `14f18bf0b0f326ccd7ef4b3d614a96a53dd9675df61813fd375677489d0e5a7c`, fingerprint `85bc3325fbd4…`). |
+
+## Match Insights models
+
+**Web beta · `replay-v1`**. This optional second pass estimates player tracks,
+contacts and actions for the reviewed project. Rally cutting, serving-side
+classification and side-switch detection run independently. The project
+supplies the kept intervals, serving sides, replays and changes of ends.
+Match Insights leaves those decisions intact.
+
+The [browser release](models/replay-v1/) packages these artifacts from Rally
+Replay. See the [ordered feature layout](FEATURE_PIPELINE.md#match-insights-features)
+and [decoder branches](MODEL_ARCHITECTURE.md#match-insights-architecture).
+In the table, `P` is the number of players across both teams.
+
+| Artifact | Learned target and algorithm | Where it runs |
+| --- | --- | --- |
+| `wide.onnx`, `center.onnx` | Convolutional pose detectors. Each candidate has four box coordinates, a score and 17 keypoints with confidence. | Two views at 10 Hz. Sixes also uses the wide graph on a far-court crop. |
+| [`joint-v1/ball.onnx`](models/serving-side/joint-v1/ball.onnx) | Shared three-frame ball detector. Outputs a 72 × 128 heatmap and up to 12 peak triples. | Missing observations only. The [joint serving heads](#joint-player-and-ball-serving-side-model) stay in the scoring pass. |
+| `team.onnx` | Temporal convolutional model. Two contact scores (primary and block), five primary action probabilities (serve, pass, set, attack, free ball), and two distributions over `P` actors. | Every match, once per identity hypothesis. |
+| `motion.onnx` | Temporal convolutional actor classifier over a 13-tick player window. Outputs one probability per player. | Refines actor assignments in doubles, triples and fours. |
+| `check.onnx` | Temporal convolutional verifier with scene context. Seven logits per player for the five primary actions, block and no contact. | Checks proposed contacts and additional peaks in doubles, triples and fours. |
+| `return-head.json` | Standardized linear classifier over 22 local motion, pose, trajectory and audio summaries. | Helps distinguish attacks from free balls in the same verification branch. |
+
+**Release identity.** The [ONNX inventory](models/replay-v1/sha256.json)
+pins all five Replay graphs by byte size and SHA-256. The shared ball graph
+is pinned by the [joint manifest](models/serving-side/joint-v1/manifest.json).
+The return classifier is bundled with the decoder. Its SHA-256 is
+`f3fee35aede59896b91580cb73c5bcddee4a0b1ed5b3ad3fed2d3ebda35e400d`.
+The [release check](scripts/verify-replay-release.py) compares all seven
+artifacts with the configured Replay archive and checks pose batch specialization.
+
+**Lineage and disposition.** The web port introduced these assets in
+`479cf523`. Compared with the offline Replay release, the browser uses the
+same weights with local TypeScript and WebAssembly processing and an automatic
+roster so a user can run it offline without supplying reference boxes.
+The port performs no weight fitting or model selection. For the Replay-specific
+artifacts, original fit, selection, evaluation-only and protected-test sources,
+training revision, label hashes and seeds are not recorded in the public
+bundle. Browser parity fixtures check implementation behavior and do not
+establish accuracy on unseen matches.
 
 ## Named artifact lineage
 

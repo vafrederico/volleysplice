@@ -4,6 +4,7 @@ import { deriveScoreAt, isScoreTimestampIgnored, orderedServeMarkers, type Serve
 import { scrollElementIntoContainer } from "@/lib/scroll-container";
 import type { Clip, Prototype } from "./index";
 import { ResizeHandle } from "./ResizableWorkspace";
+import { ActionMarkers, MatchInsights } from "./DeepAnalysis";
 
 function time(value: number) {
   const tenths = Math.round(Math.max(0, value) * 10);
@@ -91,12 +92,15 @@ function BoundsTimeline({ state, clip: sourceClip, switchTime }: { state: Protot
         const kept = state.effectiveKeptIds.has(item.id);
         const left = percent(paddedStart);
         const width = percent(paddedEnd) - left;
-        return <div key={item.id} className="rw-context-rally" data-current={item.id === clip.id || undefined} data-kept={kept} data-pending={state.clipReviewTaskIds.has(item.id) || undefined}
-          style={{ left: `${left}%`, width: `${width}%` }}>
-          <span className="rw-context-core" style={{ left: `${(percent(item.start) - left) / Math.max(.01, width) * 100}%`, width: `${(percent(item.end) - percent(item.start)) / Math.max(.01, width) * 100}%` }} />
-          {item.id !== clip.id && <small>Rally {ordered.indexOf(item) + 1}</small>}
-        </div>;
+        return <Fragment key={item.id}>
+          <div className="rw-context-rally" data-current={item.id === clip.id || undefined} data-kept={kept} data-pending={state.clipReviewTaskIds.has(item.id) || undefined}
+            style={{ left: `${left}%`, width: `${width}%` }}>
+            <span className="rw-context-core" style={{ left: `${(percent(item.start) - left) / Math.max(.01, width) * 100}%`, width: `${(percent(item.end) - percent(item.start)) / Math.max(.01, width) * 100}%` }} />
+          </div>
+          {item.id !== clip.id && <small className="rw-context-label" style={{ left: `min(${left}%, 100% - 48px)` }}>Rally {ordered.indexOf(item) + 1}</small>}
+        </Fragment>;
       })}
+      <ActionMarkers start={start} end={end} rallyId={clip.id} />
       <span className="rw-list-marker rw-bounds-marker" role="img" aria-label={`Rally ${index + 1} location`} data-rally-location={clip.id} style={{ left: `${percent((clip.start + clip.end) / 2)}%` }} />
       {(["start", "end"] as const).map(boundary => <button key={boundary} type="button" className="rw-trim-handle" role="slider" aria-label={`Rally ${boundary}`} tabIndex={0}
         aria-valuemin={boundary === "start" ? state.gameStart : clip.start + .1} aria-valuemax={boundary === "start" ? clip.end - .1 : state.gameEnd} aria-valuenow={clip[boundary]} aria-valuetext={time(clip[boundary])}
@@ -153,6 +157,7 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
   const [showTimeline, setShowTimeline] = useState(true);
   const [sideSwitchId, setSideSwitchId] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight, available: window.innerWidth - 32 });
   useEffect(() => {
     const measure = () => setViewport({ width: window.innerWidth, height: window.innerHeight, available: body.current?.clientWidth || window.innerWidth - 32 });
@@ -307,7 +312,8 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
       <div className="rw-player">{renderVideo(range)}<label className="rw-source-seek"><span>Source playhead</span><span className="rw-source-slider"><input aria-label="Source playhead" type="range" min={state.gameStart} max={state.gameEnd} step="any" value={state.playhead} onChange={event => { setFollowingSource(true); state.setPlayhead(Number(event.currentTarget.value)); }} />{locationTime !== null && <span className="rw-list-marker" role="img" aria-label={`Rally ${ordered.indexOf(locationRally!) + 1} location`} data-rally-location={locationRally!.id} style={{ left: `${(locationTime - state.gameStart) / Math.max(.1, state.gameEnd - state.gameStart) * 100}%` }} />}</span></label></div>
       <ResizeHandle axis="horizontal" label="Resize rallies sidebar" className="rw-sidebar-resize" direction={-1}
         value={fittedSidebarWidth} min={320} max={sidebarMax} onChange={onSidebarWidthChange} onReset={() => onSidebarWidthChange(undefined)} />
-      <aside className="rw-panel" aria-label={mode === "browse" ? "All rallies browser" : "Rally decisions"}>
+      <aside ref={sidebar} className="rw-sidebar" aria-label={mode === "browse" ? "All rallies browser" : "Rally decisions"}>
+        <div className="rw-panel">
         {mode === "browse" ? <>
           <header className="rw-browser-heading"><h2>{ordered.length} rallies</h2><button type="button" onClick={() => { setShowTimeline(!showTimeline); setSideSwitchId(null); }}>{showTimeline ? "Hide timeline" : "Show timeline"}</button></header>
           <p className="rw-browser-position">{browserClip ? `Rally ${ordered.indexOf(browserClip) + 1}` : "No rally"} at {time(state.playhead)}</p>
@@ -330,6 +336,10 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
                       {contains(state.playhead) && <span className="rw-source-playhead" data-playhead-marker={column + 1} style={{ top: `${percent(state.playhead)}%` }} />}
                       {locationTime !== null && contains(locationTime) && <span className="rw-list-marker rw-source-location" data-rally-location={centered?.id} style={{ top: `${percent(locationTime)}%` }} />}
                     </div>
+                    <ActionMarkers start={start} end={end} vertical onSeek={() => {
+                      setFollowingSource(true);
+                      setSideSwitchId(null);
+                    }} />
                     <div className="rw-source-switches">
                       {sideSwitches.filter(marker => contains(marker.timestamp)).map(marker => <button key={marker.id} type="button"
                         className="rw-source-switch" style={{ top: `${percent(marker.timestamp)}%` }}
@@ -421,6 +431,13 @@ export function RallyReviewWorkspace({ state, nextReviewButtonRef, renderVideo, 
           </details>
         </>}
         <p className="rw-status" role="status">{state.reviewMessage}</p>
+        </div>
+        <MatchInsights onSeek={() => {
+          if (mode !== "review") return;
+          setOrphanId(null);
+          setMode("edit");
+          if (reviewComplete && sidebar.current) sidebar.current.scrollTop = 0;
+        }} />
       </aside>
     </div>
   </section>;

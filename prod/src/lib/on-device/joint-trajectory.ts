@@ -32,7 +32,7 @@ export function jointBallTicks(starts: readonly number[] | Float64Array, start: 
 }
 
 /** Viterbi over pairs of peaks, with penalties for large steps and changes in velocity. */
-function track(observations: Peak[][]) {
+function track(observations: Peak[][], offset = ORIGIN + FIRST, size = ORIGIN + EDGES[EDGES.length - 1]) {
   const length = observations.length - 2;
   const trace = new Uint8Array(length * PAIRS);
   let score = new Float64Array(PAIRS).fill(-Infinity);
@@ -73,15 +73,27 @@ function track(observations: Peak[][]) {
     [score, next] = [next, score];
   }
   let state = score.indexOf(max(...score));
-  const path: Peak[] = Array(ORIGIN + EDGES[EDGES.length - 1]).fill(MISSING);
+  const path: Peak[] = Array(size).fill(MISSING);
   for (let i = length - 1; i >= 0; i--) {
-    path[ORIGIN + FIRST + i] = observations[i + 2][state % STATES];
+    path[offset + i] = observations[i + 2][state % STATES];
     state = STATES * trace[i * PAIRS + state] + Math.floor(state / STATES);
   }
-  for (let i = ORIGIN + FIRST; i <= ORIGIN + LAST; i++) {
+  for (let i = offset; i < offset + length; i++) {
     if (path[i - 1] === MISSING && path[i + 1] === MISSING) path[i] = MISSING;
   }
   return path;
+}
+
+/** Use the serving tracker over a complete contiguous rally, with sentinels at both ends. */
+export function rallyTrajectory(rows: (Float32Array | undefined)[]) {
+  const observations: Peak[][] = Array.from({ length: rows.length + 2 }, () => Array(STATES).fill(MISSING));
+  rows.forEach((points, i) => {
+    if (!points) return;
+    for (let j = 0; j < STATES - 1; j++) {
+      observations[i + 2][j + 1] = { x: points[j * 3], y: points[j * 3 + 1], confidence: points[j * 3 + 2] };
+    }
+  });
+  return track(observations, 1, rows.length + 2).slice(1, -1).map(p => p === MISSING ? null : p);
 }
 
 /** Coverage, confidence, height, lateral distance, four velocities and weighted height. */

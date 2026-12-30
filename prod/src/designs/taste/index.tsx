@@ -26,6 +26,9 @@ import {
   type CutDraft,
   type EditableCut,
 } from "@/lib/cut-draft";
+import { AnalysisProvider, MatchInsights, ActionMarkers } from "./DeepAnalysis";
+import { downloadBlob } from "@/lib/on-device/export-delivery";
+import { ReplayOverlay } from "./ReplayOverlay";
 import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
 import { timelinesHaveMatchingDuration } from "@/lib/on-device/export-math";
 import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
@@ -1029,11 +1032,17 @@ function usePrototype(
     setReviewMessage(`${selected.id} ${included ? "kept in" : "removed from"} the final cut.`);
   }
 
-  function selectClip(id: string) {
+  function selectClip(id: string, actionTime?: number) {
+    // Editor selection already follows the playhead. In Rallies, also move
+    // the trim controls and playback bounds to the action's owning rally.
+    if (actionTime !== undefined && followPlayhead) {
+      setPlayhead(actionTime);
+      return;
+    }
     const clip = clips.find((candidate) => candidate.id === id);
     if (!clip) return;
     const draftCut = workingDraft.cuts.find((candidate) => candidate.id === id);
-    const target = draftCut?.keepStart ?? Math.max(gameStart, clip.start - beforePadding);
+    const target = actionTime ?? draftCut?.keepStart ?? Math.max(gameStart, clip.start - beforePadding);
     setSelectedId(id);
     setPlayhead(target);
     setOpenedClipId(id);
@@ -1043,7 +1052,7 @@ function usePrototype(
       setSelectedScoreMarkerId(marker?.id ?? "");
       setSelectedSideSwitchId("");
     }
-    setReviewMessage(`${clip.id} opened at its ${formatTime(target)} padded start.`);
+    setReviewMessage(actionTime === undefined ? `${clip.id} opened at its ${formatTime(target)} padded start.` : "");
   }
 
   function reviewNext() {
@@ -1444,15 +1453,6 @@ function usePrototype(
     }
   }
 
-  function downloadBlob(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-
   async function prepareExport() {
     if (exportKind === "xml" || exportKind === "fcpxml") {
       if (readingTimeline) return;
@@ -1563,7 +1563,7 @@ function usePrototype(
     chapterCredit, setChapterCredit,
     hasMatches, hasSets, chapterMatchStarts, setChapterMatchStarts, chapterSetStarts, setChapterSetStarts,
     chapterMatchSet, setChapterMatchSet,
-    finalIntervals, workingDraft, effectiveKeptIds, reviewClipIds,
+    finalIntervals, provenance: finalMaterialization.provenance, workingDraft, effectiveKeptIds, reviewClipIds,
     clipReviewTaskIds, preparedScoreOverlay,
     currentPlayingClipId: currentPlayingCut?.id ?? null,
     currentServeMarkerId: currentServeMarker?.id ?? null,
@@ -1991,6 +1991,7 @@ function VideoStage({
   return (
     <section className={`td-video ${minimal ? "is-minimal" : ""} ${desk ? "is-rally-desk" : ""} ${rally ? "is-rally-review" : ""}`} data-tour={desk ? "rd-video" : undefined} aria-label="Current volleyball video review">
       <div className="td-video-picture" data-video={state.playbackAvailable || undefined} data-disconnected={!state.playbackAvailable || undefined}>
+        {state.playbackAvailable && (desk || rally) && <ReplayOverlay videoRef={videoRef} />}
         {state.playbackAvailable ? (
           <video
             ref={videoRef}
@@ -2182,6 +2183,7 @@ function RallyFocusTimeline({ state, clip }: { state: Prototype; clip: Clip }) {
         <span className="rd-rally-focus-padding" data-included={state.effectiveKeptIds.has(clip.id) || undefined} style={position(cut.keepStart, cut.keepEnd)} />
         <span className="rd-rally-focus-core" data-included={state.effectiveKeptIds.has(clip.id) || undefined} style={position(cut.coreStart, cut.coreEnd)}><small>{clip.origin === "manual" ? "ADDED RALLY" : "RALLY"}</small></span>
         {state.playhead >= start && state.playhead <= end && <span className="rd-rally-focus-playhead" style={{ left: `${timelinePercent(state.playhead - start, windowDuration)}%` }} />}
+        <ActionMarkers start={start} end={end} rallyId={clip.id} />
       </div>
       <div className="rd-rally-focus-key"><span>Padding</span><span>Rally core</span><em>Click or drag to seek</em></div>
     </section>
@@ -2873,7 +2875,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
           onPointerCancel={cancelSeek}
           onLostPointerCapture={cancelSeek}
           onClickCapture={(event) => {
-            if (Date.now() > suppressClickUntilRef.current) return;
+            if ((event.target as Element).closest(".da-markers") || Date.now() > suppressClickUntilRef.current) return;
             event.preventDefault();
             event.stopPropagation();
             suppressClickUntilRef.current = 0;
@@ -2969,6 +2971,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
           ))}
           {state.selected && inRow((state.selected.start + state.selected.end) / 2) && <span className="rw-list-marker" role="img" aria-label="Selected rally location" data-rally-location={state.selected.id} style={{ left: `${timelinePercent((state.selected.start + state.selected.end) / 2 - start, duration)}%` }} />}
           {playheadInRow && <span className="rd-timeline-playhead" style={{ left: `${timelinePercent(state.playhead - start, duration)}%` }} />}
+          <ActionMarkers start={start} end={end} />
         </div>
         <div className="rd-timeline-times"><span>{formatTime(start)}</span><span>{formatTime((start + end) / 2)}</span><span>{formatTime(end)}</span></div>
       </div>
@@ -3168,13 +3171,14 @@ export function RallyDesk({
       </header>
       {state.draftSaveFailed && <p className="rd-storage-alert" role="alert">{state.storageMessage}</p>}
       <ScoreRecoveryNotice state={state} />
+      <AnalysisProvider state={state} review={review}>
       {state.stage === "review" && workspace === "rallies" ? (
         <RallyReviewWorkspace state={state} tourView={tourView} sidebarWidth={layoutPreferences.savedLayout.rallies} onSidebarWidthChange={resizeRalliesSidebar} nextReviewButtonRef={rallyNextReviewButton} renderVideo={range => <VideoStage state={state} rally playbackRange={range} />} renderTimeline={() => <RallyDeskTimeline state={state} />} />
       ) : state.stage === "review" ? (
         <ResizableWorkspace
           {...layoutPreferences}
           ledger={<><RallyDeskEventRail state={state} /><RallyDeskClipRegister state={state} /></>}
-          inspector={<><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
+          inspector={<><MatchInsights /><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
           mobileRegister={<RallyDeskClipRegister state={state} />}
         >
           {(videoResize) => <>
@@ -3187,6 +3191,7 @@ export function RallyDesk({
       ) : (
         <div className="rd-shell"><div className="rd-main"><RallyDeskProjectSelector state={state} className="rd-review-project" onDeleteProject={onDeleteProject} /><StandardStage state={state} /></div></div>
       )}
+      </AnalysisProvider>
       <HelpDrawer state={state} />
       {settingsOpen && <RallyDeskSettingsModal state={state} onClose={() => setSettingsOpen(false)} />}
       <RalliesGuidedTour hasRallies={state.clips.length > 0} scoreEnabled={state.scoreEnabled} sourceAvailable={state.playbackAvailable} restartToken={tourRestartToken} onNavigate={navigateTour} onActiveChange={handleTourActive} />

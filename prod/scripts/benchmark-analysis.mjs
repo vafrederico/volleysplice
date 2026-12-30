@@ -11,14 +11,25 @@ import { createRequire } from "node:module";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+import { referenceVideo, compareIdentities, compareReplay } from "./replay-parity.mjs";
 
 const env = process.env;
-for (const key of ["WEB_BENCH_INPUT", "WEB_BENCH_BROWSER", "WEB_BENCH_HARNESS"]) {
+const depths = env.WEB_BENCH_REPLAY_DEPTHS?.split(",");
+if (depths) {
+  assert(env.WEB_BENCH_INPUT && !env.WEB_BENCH_REPLAY_KEY, "Use a local video for the tracking sweep.");
+  assert(depths[0] === "1" && depths.every(d => ["1","2","3","4","6","8","auto"].includes(d)),
+    "Start with depth 1, then select from 2,3,4,6,8,auto.");
+}
+const validation = env.WEB_BENCH_REPLAY_KEY
+  ? await referenceVideo(env.WEB_BENCH_REPLAY_KEY, env.VOLLEYCUT_REPLAY_LEDGER, env.WEB_BENCH_REPLAY_AUTOMATIC === "1") : null;
+if (!validation && !env.WEB_BENCH_INPUT) throw new Error("WEB_BENCH_INPUT is required.");
+for (const key of ["WEB_BENCH_BROWSER", "WEB_BENCH_HARNESS"]) {
   if (!env[key]) throw new Error(`${key} is required.`);
 }
 const require = createRequire(resolve(env.WEB_BENCH_HARNESS, "package.json"));
 const { chromium } = require("playwright-core");
 const root = fileURLToPath(new URL("..", import.meta.url));
+const replayRanges = env.WEB_BENCH_REPLAY_RANGES ? JSON.parse(env.WEB_BENCH_REPLAY_RANGES) : null;
 const options = {
   model: env.WEB_BENCH_MODEL,
   start: Number(env.WEB_BENCH_START ?? 0),
@@ -33,7 +44,8 @@ const { output } = await build({
   build: {
     target: "es2022", write: false, assetsInlineLimit: 0,
     rolldownOptions: {
-      input: join(root, "scripts/benchmark-analysis-entry.mjs"),
+      input: join(root, validation || depths ? "scripts/validate-replay-entry.mjs" : replayRanges ? "scripts/benchmark-replay-entry.mjs" : "scripts/benchmark-analysis-entry.mjs"),
+      preserveEntrySignatures: "strict",
       output: { entryFileNames: "bench.js" },
     },
   },
@@ -67,10 +79,55 @@ try {
     return route.fulfill({ contentType, body });
   });
   await page.goto(origin);
-  await page.waitForFunction(() => typeof window.runAnalysis === "function");
-  await page.setInputFiles("input", env.WEB_BENCH_INPUT);
+  if (!replayRanges && !validation && !depths) await page.waitForFunction(() => typeof window.runAnalysis === "function");
+  await page.setInputFiles("input", validation?.file ?? env.WEB_BENCH_INPUT);
   let cold;
-  for (const run of env.WEB_BENCH_CACHE === "1" ? ["cold", "repeat"] : ["cold"]) {
+  if (depths) {
+    let baseline;
+    for (const depth of depths) {
+      const result = await page.evaluate(async config => {
+        const { benchmarkReplay } = await import("/bench.js");
+        return benchmarkReplay(document.querySelector("input").files[0], config);
+      }, { concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true, end: options.end });
+      assert.equal(result.profile.provider, "webgpu");
+      assert.equal(result.profile.fallbackMs, 0, "Unexpected fallback during tracking sweep.");
+      assert.ok(result.outputs.features?.length >= 2);
+      baseline ??= result.outputs;
+      assert.deepEqual(result.outputs, baseline, "Tracking outputs changed at depth " + depth);
+      console.log(JSON.stringify({ browser: browser.version(), depth, ...result }));
+    }
+  } else if (validation) {
+    const { config, reference } = validation;
+    let rallies = validation.rallies;
+    if (env.WEB_BENCH_REPLAY_PROJECT) {
+      const project = JSON.parse(await readFile(env.WEB_BENCH_REPLAY_PROJECT, "utf8"));
+      const { start, end } = project.source.gameWindow;
+      assert(start === 0 && Math.abs(end * config.fps - config.count) < 2, "Expected a full-length project on the reference clock.");
+      rallies = project.finalExportProvenance
+        .filter(s => s.kind === "inferred-core" || s.kind === "manual")
+        .map(s => [s.start * config.fps, s.end * config.fps]);
+      assert(rallies.length, "No kept rallies in project.");
+    }
+    const { events, profile, comparison: ball, tracks, identity } = await page.evaluate(async config => {
+      const { benchmarkReplay } = await import("/bench.js");
+      return benchmarkReplay(document.querySelector("input").files[0], config);
+    }, { ...config, serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
+    const automatic = identity && compareIdentities(validation.tracks, rallies, identity.players, identity.boxes);
+    const aligned = automatic ? events.map(([f,p,a]) => [f, automatic.mapping[p] ?? "unknown", a]) : events;
+    console.log(JSON.stringify({ browser: browser.version(), profile, ball, tracks, automatic,
+      comparison: compareReplay(reference, aligned, rallies, config.fps, validation.sides) }));
+  } else if (replayRanges) {
+    let baseline;
+    for (const [scenario, switches] of [["shared", false], ["appearance", false], ["shared", true], ["cold", false], ["full", true]]) {
+      const result = await page.evaluate(async ({ ranges, scenario, switches }) => {
+        const { benchmarkReplay } = await import("/bench.js");
+        return benchmarkReplay(document.querySelector("input").files[0], ranges, { scenario, switches });
+      }, { ranges: replayRanges, scenario, switches });
+      baseline ??= result.hash;
+      assert.equal(result.hash, baseline, "Replay outputs changed with cache coverage.");
+      console.log(JSON.stringify({ browser: browser.version(), ...result }));
+    }
+  } else for (const run of env.WEB_BENCH_CACHE === "1" ? ["cold", "repeat"] : ["cold"]) {
     const result = await page.evaluate((config) => window.runAnalysis(config), options);
     console.log(JSON.stringify({ run, browser: browser.version(), ...result }));
     if (cold) assert.deepEqual(result.hashes, cold.hashes, "Cached results differ from the cold run.");

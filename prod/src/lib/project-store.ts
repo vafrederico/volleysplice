@@ -25,7 +25,8 @@ import type { CutDraft } from "./cut-draft.ts";
 import type { ScoreSpecialistErrors } from "./score-specialist-state.ts";
 
 const DATABASE_NAME = "volleycut-projects";
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
+const REPLAY_STORE = "replay";
 const PROJECT_STORE = "projects";
 
 export const SELECTED_PROJECT_STORAGE_KEY = "volleycut:selected-project:v1";
@@ -127,6 +128,10 @@ function openProjectDatabase(): Promise<IDBDatabase> {
     const database = request.result;
     if (!database.objectStoreNames.contains(PROJECT_STORE)) {
       database.createObjectStore(PROJECT_STORE, { keyPath: "id" });
+    }
+    if (!database.objectStoreNames.contains(REPLAY_STORE)) {
+      database.createObjectStore(REPLAY_STORE);
+      request.transaction!.objectStore(PROJECT_STORE).createIndex("instanceId", "instanceId");
     }
   });
   return requestResult(request);
@@ -1022,7 +1027,7 @@ export async function putProjectReviewDraft(
 export async function deleteProject(projectIdToDelete: string, expectedInstanceId: string | undefined): Promise<void> {
   const database = await openProjectDatabase();
   try {
-    const transaction = database.transaction(PROJECT_STORE, "readwrite");
+    const transaction = database.transaction([PROJECT_STORE, REPLAY_STORE], "readwrite");
     const complete = transactionComplete(transaction);
     const store = transaction.objectStore(PROJECT_STORE);
     const stored = await requestResult(store.get(projectIdToDelete) as IDBRequest<unknown>);
@@ -1031,9 +1036,40 @@ export async function deleteProject(projectIdToDelete: string, expectedInstanceI
       throw new ProjectSourceConflictError(validProject(stored) ? stored : null,
         "This project instance is unavailable or changed. Reopen it before deleting.");
     }
+    for (const key of replayKeys) transaction.objectStore(REPLAY_STORE).delete([expectedInstanceId, key]);
     store.delete(projectIdToDelete);
     await complete;
   } finally {
     database.close();
   }
+}
+
+// Keep large observations out of project listings and routine draft saves.
+const replayKeys = ["tracking", "result", "names", "actionPlayers"] as const;
+type ReplayKey = typeof replayKeys[number];
+
+export async function readReplay<T>(instance: string, key: ReplayKey): Promise<T | undefined> {
+  const database = await openProjectDatabase();
+  try {
+    const store = database.transaction(REPLAY_STORE).objectStore(REPLAY_STORE);
+    return await requestResult(store.get([instance, key]));
+  } finally { database.close(); }
+}
+
+/** Serialize detector updates and reject late writes after project deletion. */
+export async function updateReplay<T>(instance: string, key: ReplayKey,
+  update: (previous: T | undefined) => T): Promise<void> {
+  const database = await openProjectDatabase();
+  try {
+    const tx = database.transaction([PROJECT_STORE, REPLAY_STORE], "readwrite");
+    const complete = transactionComplete(tx);
+    const store = tx.objectStore(REPLAY_STORE);
+    const live = tx.objectStore(PROJECT_STORE).index("instanceId").getKey(instance);
+    const current = store.get([instance, key]);
+    current.onsuccess = () => {
+      if (live.result !== undefined) store.put(update(current.result), [instance, key]);
+    };
+    await complete;
+    if (live.result === undefined) throw new Error("This project is no longer available.");
+  } finally { database.close(); }
 }

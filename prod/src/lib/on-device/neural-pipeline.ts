@@ -13,6 +13,7 @@ import { parseNeuralManifest, parseNeuralConfig, verifiedAsset, type NeuralRally
 import { neuralEmbeddingCacheKey, readNeuralEmbeddings, writeNeuralEmbeddings, type EmbeddingSequence } from "./neural-cache";
 import { NeuralWorkerClient } from "./neural-worker-client";
 import { rememberServingEmbeddings } from "./neural-serving-context";
+import { saveTracking } from "./tracking-cache";
 import { PlayerScan, supportsPlayers } from "./tracking-samples";
 import type { LocalFeatureSource } from "./feature-cache";
 import type { OnDeviceRuntimeVariant } from "./runtime-variants";
@@ -118,7 +119,13 @@ export async function analyzeNeuralMedia(media: OpenedMedia, roi: NormalizedRoi,
       neuralScores: { modelId: bundle.id, heads: ["live", "serve", "end", "keep"],
         timestamps: new Float64Array(sequence.times), probabilities: result.probabilities } };
     rememberServingEmbeddings(output, result.embedding);
-    await players?.remember(output.intervals);
+    const scan = await players?.remember(output.intervals);
+    // With no rally candidates, the score stages will never consume the scan.
+    // Keep it for manually added rallies too.
+    if (!intervals.length && scan && scoring?.projectInstance) {
+      await saveTracking(scoring.projectInstance, window, scan.people, new Map())
+        .catch(error => console.warn("Could not retain player detections.", error));
+    }
     progress({ stage: "complete", completed: duration, total: duration, detail: `${intervals.length} rallies ready - ${bundle.label}` });
     return output;
   } finally { players?.dispose(); worker.dispose(); }

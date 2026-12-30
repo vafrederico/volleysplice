@@ -1150,7 +1150,7 @@ function WebApp() {
         servingSide: stages.includes("servingSide") ? { analysis, onProgress: progress("servingSide") } : undefined,
         sideSwitch: stages.includes("sideSwitch") ? { analysis: { ...analysis,
           productionComponents: analysis.productionComponents!, productionStateOutputs: analysis.productionStateOutputs! }, onProgress: progress("sideSwitch") } : undefined,
-      }, { signal: abort.signal, onOutput: acceptOutput, analysisWindow: project.analysisWindow });
+      }, { projectInstance: project.instanceId, signal: abort.signal, onOutput: acceptOutput, analysisWindow: project.analysisWindow });
       await acceptOutput(output);
       if (missingScoreStages(currentProject()!).some((key) => stages.includes(key))) {
         throw new Error("Score predictions were not returned. Retry score markers.");
@@ -1283,7 +1283,7 @@ function WebApp() {
           detailedProfiling: false,
           rallyModel: isRallyModelSelection(running.rallyModel) ? running.rallyModel : DEFAULT_RALLY_MODEL,
           scoreTracking: running.servingSideEnabled === false && !sideSwitchEnabled
-            ? undefined : { switches: sideSwitchEnabled },
+            ? undefined : { switches: sideSwitchEnabled, projectInstance: running.instanceId },
           signal: abort.signal,
           decodeStrategy: DEFAULT_VIDEO_DECODE_STRATEGY,
           reductionKernel: DEFAULT_FEATURE_REDUCTION_KERNEL,

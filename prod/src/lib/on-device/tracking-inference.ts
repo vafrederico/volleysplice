@@ -1,3 +1,4 @@
+import { saveTracking } from "./tracking-cache";
 import manifest from "../../../../models/serving-side/joint-v1/manifest.json" with { type: "json" };
 import { normalizeAnalysisWindow, type AnalysisWindow } from "./analysis-window";
 import { JOINT_SERVING_COLUMNS, jointBallTicks, predictJointServing } from "./joint-serving-model";
@@ -37,7 +38,7 @@ export function playerSwitchOutput(people: PlayerObservation[], ranges: OnDevice
 
 /** A missing stage retries through its earlier model. Reviews and empty switch lists are complete outputs. */
 export async function inferTracking(media: OpenedMedia, roi: NormalizedRoi,
-  request: ScoreSpecialistInferenceRequest, bounds?: AnalysisWindow, signal?: AbortSignal) {
+  request: ScoreSpecialistInferenceRequest, bounds?: AnalysisWindow, signal?: AbortSignal, projectInstance?: string) {
   const output: ScoreSpecialistInferenceOutput = {};
   if (!supportsPlayers(media, roi)) return output;
   const window = normalizeAnalysisWindow(bounds, media.info.duration);
@@ -59,10 +60,17 @@ export async function inferTracking(media: OpenedMedia, roi: NormalizedRoi,
       console.warn("Player comparison unavailable, using the earlier switch model.", error);
     }
   }
-  if (!serving || !intervals.length) return output;
+  const remember = async (peaks = new Map<number, Float32Array>()) => {
+    if (projectInstance && !signal?.aborted) {
+      await saveTracking(projectInstance, window, evidence.people, peaks)
+        .catch(error => console.warn("Could not retain tracking observations.", error));
+    }
+  };
+  if (!serving || !intervals.length) { await remember(); return output; }
   const times = serving.analysis.times ?? serving.analysis.inferenceTimes;
   const heads = serving.analysis.productionServeOutputs;
-  if (!times || !heads) return output;
+  if (!times || !heads) { await remember(); return output; }
+  let observations: Map<number, Float32Array> | undefined;
   try {
     const starts = intervals.map(r => r.start);
     const ticks = jointBallTicks(starts, window.start, window.end);
@@ -71,6 +79,7 @@ export async function inferTracking(media: OpenedMedia, roi: NormalizedRoi,
     const [primary, fallback] = await Promise.all([load(manifest.files.primary), load(manifest.files.fallback)]);
     const peaks = await ballEvidence(media, ticks, window, (completed, total) =>
       serving.onProgress?.({ stage: "frames", completed, total, detail: "Tracking the ball near serves" }), signal);
+    observations = peaks;
     check();
     const prediction = predictJointServing({ ...evidence, ...window, starts, peaks, primary, fallback, checkCancelled: check });
     const candidates = intervals.map((interval, i) => gatedServingDecision(interval, times,
@@ -87,5 +96,6 @@ export async function inferTracking(media: OpenedMedia, roi: NormalizedRoi,
     check();
     console.warn("Ball tracking unavailable, using the previous serving model.", error);
   }
+  await remember(observations);
   return output;
 }

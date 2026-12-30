@@ -1,0 +1,27 @@
+{
+  "center.onnx": {
+    "sha256": "7a82effc7d48c9020e7e5bb9d890915962ca493642db4e49b2422455ca928def",
+    "name": "center.onnx",
+    "sizeBytes": 5960940
+  },
+  "check.onnx": {
+    "sha256": "60569df268505ca91fb2159e9ed71f7174fcd00cc0c4a3c7686f1213c332b331",
+    "name": "check.onnx",
+    "sizeBytes": 157162
+  },
+  "motion.onnx": {
+    "sha256": "8ad58a893cffba9e9a327529444afcefa1fcfc20a6eac862afec7981bbb94854",
+    "name": "motion.onnx",
+    "sizeBytes": 87302
+  },
+  "team.onnx": {
+    "sha256": "f8004cd2179ac8a6821672f318f93f9d575fd7e94d9b20974ccaaf5fa13687c4",
+    "name": "team.onnx",
+    "sizeBytes": 1771534
+  },
+  "wide.onnx": {
+    "sha256": "02490f3ee7094524c76e58570f80d7ca870b83827c9594ca74e9b752061d9a81",
+    "name": "wide.onnx",
+    "sizeBytes": 6021420
+  }
+}

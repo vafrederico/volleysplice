@@ -47,6 +47,7 @@ export async function inferScoreSpecialists(
   options: {
     signal?: AbortSignal;
     analysisWindow?: AnalysisWindow;
+    projectInstance?: string;
     /** Save each completed stage before another stage can fail. */
     onOutput?: (output: ScoreSpecialistInferenceOutput) => void | Promise<void>;
   } = {},
@@ -69,7 +70,7 @@ export async function inferScoreSpecialists(
   let output: ScoreSpecialistInferenceOutput = {};
   try {
     const { inferTracking } = await awaitWithAbort(import("./tracking-inference.ts"), options.signal);
-    output = await inferTracking(media, roi, request, options.analysisWindow, options.signal);
+    output = await inferTracking(media, roi, request, options.analysisWindow, options.signal, options.projectInstance);
   } catch (error) {
     check();
     console.warn("Player sampling unavailable, using the previous score models.", error);

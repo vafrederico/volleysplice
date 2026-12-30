@@ -45,11 +45,108 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
 - **Score display & burn-in:** Score tracking is enabled by default per project. Ignored, disabled, and suppressed rallies are filtered out of the score without modifying stored model output. **Preview score on video** toggles the editor preview overlay; **Render score on final video** (default on when score tracking is enabled, including for older drafts) composites the Team 1 / Team 2 scoreboard onto the top-left of every exported MP4 frame through a reusable canvas using the same decode/AVC encode pipeline.
 
+## Match Insights
+
+**Beta.** Results depend on how well the tracker can distinguish individual
+players. Larger teams, poor lighting and overlapping players make this harder.
+See the [models](../MODELS.md#match-insights-models),
+[features](../FEATURE_PIPELINE.md#match-insights-features) and
+[architecture](../MODEL_ARCHITECTURE.md#match-insights-architecture)
+for the web implementation.
+
+Expand **Match Insights** below the controls in **Rallies** or above
+**Current rally** in **Editor**. Both views share the same results. Finish any
+pending rally and serving-side decisions in **Rallies** and keep at least one
+rally. Then choose **Generate match insights**. Processing runs locally and
+can take several minutes depending on your device’s speed. Review
+the estimated contacts, select an action or a timeline mark to seek, or select
+a statistics count repeatedly to cycle through its plays with two seconds of
+lead-in. Set traces accumulate up to the playhead. Their filters use the
+setter's physical side at contact and the immediately following attack, if any.
+
+The project supplies the kept rally cores, serve decisions, replays and court
+changes. Ignored and suppressed footage, export padding and joined gaps do not
+add attempts. A replayed rally stays visible in the action list but contributes
+no statistics. A missing serve or a score reset cannot award an inferred point.
+The statistics use the same outcome rules as the Rally Replay viewer.
+For projects with multiple sets or matches, choose a set, a whole match
+or all matches under **Statistics**. The selection applies to all four
+tabs and their play shortcuts. The action list, overlays and timelines
+continue to show the full game.
+
+Under **Player names**, name the roster for a match or override a name for
+one set. Clear a set override to use the match default again. The tracker
+aims to keep letters stable across sets. Each new match starts a fresh roster.
+Combined statistics link players by name, ignoring case and extra spaces.
+Unnamed players and duplicate names within a set stay separate. Give
+different players distinct names. Selecting an action or statistic from
+**All checked** opens its rally and timeline.
+
+Match Insights runs in a dedicated browser worker using TypeScript, the
+shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
+server inference or media upload is required. Replay adds about 14 MB of
+model weights. The ball model is shared with serving-side analysis.
+
+In the static build, starting Match Insights checks for verified offline files.
+If any are missing, confirm the download of models and dependencies (about
+100 MB for a fresh install). Canceling or failing verification stops the run.
+Regular rally analysis does not trigger this download. Reopen the same URL
+in the same browser and reconnect the local video to work offline. Project
+data and videos are excluded from the offline download.
+
+The progress panel lists the steps in execution order. Speed is the selected
+game duration covered by a step divided by its elapsed time. ETA is the
+remaining time for that step, estimated after enough work has completed.
+Setup and storage have no video speed. Cached and skipped steps are labeled.
+
+Match Insights reuses compatible 10 Hz ball peaks from the main pass. It builds
+its roster from Replay's own 10 Hz pose detections and appearance descriptors.
+The 2 Hz serving-side player scan stays separate. Choose a team size to override
+the estimated count. The worker selects a clear lineup, applies the reviewed
+side changes and uses Replay's identity tracker to collect additional unambiguous
+examples. Both automatic and supplied rosters feed the same feature and scoring
+code. Sixes requires another video pass for the roster-dependent far-court crop.
+Older results remain available until **Update player tracking** succeeds.
+Recheck saved names because the new run can assign different letters.
+On FP16 WebGPU, each batched pose model call uses eight frames. A bounded
+queue adjusts how many batches can be in flight based on completed batches
+per second. It starts at two when memory allows. Submissions stay in source
+order so ball triplets span batches. Independent readbacks allow the GPU
+to keep working while the worker processes earlier frames. A failed queue
+can retry with one batch before falling back to WASM. A shader resizes
+the input and selects pose candidates on the GPU. Sixes retains
+single-frame pose inference. Missing ball inputs share the pose video decode.
+Devices without compatible WebGPU use the single-frame WASM path.
+The original Replay decoder uses two 10 Hz pose views, aligned appearance,
+grayscale motion, trajectories and 16 kHz audio. Sixes adds a far-court view.
+Model predictions use the whole match window for temporal context.
+The model clock runs at 30 or 60 fps. For joined recordings, the browser
+uses each source's frame rate and first timestamp to refine contact times. Browser video
+conversion, audio resampling, inference backends and automatic roster anchors
+can change results compared with an offline run with human roster boxes.
+
+Names, tracks, raw contacts and ball observations stay in project-local
+IndexedDB and are removed with the project. Keep/remove, boundary, serving-side
+and replay edits regroup existing observations. Changes to match boundaries,
+court switches, team size or the analysis window require another inference pass. Labels identify
+estimated player tracks and can be wrong when players cross or are occluded.
+In Actions, use the arrow beside a player's name to correct a single contact.
+For serves, choose a player on the reviewed serving side. Undo restores the
+original assignment. Corrections stay with the saved analysis on this device
+and reset when you run a new analysis. Names, corrections and Replay results
+are excluded from regular project exports and feedback files.
+
 ## Testing
 
 - `npm run test:review-persistence` — storage tests and headless real-editor regression tests (score preference save, unmount, reopen, export queue options) using JSDOM and Vite middleware without serving the app or encoding video.
 - `npm run build` — TypeScript check and verified static build (checks serving-head assets, policies, and encoder pairings; `models/serving-side/export-validation.json` records export parity).
 - `npm run test:web` (from repo root) — shared web unit test suite.
+
+For an optional cross-language feature check, activate the local analysis
+environment and run `node scripts/check-replay-features.mjs` from `prod/`.
+This developer test uses the original Python reference on synthetic inputs
+to check all 128 appearance, 88 scene and 199 player channels. The browser
+build and its offline inference worker have no Python dependency.
 
 ### Timing local analysis
 
@@ -65,6 +162,72 @@ In the feature profile, `hdrFrames` counts pictures converted by the pool.
 `hdrWaitMs` measures time waiting for those pictures in presentation order
 and excludes conversion time that overlaps other work.
 Keep inputs and benchmark output outside Git.
+
+### Benchmarking Match Insights
+
+Set `WEB_BENCH_REPLAY_RANGES` to a JSON array of ordered, non-overlapping
+`[start, end]` pairs in source seconds and use the runner above. This mode
+uses Maximum coverage over the full file, substitutes the specified ranges
+before scoring to hold the workload fixed, and assigns alternating serve sides.
+It compares no tracking cache, normal serving, early appearance extraction,
+switch detection and an additional whole-window pass. Each scenario checks
+fresh, repeated and restored outputs. Hashes must agree across scenarios.
+
+`first.totalMs` includes media opening, observation reads and writes, tracking,
+contact estimates and result storage. `repeat` reruns with cached observations.
+`restoreMs` reads the completed result. `decodeWaitMs` measures time waiting
+for samples and excludes decoding that overlaps other work. `preprocessMs`
+covers drawing, readback, resizing and pixel conversion. Worker times are
+summed across concurrent workers and overlap those stages. Use `wallMs` for
+elapsed time. The whole-window scenario runs after the main pass and measures
+the cost of a separate precomputation, without sharing a video decoder.
+
+The stage breakdown includes runtime startup, audio decoding and the
+release decoder's feature and scoring functions. In the optimized run
+`pose.wallMs` covers the shared 10 Hz video pass. It overlaps video decoding
+with GPU work. `batches` records the queue limits selected during the pass.
+`peakBatches` is the highest number actually in flight. `queueWaitMs`
+measures time the frame producer spent waiting for space in the queue.
+`pose.workerInferenceMs` sums elapsed times for both views, including GPU
+preparation and candidate readback. `ball.workerInferenceMs` measures missing triplets
+within the same pass. `stages.postprocessMs` covers pose decoding, crops and
+grayscale features. Nested times overlap. The repeat benchmark forces
+model inference again to measure its cost, while the editor restores a saved
+result directly.
+
+To compare tracking concurrency on a local video, set `WEB_BENCH_INPUT`
+and `WEB_BENCH_REPLAY_DEPTHS=1,2,3,4,6,8,auto`. Optionally set
+`WEB_BENCH_END` to limit each run to the same prefix. The first run uses
+one batch and waits for each readback. Every later run must match its
+model input tensors, roster, player tracks, ball peaks and raw contacts
+byte for byte. These checks require WebGPU and fail on a fallback. Use
+`pose.wallMs` and `totalMs` for comparisons. With concurrent work the sum
+of individual inference latencies can exceed wall time.
+
+Set `WEB_BENCH_REPLAY_SERIAL=1` for the separate WASM ball pass and original
+single-frame pose path in reference mode. Set `WEB_BENCH_REPLAY_COMPARE_BALL=1`
+to compare against the separate ball pass after the timed run. Track hashes
+cover the entire returned player track array.
+
+For a reference comparison, set `VOLLEYCUT_REPLAY_LEDGER` and
+`WEB_BENCH_REPLAY_KEY` instead of the input and range variables. This uses
+the reference roster and reports one-to-one action and actor matches at the
+exact frame and within 200 ms, over both the full stream and the labeled
+half-open intervals. No reference predictions are sent to the inference worker.
+
+Add `WEB_BENCH_REPLAY_AUTOMATIC=1` to withhold player counts, identities and
+anchor boxes. The browser receives the reference clock and side-switch times.
+Set `WEB_BENCH_REPLAY_PROJECT` to a matching full-video feedback file to score
+on its kept rally cores. This only changes scoring boundaries. Use a project
+with the same court switches as the reference. The comparison scores raw
+contacts before editor serve and redo rules.
+
+For identity scoring, match unique measured reference boxes at IoU of at
+least 0.75, excluding competing overlaps above 0.5. A single one-to-one
+letter mapping maximizes agreement across all scored rallies. Report
+`consistent / matched` alongside `matched / measured` to expose missing tracks.
+A switch requires two adjacent runs of at least five samples each on the
+same browser track within one rally. Each affected track counts separately.
 
 ## Run locally
 
@@ -142,6 +305,11 @@ Because Cloudflare Custom Domains don't support wildcards, subdomains rely on a 
 This originless placeholder routes undefined subdomains like `www.volleysplice.com` and `app.volleysplice.com` straight to static assets. Explicit DNS records take precedence and must be proxied if you want the Worker route to serve them. Free Universal SSL covers the apex and first-level subdomains (deeper names like `one.two.volleysplice.com` need separate TLS). Each hostname has isolated browser storage, so stick to `https://volleysplice.com`. See [wildcard DNS records](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/), [Worker routes](https://developers.cloudflare.com/workers/configuration/routing/routes/), [static asset billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [SPA routing](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/), and [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)—this setup runs on Cloudflare's free tier with no `run_worker_first`, Workers Cache, R2, or build minutes.
 
 ## Docker
+
+Set `VOLLEYCUT_APP_HOST` to the public hostname without the scheme or path.
+Compose builds from the repository root so the model files, shared viewer
+logic and license files are available to the builder. The Dockerfile-specific
+ignore file limits the build context to the public app inputs.
 
 ```sh
 docker compose config --quiet

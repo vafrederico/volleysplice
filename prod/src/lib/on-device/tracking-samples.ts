@@ -1,3 +1,4 @@
+import type { DetectorProfile } from "./replay-profile";
 import { runtimeAssetUrl } from "../runtime-assets";
 import { awaitWithAbort } from "./abortable";
 import type { AnalysisWindow } from "./analysis-window";
@@ -45,7 +46,7 @@ export class PlayerScan {
   readonly times: Float64Array;
 
   constructor(media: OpenedMedia, window: AnalysisWindow, private readonly appearance: boolean,
-    private readonly signal?: AbortSignal) {
+    private readonly signal?: AbortSignal, private readonly profile?: DetectorProfile) {
     this.times = neuralEmbeddingTimes(media.info.duration, window.start, window.end);
     this.worker = new NeuralWorkerClient(signal);
     this.cv = appearance ? awaitWithAbort(loadOpenCv(), signal) : undefined;
@@ -64,9 +65,16 @@ export class PlayerScan {
     }
     const result = this.worker.request({ type: "detect", root: this.root, kind: "player", bgr },
       "detection", this.appearance ? [] : [bgr.buffer]);
-    const job = result.then(async ({ values }) => {
+    const job = result.then(async ({ values, setupMs, inferenceMs }) => {
       const cv = await this.cv;
+      const start = performance.now();
       this.people.push(...decodePlayers(values, time, this.appearance ? bgr : undefined, cv));
+      if (this.profile) {
+        this.profile.jobs++;
+        this.profile.workerSetupMs += setupMs;
+        this.profile.workerInferenceMs += inferenceMs;
+        this.profile.appearanceMs += performance.now() - start;
+      }
     }).catch(() => { this.failed = true; });
     this.pending.push(job);
     if (this.pending.length >= 4) await this.pending.shift();
@@ -81,7 +89,9 @@ export class PlayerScan {
   }
 
   async remember(intervals: object) {
-    players.set(intervals, await this.finish() ?? null);
+    const evidence = await this.finish();
+    players.set(intervals, evidence ?? null);
+    return evidence;
   }
 
   dispose() { this.worker.dispose(); }
@@ -89,16 +99,32 @@ export class PlayerScan {
 
 type Progress = (done: number, total: number) => void;
 
+function toBgr(data: Uint8ClampedArray) {
+  const bgr = new Uint8Array(data.length / 4 * 3);
+  for (let p = 0, q = 0; p < data.length; p += 4) {
+    bgr[q++] = data[p + 2]; bgr[q++] = data[p + 1]; bgr[q++] = data[p];
+  }
+  return bgr;
+}
+
 /** Decode bounded runs of adjacent targets. Avoid reading through long inactive gaps in HEVC. */
-async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWindow, ball: boolean,
-  consume: (bgr: Uint8Array, i: number) => Promise<void>, progress: Progress, signal?: AbortSignal) {
-  const width = ball ? 512 : media.info.width, height = ball ? 288 : media.info.height;
+export async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWindow, ball: boolean | 'pose',
+  consume: (bgr: Uint8Array, i: number, small?: Uint8Array) => Promise<void>, progress: Progress,
+  signal?: AbortSignal, profile?: DetectorProfile, needBall?: ReadonlySet<number>) {
+  const width = ball === "pose" ? 960 : ball ? 512 : media.info.width;
+  const height = ball === "pose" ? 540 : ball ? 288 : media.info.height;
   const cv = ball ? undefined : await awaitWithAbort(loadOpenCv(), signal);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   if (!ctx) throw new Error("No frame conversion available.");
+  // Draw the same decoded frame to both sizes. Resizing the 960-wide pose input
+  // instead would change the ball model's input for higher-resolution sources.
+  const small = needBall?.size ? document.createElement("canvas") : undefined;
+  if (small) { small.width = 512; small.height = 288; }
+  const ballCtx = small?.getContext("2d", { alpha: false, willReadFrequently: true });
+  if (small && !ballCtx) throw new Error("No ball frame conversion available.");
   const hdr = await createHdrFramePool(media, signal);
   try {
     for (let first = 0; first < times.length;) {
@@ -109,7 +135,13 @@ async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWi
       const limit = Math.min(window.end, targets[targets.length - 1] + (ball ? .1 : .5));
       const samples = nearestSamplesAtTimestampsFromSequentialPass(sink, targets, () => signal?.throwIfAborted(), limit, hdr);
       let i = first;
+      let waiting = performance.now();
       for await (const sample of samples) {
+        const received = performance.now();
+        if (profile) {
+          profile.frames++;
+          profile.decodeWaitMs += received - waiting;
+        }
         if (!sample) throw new Error("A player or ball frame was unavailable.");
         try {
           signal?.throwIfAborted();
@@ -128,15 +160,18 @@ async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWi
               bgr = copyPlayerCrop(dest.data);
             } finally { src.delete(); dest.delete(); }
           } else {
-            const data = image.data;
-            bgr = new Uint8Array(data.length / 4 * 3);
-            for (let p = 0, q = 0; p < data.length; p += 4) {
-              bgr[q++] = data[p + 2]; bgr[q++] = data[p + 1]; bgr[q++] = data[p];
-            }
+            bgr = toBgr(image.data);
           }
-          await consume(bgr, i++);
+          let ballFrame;
+          if (ballCtx && needBall?.has(i)) {
+            sample.draw(ballCtx, 0, 0, 512, 288);
+            ballFrame = toBgr(ballCtx.getImageData(0, 0, 512, 288).data);
+          }
+          if (profile) profile.preprocessMs += performance.now() - received;
+          await consume(bgr, i++, ballFrame);
           if (i % 12 === 0 || i === times.length) progress(i, times.length);
         } finally { sample.close(); }
+        waiting = performance.now();
       }
       if (i !== end) throw new Error("Incomplete tracking sample plan.");
       first = end;
@@ -145,7 +180,7 @@ async function sampleBgr(media: OpenedMedia, times: number[], window: AnalysisWi
 }
 
 export async function playerEvidence(media: OpenedMedia, intervals: object, window: AnalysisWindow,
-  appearance: boolean, progress: Progress, signal?: AbortSignal) {
+  appearance: boolean, progress: Progress, signal?: AbortSignal, profile?: DetectorProfile) {
   const shared = players.get(intervals);
   players.delete(intervals);
   // A failed detector or a recording with no player evidence should fall
@@ -153,15 +188,15 @@ export async function playerEvidence(media: OpenedMedia, intervals: object, wind
   if (shared === null) return;
   if (shared && (!appearance || shared.appearance) && shared.gridStart === Math.floor(window.start * 2) / 2 &&
       shared.sampleCount === Math.ceil(window.end * 2 - 1e-9) - Math.floor(window.start * 2)) return shared;
-  const scan = new PlayerScan(media, window, appearance, signal);
+  const scan = new PlayerScan(media, window, appearance, signal, profile);
   try {
-    await sampleBgr(media, Array.from(scan.times), window, false, (bgr, i) => scan.add(scan.times[i], bgr), progress, signal);
+    await sampleBgr(media, Array.from(scan.times), window, false, (bgr, i) => scan.add(scan.times[i], bgr), progress, signal, profile);
     return await scan.finish();
   } finally { scan.dispose(); }
 }
 
 export async function ballEvidence(media: OpenedMedia, ticks: number[], window: AnalysisWindow, progress: Progress,
-  signal?: AbortSignal) {
+  signal?: AbortSignal, cached?: ReadonlyMap<number, Float32Array>, profile?: DetectorProfile) {
   const root = trackingRoot();
   const peaks = new Map<number, Float32Array>();
   const pending: Promise<void>[] = [];
@@ -178,16 +213,24 @@ export async function ballEvidence(media: OpenedMedia, ticks: number[], window: 
       if (ticks[i] !== ticks[i - 1] + 1) frames.length = 0;
       frames.push(bgr);
       if (frames.length < 3) return;
+      if (cached?.has(ticks[i - 1])) { frames.shift(); return; }
       const images = new Uint8Array(3 * bgr.length);
       for (let j = 0; j < 3; j++) images.set(frames[j], j * bgr.length);
       frames.shift();
       const worker = workers[submitted++ % workers.length];
       const job = worker.request({ type: "detect", root, kind: "ball", bgr: images }, "detection", [images.buffer])
-        .then(({ values }) => { peaks.set(ticks[i - 1], values); });
+        .then(({ values, setupMs, inferenceMs }) => {
+          peaks.set(ticks[i - 1], values);
+          if (profile) {
+            profile.jobs++;
+            profile.workerSetupMs += setupMs;
+            profile.workerInferenceMs += inferenceMs;
+          }
+        });
       void job.catch(() => {});
       pending.push(job);
       if (pending.length >= 3 * count) await pending.shift();
-    }, progress, signal);
+    }, progress, signal, profile);
     await Promise.all(pending);
     if (!peaks.size) throw new Error("No valid ball triplets.");
     return peaks;

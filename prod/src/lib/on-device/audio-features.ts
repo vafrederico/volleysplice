@@ -164,7 +164,9 @@ export class AudioAccumulator {
     bandPower: BAND_BOUNDS.map(() => []),
   };
 
-  constructor(wasmResampler: StreamingAudioResampler | null = null) {
+  private readonly pcm?: Float32Array;
+  constructor(wasmResampler: StreamingAudioResampler | null = null, pcm?: Float32Array) {
+    this.pcm = pcm;
     this.wasmResampler = wasmResampler;
   }
 
@@ -328,7 +330,9 @@ export class AudioAccumulator {
     for (const sample of samples) this.pushOutput(sample / 32768);
   }
 
+  private position = 0;
   private pushOutput(value: number): void {
+    if (this.pcm) { this.pcm[this.position++] = value; return; }
     this.outputFrame.push(value);
     if (this.outputFrame.length === FRAME_SAMPLES) {
       this.processFrame(this.outputFrame);

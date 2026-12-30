@@ -4,6 +4,7 @@ VolleySplice runs neural rally detection, temporal decoding, serving-side classi
 
 - Feature formulas and profiles: [`FEATURE_PIPELINE.md`](FEATURE_PIPELINE.md)
 - Trained artifacts, datasets, hashes, and lineage: [`MODELS.md`](MODELS.md)
+- Optional web analysis after review: [Match Insights architecture](#match-insights-architecture)
 
 Editor UI, project storage, playback, decoding, and MP4 export live in the client READMEs (`prod/README.md`, `android/README.md`, `ios/README.md`).
 
@@ -432,6 +433,104 @@ Code pointers:
 - Web orchestration & specialists: [`production-inference.ts`](prod/src/lib/on-device/production-inference.ts), [`App.tsx`](prod/src/App.tsx), [`score-specialists.ts`](prod/src/lib/on-device/score-specialists.ts), [`specialist-frame-sampling.ts`](prod/src/lib/on-device/specialist-frame-sampling.ts), [`side-switch-model.ts`](prod/src/lib/on-device/side-switch-model.ts), [`side-switch.ts`](prod/src/lib/on-device/side-switch.ts)
 - Web scoring & export: [`score-tracking.ts`](prod/src/lib/score-tracking.ts), [`score-overlay.ts`](prod/src/lib/score-overlay.ts), [`export.ts`](prod/src/lib/on-device/export.ts)
 - Native clients: [`AnalysisEngine.java`](android/app/src/main/java/com/volleycut/nativeanalysis/AnalysisEngine.java), [`android/README.md`](android/README.md), [`ios/README.md`](ios/README.md) (check the native READMEs and [`MODELS.md`](MODELS.md) for current native serving integration status)
+
+## Match Insights architecture
+
+**Web beta.** Users can generate Match Insights in Rallies or Editor once
+they have resolved all rally and serving-side decisions and kept at least
+one rally. Skipping this step leaves the normal cutting, scoring and export
+workflow unchanged. The [model registry](MODELS.md#match-insights-models)
+lists the weights. The [feature contract](FEATURE_PIPELINE.md#match-insights-features)
+defines the channel order, normalization and shared cache.
+
+```text
+Source media + match boundaries + reviewed changes of ends
+  ├─ 10 Hz pose views → appearance → roster → player tracks
+  ├─ grayscale motion and trajectories + 16 kHz audio
+  └─ cached and missing ball detections ────────────────┐
+                                                       │
+Tracks + scene + player features + court membership     │
+  → team graph → sequence and actor refinement          │
+  → contact timing and reception checks ←───────────────┘
+  → saved predictions, roster, tracks and ball peaks
+
+Saved predictions + reviewed rally cores, serves and replays
+  → action corrections → outcomes → named statistics and timeline markers
+```
+
+### Match boundaries and player identity
+
+The [review planner](prod/src/designs/taste/replay-model.ts) resolves score
+changes and side switches to a near-team schedule. A new match starts a
+fresh roster and temporal context. When a recording starts a new match,
+tracking starts at the recording cut even if the scoring marker is attached
+to its first rally. A set in the same match keeps the roster.
+
+The [automatic roster](prod/src/lib/on-device/replay-core/roster.ts)
+estimates two, three, four or six players per team from persistent detections,
+or uses the user's team size. It seeds letters from a clear lineup ordered by
+court depth and horizontal position, then collects additional confident
+reference boxes. [Identity matching](prod/src/lib/on-device/replay-core/identity.ts)
+uses appearance, geometry and links between detections in both time directions.
+Changing ends breaks motion links while retaining the player's appearance
+examples. A letter is an estimate within the match. Similar clothing, poor
+lighting, crowded views and occlusion can cause identity swaps.
+
+### Contact inference and decoding
+
+1. The [worker](prod/src/lib/on-device/replay-worker.ts) prepares the scene
+   and per-player tensors for each identity hypothesis. The team graph
+   scores chunks of 1,024 ticks with up to 96 context ticks on either side.
+   Only the central predictions are retained. Primary contacts and blocks
+   have independent timing and actor outputs so an attack and an opposing
+   block can share a frame.
+2. **Doubles, triples and fours** use one assignment. The [sequence decoder](prod/src/lib/on-device/replay-core/sequence.ts)
+   selects peaks and evaluates action order within segments of consistent
+   court membership. [Exchange rules](prod/src/lib/on-device/replay-core/exchange.ts)
+   refine possessions and combine the learned return score with attack and
+   free-ball probabilities. The motion graph helps reassign actors. The
+   check graph evaluates candidate contacts and additional local peaks.
+3. **Sixes** needs roster anchors to define a third pose crop. Automatic
+   roster selection therefore requires a second video pass, reusing audio
+   features and available ball detections. The worker scores [two identity
+   hypotheses](prod/src/lib/on-device/replay-core/templates.ts) with the same
+   team graph. [Rotation constraints](prod/src/lib/on-device/replay-core/rotation.ts)
+   and [body motion](prod/src/lib/on-device/replay-core/body.ts) refine the
+   combined sequence. This branch skips the motion and check graphs.
+4. Both paths [refine contact timing and receptions](prod/src/lib/on-device/replay-core/finish.ts)
+   using the source clock, track geometry, receive roles and ball evidence.
+   The stored stream identifies the action, estimated actor, time and side.
+
+### Review, statistics and invalidation
+
+[`applyReview`](prod/src/lib/on-device/replay.ts) selects events inside
+kept rally cores. Padding and joined export gaps add no contacts. The
+project supplies serve timestamps and sides. A nearby same-side model serve
+may identify the server, otherwise the serve remains unattributed. Replayed
+rallies stay available for seeking but contribute no attempts or outcomes.
+Only a counted point links the following serve to the previous rally.
+The [shared outcome rules](analysis/contact_viewer/court.mjs) compute set
+pairs, kill rate, serving and passing from these events.
+
+| Project edit | Effect |
+| --- | --- |
+| Keep/remove, rally trim, corrected serve time or serving side, redo | Reapply the project review to saved contacts. Resolve any new pending decisions first. |
+| Correct the actor on one contact | Update the action, markers and statistics. Undo restores the model assignment. A new run resets contact corrections. |
+| Name a player or change the statistics scope | Update presentation and aggregation. A set override takes precedence over the match name. Across sets or matches, only unambiguous matching names combine, ignoring case and extra spaces. Unnamed players remain separate. |
+| Change the game window, match partition, roster size or effective court-side schedule | Regenerate predictions. These inputs change the observation window, roster or side mask. Check names again if player letters change. |
+
+### Browser execution
+
+The [inference coordinator](prod/src/lib/on-device/replay-inference.ts)
+uses a dedicated browser worker, TypeScript, OpenCV.js and ONNX Runtime Web.
+An FP16-capable WebGPU adapter can run pose and missing ball inference.
+The batched pose path specializes the two graphs to eight frames and adjusts
+the number of batches in flight. Ordered submission preserves ball triplets
+across batch boundaries. The sixes pass with a known roster uses single-frame
+pose inference. GPU failures can retry at reduced concurrency and fall back
+to WebAssembly. Team, motion and check graphs use FP32 WebAssembly.
+The installed browser models and dependencies support offline operation.
+No Python process, CUDA installation or inference server is required.
 
 ## Design philosophy and limitations
 
