@@ -1,0 +1,85 @@
+.da-panel {
+  flex: none;
+  min-width: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--td-line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.da-panel summary { cursor: pointer; font-weight: 750; }
+.da-panel > summary { font-size: 16px; }
+.da-content { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 10px; }
+.da-content p { margin: 0; font-size: 12px; color: var(--td-muted); line-height: 1.45; }
+.da-content p[role="alert"] { color: var(--td-ink); }
+.da-content progress { width: 100%; accent-color: var(--td-accent); }
+.da-panel label { display: flex; gap: 6px; align-items: center; min-width: 0; font-size: 12px; }
+.da-toggles { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.da-toggles input { margin: 0; accent-color: var(--td-accent); }
+.da-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.da-filters label:only-child { grid-column: 1 / -1; }
+.da-filters label { flex-direction: column; align-items: stretch; }
+.da-panel select, .da-names input, .da-content > button:not(.td-primary-button) {
+  min-width: 0;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-button-radius);
+  background: var(--td-panel);
+  color: var(--td-ink);
+  font: inherit;
+  padding: 6px;
+}
+.da-names label { margin-top: 6px; }
+.da-names input { flex: 1; }
+.da-stats > label { font-weight: 750; justify-content: space-between; }
+.da-scroll, .da-actions { max-height: 200px; overflow: auto; margin: 6px 0; overscroll-behavior: contain; }
+.da-scroll table { width: 100%; border-spacing: 0; text-align: right; font-size: 12px; white-space: nowrap; }
+.da-scroll th, .da-scroll td { padding: 3px; border-bottom: 1px solid var(--td-line); }
+.da-scroll th:first-child { position: sticky; left: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; text-align: left; background: var(--td-panel); }
+.da-scroll thead { position: sticky; top: 0; z-index: 1; background: var(--td-panel); }
+.da-scroll button, .da-actions button { border: 0; background: transparent; color: inherit; font: inherit; padding: 4px; }
+.da-scroll button { min-width: 26px; text-align: right; font-weight: 700; }
+.da-scroll th button { text-decoration: underline dotted; text-underline-offset: 3px; }
+.da-scroll small { display: block; color: var(--td-muted); }
+.da-scroll tfoot { font-weight: bold; }
+.da-actions { position: relative; }
+.da-actions small { display: block; font-size: 11px; color: var(--td-muted); margin: 6px 0; }
+.da-actions button { width: 100%; display: grid; gap: 6px; grid-template-columns: auto auto minmax(0, 1fr) auto; padding: 7px 3px; text-align: left; }
+.da-actions b { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.da-actions button span:last-child { color: var(--td-muted); }
+.da-actions button[aria-current] { background: color-mix(in srgb, var(--td-accent) 24%, var(--td-panel)); }
+.da-scroll button:hover, .da-actions button:hover { background: var(--td-panel-2); }
+.da-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.da-overlay .da-target { pointer-events: auto; cursor: pointer; }
+.da-markers { position: relative; height: 36px; font-size: 10px; }
+.da-markers:empty { display: none; }
+.da-markers button {
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 100%;
+  transform: translateX(-50%);
+  border: 0;
+  color: var(--td-ink);
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+.da-markers button::before { display: block; width: 3px; height: 8px; background: #218980; content: ""; margin: 0 auto; position: absolute; top: 0; left: 3px; }
+.da-markers button[data-side="far"]::before { background: #c18c16; }
+.da-markers span { position: absolute; top: 9px; text-align: center; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.da-markers [aria-current] { z-index: 2; }
+.da-markers [aria-current] span { visibility: visible; color: var(--td-ink); background: var(--td-panel-2); }
+.da-markers small { display: block; overflow: hidden; max-width: 60px; text-overflow: ellipsis; font-size: inherit; font-weight: 500; }
+.da-markers [data-dense]:not([aria-current]) span { visibility: hidden; }
+.da-markers button:is(:hover,:focus-visible) { z-index: 8; }
+.da-markers button:is(:hover,:focus-visible) span { visibility: visible; background: var(--td-panel); }
+.da-markers button:is(:hover,:focus-visible) small { max-width: 112px; }
+.rd-rally-focus .da-markers { font-size: 10px; }
+@media (max-width: 600px) {
+  .da-panel { padding: 14px; }
+  .da-panel select, .da-names input { font-size: 16px; }
+}
+
+.da-offline { font-size: 12px; color: var(--td-muted); line-height: 1.5; }
+.da-offline button { color: inherit; border: 0; padding: 3px 0; background: transparent; font: inherit;
+  text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.da-offline button:disabled { cursor: progress; text-decoration: none; }

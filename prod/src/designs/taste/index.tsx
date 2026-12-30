@@ -26,6 +26,9 @@ import {
   type CutDraft,
   type EditableCut,
 } from "@/lib/cut-draft";
+import { AnalysisProvider, DeepAnalysis, ActionMarkers } from "./DeepAnalysis";
+import { OfflineApp } from "./OfflineApp";
+import { ReplayOverlay } from "./ReplayOverlay";
 import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
 import { timelinesHaveMatchingDuration } from "@/lib/on-device/export-math";
 import { VIDEO_FILE_ACCEPT } from "@/lib/video-file-accept";
@@ -1563,7 +1566,7 @@ function usePrototype(
     chapterCredit, setChapterCredit,
     hasMatches, hasSets, chapterMatchStarts, setChapterMatchStarts, chapterSetStarts, setChapterSetStarts,
     chapterMatchSet, setChapterMatchSet,
-    finalIntervals, workingDraft, effectiveKeptIds, reviewClipIds,
+    finalIntervals, provenance: finalMaterialization.provenance, workingDraft, effectiveKeptIds, reviewClipIds,
     clipReviewTaskIds, preparedScoreOverlay,
     currentPlayingClipId: currentPlayingCut?.id ?? null,
     currentServeMarkerId: currentServeMarker?.id ?? null,
@@ -1837,6 +1840,7 @@ function SourceSetup({ state, intro }: { state: Prototype; intro?: ReactNode }) 
             </label>
           </div>
           <p className="td-privacy-line">The source stays on this device. Saved projects never contain video bytes.</p>
+          <OfflineApp />
         </div>
 
         <div className="td-source-options">
@@ -1991,6 +1995,7 @@ function VideoStage({
   return (
     <section className={`td-video ${minimal ? "is-minimal" : ""} ${desk ? "is-rally-desk" : ""} ${rally ? "is-rally-review" : ""}`} data-tour={desk ? "rd-video" : undefined} aria-label="Current volleyball video review">
       <div className="td-video-picture" data-video={state.playbackAvailable || undefined} data-disconnected={!state.playbackAvailable || undefined}>
+        {state.playbackAvailable && desk && <ReplayOverlay videoRef={videoRef} />}
         {state.playbackAvailable ? (
           <video
             ref={videoRef}
@@ -2183,6 +2188,7 @@ function RallyFocusTimeline({ state, clip }: { state: Prototype; clip: Clip }) {
         <span className="rd-rally-focus-core" data-included={state.effectiveKeptIds.has(clip.id) || undefined} style={position(cut.coreStart, cut.coreEnd)}><small>{clip.origin === "manual" ? "ADDED RALLY" : "RALLY"}</small></span>
         {state.playhead >= start && state.playhead <= end && <span className="rd-rally-focus-playhead" style={{ left: `${timelinePercent(state.playhead - start, windowDuration)}%` }} />}
       </div>
+      <ActionMarkers start={start} end={end} />
       <div className="rd-rally-focus-key"><span>Padding</span><span>Rally core</span><em>Click or drag to seek</em></div>
     </section>
   );
@@ -2975,6 +2981,7 @@ function RallyDeskTimeline({ state }: { state: Prototype }) {
           {state.selected && inRow((state.selected.start + state.selected.end) / 2) && <span className="rw-list-marker" role="img" aria-label="Selected rally location" data-rally-location={state.selected.id} style={{ left: `${timelinePercent((state.selected.start + state.selected.end) / 2 - start, duration)}%` }} />}
           {playheadInRow && <span className="rd-timeline-playhead" style={{ left: `${timelinePercent(state.playhead - start, duration)}%` }} />}
         </div>
+        <ActionMarkers start={start} end={end} />
         <div className="rd-timeline-times"><span>{formatTime(start)}</span><span>{formatTime((start + end) / 2)}</span><span>{formatTime(end)}</span></div>
       </div>
     );
@@ -3173,13 +3180,14 @@ export function RallyDesk({
       </header>
       {state.draftSaveFailed && <p className="rd-storage-alert" role="alert">{state.storageMessage}</p>}
       <ScoreRecoveryNotice state={state} />
+      <AnalysisProvider state={state} review={review}>
       {state.stage === "review" && workspace === "rallies" ? (
         <RallyReviewWorkspace state={state} tourView={tourView} sidebarWidth={layoutPreferences.savedLayout.rallies} onSidebarWidthChange={resizeRalliesSidebar} nextReviewButtonRef={rallyNextReviewButton} renderVideo={range => <VideoStage state={state} rally playbackRange={range} />} renderTimeline={() => <RallyDeskTimeline state={state} />} />
       ) : state.stage === "review" ? (
         <ResizableWorkspace
           {...layoutPreferences}
           ledger={<><RallyDeskEventRail state={state} /><RallyDeskClipRegister state={state} /></>}
-          inspector={<><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
+          inspector={<><DeepAnalysis /><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
           mobileRegister={<RallyDeskClipRegister state={state} />}
         >
           {(videoResize) => <>
@@ -3192,6 +3200,7 @@ export function RallyDesk({
       ) : (
         <div className="rd-shell"><div className="rd-main"><RallyDeskProjectSelector state={state} className="rd-review-project" onDeleteProject={onDeleteProject} /><StandardStage state={state} /></div></div>
       )}
+      </AnalysisProvider>
       <HelpDrawer state={state} />
       {settingsOpen && <RallyDeskSettingsModal state={state} onClose={() => setSettingsOpen(false)} />}
       <RalliesGuidedTour hasRallies={state.clips.length > 0} scoreEnabled={state.scoreEnabled} sourceAvailable={state.playbackAvailable} restartToken={tourRestartToken} onNavigate={navigateTour} onActiveChange={handleTourActive} />

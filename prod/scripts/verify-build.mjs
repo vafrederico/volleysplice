@@ -1,6 +1,7 @@
+import { prepareReplayAssets } from "./prepare-replay-assets.mjs";
 import { verifyNeuralAssets } from "./prepare-neural-assets.mjs";
 import { createHash } from "node:crypto";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +11,7 @@ const buildDirectory = process.env.VOLLEYCUT_PROD_BUILD_DIR
   ? resolve(process.env.VOLLEYCUT_PROD_BUILD_DIR) : resolve(appRoot, "dist");
 
 await verifyNeuralAssets(appRoot, resolve(buildDirectory, "runtime"));
+await prepareReplayAssets(appRoot, resolve(buildDirectory, "runtime"), true);
 if ((await readdir(resolve(buildDirectory, "runtime"))).some(name => name.startsWith("suppression-"))) {
   throw new Error("Retired suppression assets must not ship in the static build.");
 }
@@ -99,6 +101,24 @@ const distEntries = await readdir(resolve(buildDirectory), {
   withFileTypes: true,
 });
 const files = distEntries.filter((entry) => entry.isFile());
+// Keep the existing export worker and scope. Embed the public inventory
+// only in the static build, never in the development server.
+const offline = [];
+for (const entry of files) {
+  const file = resolve(entry.parentPath, entry.name);
+  const name = file.slice(buildDirectory.length + 1).replaceAll("\\", "/");
+  if (!/^(?:assets|runtime|fonts)\//.test(name) &&
+      !["index.html", "app-store-badge.svg", "google-play-badge.png"].includes(name)) continue;
+  offline.push([name, createHash("sha256").update(await readFile(file)).digest("hex")]);
+}
+offline.sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0);
+const version = createHash("sha256").update(JSON.stringify(offline)).digest("hex");
+const script = "volleycut-export-sw.js";
+const baseWorker = await readFile(resolve(appRoot,"public",script), "utf8");
+const extension = await readFile(resolve(appRoot,"scripts/offline-worker.js"), "utf8");
+await writeFile(resolve(buildDirectory,script), baseWorker + "\n" +
+  extension.replace("/* ASSET_MANIFEST */ {}", () => JSON.stringify({ version, files: offline })));
+
 if (files.length > 20_000) {
   throw new Error(`Static build contains ${files.length} files; maximum is 20,000.`);
 }

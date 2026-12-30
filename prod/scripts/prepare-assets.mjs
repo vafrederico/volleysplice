@@ -1,3 +1,4 @@
+import { prepareReplayAssets } from "./prepare-replay-assets.mjs";
 import { prepareNeuralAssets } from "./prepare-neural-assets.mjs";
 import { copyFile, mkdir, readFile, stat, writeFile, cp } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -14,7 +15,7 @@ const runtimeDirectory = resolve(publicDirectory, "runtime");
 const licenseDirectory = resolve(publicDirectory, "licenses");
 if (publicDirectory !== resolve(appRoot, "public")) {
   await mkdir(publicDirectory, { recursive: true });
-  const generated = ["runtime/opencv.js", "runtime/opencv-worker.js", "runtime/rally-models", "runtime/ort", "licenses"]
+  const generated = ["runtime/opencv.js", "runtime/opencv-worker.js", "runtime/rally-models", "runtime/ort", "runtime/replay-v1", "licenses"]
     .map(path => resolve(appRoot, "public", path));
   await cp(resolve(appRoot, "public"), publicDirectory, { recursive: true,
     filter: path => !generated.some(ignored => path === ignored || path.startsWith(`${ignored}/`) || path.startsWith(`${ignored}\\`)),
@@ -93,3 +94,4 @@ await Promise.all([
 ]);
 
 await prepareNeuralAssets(appRoot, publicDirectory);
+await prepareReplayAssets(appRoot, runtimeDirectory);

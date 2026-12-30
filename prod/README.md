@@ -45,6 +45,54 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
 - **Score display & burn-in:** Score tracking is enabled by default per project. Ignored, disabled, and suppressed rallies are filtered out of the score without modifying stored model output. **Preview score on video** toggles the editor preview overlay; **Render score on final video** (default on when score tracking is enabled, including for older drafts) composites the Team 1 / Team 2 scoreboard onto the top-left of every exported MP4 frame through a reusable canvas using the same decode/AVC encode pipeline.
 
+## Deep analysis experiment
+
+Finish the pending rally and serving-side decisions, then open **Editor** and
+choose **Process video** above **Current rally**. This runs locally. Review
+the estimated contacts, select an action or a timeline mark to seek, or select
+a statistics count repeatedly to cycle through its plays with two seconds of
+lead-in. Set traces accumulate up to the playhead. Their filters use the
+setter's physical side at contact and the immediately following attack, if any.
+
+The project supplies the kept rally cores, serve decisions, replays and court
+changes. Ignored and suppressed footage, export padding and joined gaps do not
+add attempts. A replayed rally stays visible in the action list but contributes
+no statistics. A missing serve or a score reset cannot award an inferred point.
+The statistics use the same outcome rules as the Rally Replay viewer.
+
+Deep analysis runs in a dedicated browser worker using TypeScript, the
+shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
+server inference or media upload is required. Replay adds about 14 MB of
+model weights. The ball model is shared with serving-side analysis.
+
+In the static build, choose **Save app and models offline** while online and
+wait for confirmation before disconnecting. This stores the public app,
+workers, models and runtimes in browser Cache Storage. Reopen the same URL
+and reconnect the original local video. Repeat after app updates or if the
+browser clears the site's data. The offline download excludes project data
+and videos.
+
+Replay reuses the main 2 Hz player observations and 10 Hz ball peaks. Missing
+appearance descriptors and ball samples are generated on demand. The shared
+player scan seeds a sparse roster. Choose a team size to override detection.
+On FP16 WebGPU, doubles and fours batch eight frames at a time. A shader
+resizes the input and selects pose candidates on the GPU. Sixes retains
+single-frame pose inference. Missing ball inputs share the pose video decode.
+Devices without compatible WebGPU use the single-frame WASM path.
+The original Replay decoder uses two 10 Hz pose views, aligned appearance,
+grayscale motion, trajectories and 16 kHz audio. Sixes adds a far-court view.
+Model predictions use the whole analysis window for temporal context.
+The browser approximates the source clock at 30 or 60 fps. Browser video
+conversion, audio resampling, inference backends and automatic roster anchors
+can change results compared with an offline run with human roster boxes.
+
+Names, tracks, raw contacts and ball observations stay in project-local
+IndexedDB and are removed with the project. Keep/remove, boundary, serving-side
+and replay edits regroup existing observations. Changes to court switches, team
+size or the analysis window require another inference pass. Labels identify
+estimated player tracks and can be wrong when players cross or are occluded.
+Names and Replay results are excluded from exports and feedback files.
+
 ## Testing
 
 - `npm run test:review-persistence` — storage tests and headless real-editor regression tests (score preference save, unmount, reopen, export queue options) using JSDOM and Vite middleware without serving the app or encoding video.
@@ -65,6 +113,46 @@ In the feature profile, `hdrFrames` counts pictures converted by the pool.
 `hdrWaitMs` measures time waiting for those pictures in presentation order
 and excludes conversion time that overlaps other work.
 Keep inputs and benchmark output outside Git.
+
+### Benchmarking deep analysis
+
+Set `WEB_BENCH_REPLAY_RANGES` to a JSON array of ordered, non-overlapping
+`[start, end]` pairs in source seconds and use the runner above. This mode
+uses Maximum coverage over the full file, substitutes the specified ranges
+before scoring to hold the workload fixed, and assigns alternating serve sides.
+It compares no tracking cache, normal serving, early appearance extraction,
+switch detection and an additional whole-window pass. Each scenario checks
+fresh, repeated and restored outputs. Hashes must agree across scenarios.
+
+`first.totalMs` includes media opening, observation reads and writes, tracking,
+contact estimates and result storage. `repeat` reruns with cached observations.
+`restoreMs` reads the completed result. `decodeWaitMs` measures time waiting
+for samples and excludes decoding that overlaps other work. `preprocessMs`
+covers drawing, readback, resizing and pixel conversion. Worker times are
+summed across concurrent workers and overlap those stages. Use `wallMs` for
+elapsed time. The whole-window scenario runs after the main pass and measures
+the cost of a separate precomputation, without sharing a video decoder.
+
+The stage breakdown includes runtime startup, audio decoding and the
+release decoder's feature and scoring functions. In the optimized run
+`pose.wallMs` covers the shared 10 Hz video pass. It overlaps video decoding
+with GPU work. `pose.workerInferenceMs` includes both views, GPU preparation
+and candidate readback. `ball.workerInferenceMs` measures missing triplets
+within the same pass. `stages.postprocessMs` covers pose decoding, crops and
+grayscale features. Nested times overlap. The repeat benchmark forces
+model inference again to measure its cost, while the editor restores a saved
+result directly.
+
+Set `WEB_BENCH_REPLAY_SERIAL=1` for the separate WASM ball pass and original
+single-frame pose path in reference mode. Set `WEB_BENCH_REPLAY_COMPARE_BALL=1`
+to compare against the separate ball pass after the timed run. Track hashes
+cover the entire returned player track array.
+
+For a reference comparison, set `VOLLEYCUT_REPLAY_LEDGER` and
+`WEB_BENCH_REPLAY_KEY` instead of the input and range variables. This uses
+the reference roster and reports one-to-one action and actor matches at the
+exact frame and within 200 ms, over both the full stream and the labeled
+half-open intervals. No reference predictions are sent to the inference worker.
 
 ## Run locally
 
@@ -142,6 +230,11 @@ Because Cloudflare Custom Domains don't support wildcards, subdomains rely on a 
 This originless placeholder routes undefined subdomains like `www.volleysplice.com` and `app.volleysplice.com` straight to static assets. Explicit DNS records take precedence and must be proxied if you want the Worker route to serve them. Free Universal SSL covers the apex and first-level subdomains (deeper names like `one.two.volleysplice.com` need separate TLS). Each hostname has isolated browser storage, so stick to `https://volleysplice.com`. See [wildcard DNS records](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/), [Worker routes](https://developers.cloudflare.com/workers/configuration/routing/routes/), [static asset billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [SPA routing](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/), and [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)—this setup runs on Cloudflare's free tier with no `run_worker_first`, Workers Cache, R2, or build minutes.
 
 ## Docker
+
+Set `VOLLEYCUT_APP_HOST` to the public hostname without the scheme or path.
+Compose builds from the repository root so the model files, shared viewer
+logic and license files are available to the builder. The Dockerfile-specific
+ignore file limits the build context to the public app inputs.
 
 ```sh
 docker compose config --quiet

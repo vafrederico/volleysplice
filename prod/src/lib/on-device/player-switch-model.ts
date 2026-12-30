@@ -83,11 +83,20 @@ export function decodePlayers(output: Float32Array, time: number, bgr?: Uint8Arr
   }));
   if (!bgr || !people.length) return people;
   if (!cv || bgr.length !== WIDTH * HEIGHT * 3) throw new Error("Invalid player appearance input");
+  addAppearance(people, bgr, cv, boxes);
+  return people;
+}
+
+export function addAppearance(people: PlayerObservation[], bgr: Uint8Array, cv: CvRuntime, original?: Box[]) {
   const image = cv.matFromArray(HEIGHT, WIDTH, cv.CV_8UC3, bgr);
   const patch = new cv.Mat(), tiny = new cv.Mat();
   try {
-    for (let i = 0; i < boxes.length; i++) {
-      const { top, bottom, left, right } = boxes[i];
+    for (let i = 0; i < people.length; i++) {
+      const box = people[i];
+      const { top, bottom, left, right } = original?.[i] ?? {
+        top: max(0, box.top / SCALE - SKY), bottom: min(HEIGHT, box.bottom / SCALE - SKY),
+        left: max(0, box.left / SCALE), right: min(WIDTH, box.right / SCALE),
+      };
       const x = floor(left), y = floor(top);
       const roi = image.roi(new cv.Rect(x, y, floor(right) - x, floor(bottom) - y));
       try {
@@ -101,7 +110,6 @@ export function decodePlayers(output: Float32Array, time: number, bgr?: Uint8Arr
     patch.delete();
     image.delete();
   }
-  return people;
 }
 
 const REGIONS = [5, 11, 16, 23];

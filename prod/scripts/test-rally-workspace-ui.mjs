@@ -520,5 +520,48 @@ try {
   assert.equal(button("Not a serve").getAttribute("aria-pressed"), "false");
   await click("Not a serve");
   assert.deepEqual(saved.scoreTracking.serveMarkers, overlap.scoreTracking.serveMarkers.slice(0, 2));
+  window.localStorage.setItem("volleysplice:review-workspace", "editor");
+  async function openAnalysis(draft, key, base = connected) {
+    await act(async () => root.render(React.createElement(RallyDesk, { key,
+      review: { ...base, draft, modelDraft: overlap, draftSeed: adjacent } })));
+    return document.querySelector(".da-panel");
+  }
+  const checked = { ...overlap, reviewedCutIds: adjacent.rallies.map(r => r.id) };
+  assert.equal(await openAnalysis(overlap, "pending"), null);
+  assert.equal(await openAnalysis({ ...checked, scoreTracking: { ...checked.scoreTracking,
+    serveMarkers: [...overlap.scoreTracking.serveMarkers, { id: "orphan", side: "review", timestamp: 55,
+      origin: "manual", ignorePreviousPoint: false }] } }, "pending-serve"), null);
+  const panelReady = await openAnalysis(checked, "reviewed");
+  assert.equal(button("Process video", panelReady).disabled, false);
+  assert.equal(panelReady.nextElementSibling.classList.contains("td-clip-inspector"), true);
+  // Restore a completed analysis with no source attached. A saved name
+  // should reach the action, the statistics matrix and the timeline.
+  const { IDBFactory } = await import("fake-indexeddb");
+  globalThis.indexedDB = new IDBFactory();
+  const store = await server.ssrLoadModule("/src/lib/project-store.ts");
+  const { trackingVersion } = await server.ssrLoadModule("/src/lib/on-device/tracking-cache.ts");
+  const stamp = new Date().toISOString();
+  const { instanceId } = await store.putProject({ schemaVersion: 1, id: review.projectId,
+    source: store.projectSource(connected.sourceFile), createdAt: stamp, updatedAt: stamp,
+    info: { duration: 60, width: 320, height: 240, mimeType: "video/mp4", videoCodec: "avc",
+      canDecodeVideo: true, hasAudio: false, canDecodeAudio: true },
+    roi: { x: 0, y: 0, width: 1, height: 1 }, status: "queued", analysis: null, error: null });
+  const result = { size: 0, key: JSON.stringify([instanceId, trackingVersion, "replay-v1", 0, 0, 60, []]),
+    data: { first: 0, players: ["A","B","C","D"], sides: [[0,["A","B","?1"]]],
+      tracks: new Float32Array(), peaks: new Map(), events: [
+        { f: 12, p: "A", a: "set", side: "near" }, { f: 13, p: "B", a: "attack", side: "near" }] } };
+  await store.updateReplay(instanceId, "result", () => result);
+  await store.updateReplay(instanceId, "names", () => ({ A: "Ari" }));
+  const restoredPanel = await openAnalysis(checked, "restoredPanel", { ...review, projectInstanceId: instanceId });
+  for (let i = 0; i < 20 && !restoredPanel.querySelector(".da-actions"); i++)
+    await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  assert.match(restoredPanel.querySelector(".da-actions").textContent, /SetAri/);
+  assert.match(restoredPanel.querySelector(".da-stats").textContent, /Ari/);
+  assert.ok(document.querySelectorAll('.da-markers button[aria-label*="Ari"]').length >= 1);
+  const trace = [...restoredPanel.querySelectorAll("label")].find(node => node.textContent === "Set traces");
+  await act(async () => trace.querySelector("input").click());
+  assert.equal(restoredPanel.querySelectorAll(".da-filters select").length, 3);
+  const detached = await openAnalysis(checked, "disconnected", review);
+  assert.equal(button("Process video", detached).disabled, true);
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");
 } finally { await act(async () => root.unmount()); dom.window.close(); await server.close(); }

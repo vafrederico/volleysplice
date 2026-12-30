@@ -1,0 +1,42 @@
+import { rallyTrajectory } from "../src/lib/on-device/joint-trajectory.ts";
+import { openLocalMedia } from "../src/lib/on-device/media.ts";
+import { predict } from "../src/lib/on-device/replay-inference.ts";
+import { replayProfile } from "../src/lib/on-device/replay-profile.ts";
+import { ballEvidence } from "../src/lib/on-device/tracking-samples.ts";
+
+export async function benchmarkReplay(file, config, report = () => {}) {
+  const profile = replayProfile();
+  const signal = new AbortController().signal;
+  const start = performance.now();
+  const media = await openLocalMedia(file, { analyzeAudio: false, signal });
+  try {
+    const plan = { start: 0, end: config.count / config.fps };
+    const ticks = Array.from({length: Math.ceil(plan.end * 10)}, (_, i) => i);
+    const peaks = config.serial
+      ? await ballEvidence(media, ticks, plan, (i, n) => report("ball", i / n), signal, undefined, profile.ball)
+      : new Map();
+    if (config.serial) profile.ball.wallMs = performance.now() - start;
+    const { events, tracks } = await predict(media, plan, config, peaks, signal, report, profile);
+    profile.totalMs = performance.now() - start;
+    const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
+      byte => byte.toString(16).padStart(2, "0")).join("");
+    const ball = new Float32Array(ticks.length * 36);
+    for (const [index, row] of peaks) ball.set(row, index * 36);
+    let comparison;
+    if (config.compareBall) {
+      const old = await ballEvidence(media, ticks, plan, (i,n) => report("verify ball", i/n), signal);
+      const path = map => rallyTrajectory(ticks.map(t => map.get(t)));
+      const a = path(old), b = path(peaks);
+      let changed = 0, maxError = 0;
+      for (const [i,row] of old) {
+        const now = peaks.get(i);
+        for (let j = 0; j < 36; j += 3) {
+          if (row[j] !== now[j] || row[j+1] !== now[j+1]) changed++;
+          else maxError = Math.max(maxError, Math.abs(row[j+2]-now[j+2]));
+        }
+      }
+      comparison = { changed, maxError, changedPath: a.filter((p,i) => p?.x !== b[i]?.x || p?.y !== b[i]?.y).length };
+    }
+    return { events, profile, comparison, tracks: await hash(tracks), peaks: await hash(ball) };
+  } finally { media.input.dispose(); }
+}

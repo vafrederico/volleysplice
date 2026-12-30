@@ -78,7 +78,7 @@ type ExtractedBrowserFeatures = BaseFeatureSequence & {
 
 export type FeatureExtractionOptions = {
   /** Collect compact player observations during an active scoring job. */
-  scoreTracking?: { switches: boolean };
+  scoreTracking?: { switches: boolean; projectInstance?: string };
   rallyModel?: RallyModelSelection;
   signal?: AbortSignal;
   /** Corrected contract is opt-in until broader model/runtime qualification. */

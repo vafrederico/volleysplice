@@ -1,0 +1,138 @@
+import { AudioAccumulator } from "./audio-features";
+import { LibswresampleWasmResampler } from "./libswresample-wasm";
+import type { OpenedMedia } from "./media";
+import { audioSamples } from "./recording-samples";
+import { sampleBgr, trackingRoot } from "./tracking-samples";
+import { detectorProfile, type ReplayProfile } from "./replay-profile";
+import { missingBallTicks, type Action, type Roster, type ReplayPlan } from "./replay";
+
+type Result = { tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number> };
+
+async function audio(media: OpenedMedia, start: number, end: number, signal: AbortSignal) {
+  const pcm = new Float32Array(Math.ceil((end - start) * 16000));
+  if (!media.audioTrack || !media.info.canDecodeAudio) return pcm;
+  const accumulator = new AudioAccumulator(media.info.channels! <= 2 ? await LibswresampleWasmResampler.create() : null, pcm);
+  try {
+    for await (const sample of audioSamples(media, start, end)) {
+      try {
+        signal.throwIfAborted();
+        accumulator.push(sample, -start);
+      } finally { sample.close(); }
+    }
+    accumulator.finish();
+    return pcm;
+  } catch (error) {
+    accumulator.dispose();
+    throw error;
+  }
+}
+
+class GpuError extends Error {}
+type Config = { roster: Roster; count: number; fps: number; cpu?: boolean; serial?: boolean; ballCpu?: boolean };
+
+export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Config,
+  peaks: Map<number, Float32Array>, signal: AbortSignal, report: (stage: string, progress?: number) => void, profile: ReplayProfile) {
+  const start = performance.now();
+  // Keep partial GPU results out of the cache if this device needs the CPU path.
+  const working = new Map(peaks);
+  try {
+    const result = await predictOnce(media, plan, config, working, signal, report, profile);
+    for (const [tick, values] of working) peaks.set(tick, values);
+    return result;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof GpuError) || config.cpu || config.serial) throw error;
+    console.warn("Replay GPU unavailable, retrying on CPU", error);
+    profile.fallbackMs = performance.now() - start;
+    profile.pose = detectorProfile();
+    profile.ball = detectorProfile();
+    return predictOnce(media, plan, { ...config, cpu: true }, peaks, signal, report, profile);
+  }
+}
+
+async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: Config,
+  peaks: Map<number, Float32Array>, signal: AbortSignal, report: (stage: string, progress?: number) => void, profile: ReplayProfile) {
+  const worker = new Worker(new URL("./replay-worker.ts", import.meta.url), { type: "module" });
+  // Only one request is active. A second batch can decode while the first runs.
+  function request<T>(message: object, transfer: Transferable[] = []) {
+    return new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      worker.onerror = e => { signal.removeEventListener("abort", abort); reject(new Error(e.message || "Replay worker failed")); };
+      worker.onmessage = ({ data }) => {
+        signal.removeEventListener("abort", abort);
+        if (data.error) reject(data.gpuOperation ? new GpuError(data.error) : new Error(data.error));
+        else resolve(data);
+      };
+      worker.postMessage(message, transfer);
+    });
+  }
+  try {
+    report(config.cpu ? "Restarting Rally Replay on CPU" : "Loading Rally Replay");
+    const start = performance.now();
+    const first = Math.round(plan.start * 10);
+    const needBall = new Set(missingBallTicks(plan, peaks).map(t => t-first));
+    const { provider, batch } = await request<{ provider: string; batch: number }>({ type: "init", root: trackingRoot(), config, ball: !!needBall.size });
+    profile.provider = provider;
+    profile.poseBatch = batch;
+    profile.ballProvider = config.serial || config.ballCpu ? "wasm" : needBall.size ? provider : "cached";
+    profile.pose.workerSetupMs = performance.now() - start;
+    report("Analyzing audio");
+    const sound = performance.now();
+    const pcm = await audio(media, plan.start, plan.end, signal);
+    profile.audioDecodeMs = performance.now() - sound;
+    await request<void>({ type: "audio", pcm }, [pcm.buffer]);
+    const n = Math.ceil(config.count / (config.fps / 10));
+    const rows = new Float32Array(n * 36);
+    const times = Array.from({ length: n }, (_, i) => {
+      const peak = peaks.get(first + i);
+      if (peak) rows.set(peak, i * 36);
+      return (first + i) / 10;
+    });
+    const before = performance.now();
+    const stage = "Tracking poses · " + provider.toUpperCase();
+    report(stage, 0);
+    let pending: Promise<void> | undefined;
+    let frames: Uint8Array[] = [];
+    let balls: (Uint8Array | undefined)[] = [];
+    let targets: number[] = [];
+    type Batch = { detections?: Float32Array; elapsed?: number };
+    async function submit(i: number, images: Uint8Array[], small: (Uint8Array | undefined)[], indices: number[]) {
+      const transfer = [...images.map(f => f.buffer), ...small.flatMap(f => f ? [f.buffer] : [])];
+      const result = await request<Batch>({ type: "batch", i, frames: images, small, indices }, transfer);
+      if (result.detections) {
+        profile.ball.workerInferenceMs += result.elapsed!;
+        profile.ball.jobs++;
+        for (const [row, index] of indices.entries()) {
+          const values = result.detections.slice(row*36, row*36+36);
+          rows.set(values, index*36);
+          peaks.set(first + index, values);
+        }
+      }
+    }
+    await sampleBgr(media, times, plan, "pose", async (bgr, i, small) => {
+      frames.push(bgr);
+      balls.push(small);
+      if (small && i >= 2 && !peaks.has(first+i-1)) targets.push(i-1);
+      if (frames.length < batch && i + 1 < n) return;
+      await pending;
+      pending = submit(i+1-frames.length, frames, balls, targets);
+      void pending.catch(() => {});
+      frames = [];
+      balls = [];
+      targets = [];
+    }, (done, total) => report(stage, done / total), signal, profile.pose, needBall);
+    profile.ball.frames += needBall.size;
+    await pending;
+    profile.pose.jobs = Math.ceil(n/batch) * (config.roster.players.length === 12 ? 3 : 2);
+    profile.pose.wallMs = performance.now() - before;
+    report("Identifying contacts");
+    const contacts = performance.now();
+    const result = await request<Result>({ type: "finish", peaks: rows }, [rows.buffer]);
+    profile.contactsMs = performance.now() - contacts;
+    profile.stages = result.timings;
+    profile.pose.workerInferenceMs = result.timings["wide.onnx"] + result.timings["center.onnx"];
+    return result;
+  } finally { worker.terminate(); }
+}

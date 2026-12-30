@@ -1,3 +1,4 @@
+import { loadCv } from "./worker-cv";
 import { VideoSample } from "mediabunny";
 import type * as Ort from "onnxruntime-web";
 import { prepareImage } from "./neural-image";
@@ -29,17 +30,6 @@ function post(value: NeuralWorkerResponse, transfer: Transferable[] = []) { scop
 function finite(values: Float32Array): Float32Array {
   if (!values.every(Number.isFinite)) throw new Error("The neural runtime produced nonfinite values.");
   return values;
-}
-async function loadCv(url: string): Promise<CvRuntime> {
-  await import(/* @vite-ignore */ url);
-  const candidate = (globalThis as unknown as { cv?: CvRuntime & { then?: (callback: () => void) => void } }).cv;
-  if (!candidate) throw new Error("Image preprocessing could not load.");
-  return new Promise(resolve => {
-    const ready = () => resolve(new Proxy(candidate, {
-      get(target, key, receiver) { return key === "then" ? undefined : Reflect.get(target, key, receiver); },
-    }));
-    if (typeof candidate.then === "function") candidate.then(ready); else ready();
-  });
 }
 async function createSession(asset: NeuralBundle["files"]["encoder"]): Promise<Ort.InferenceSession> {
   const bytes = await verifiedAsset(new URL(asset.name, baseUrl).href, asset);
@@ -175,9 +165,11 @@ scope.addEventListener("message", (event: MessageEvent<NeuralWorkerRequest>) => 
   queue = queue.then(async () => {
     try {
       if (request.type === "detect") {
+        const start = performance.now();
         detector ??= await createDetector(request);
+        const ready = performance.now();
         const values = await detector(request);
-        post({ id: request.id, type: "detection", values }, [values.buffer]);
+        post({ id: request.id, type: "detection", values, setupMs: ready - start, inferenceMs: performance.now() - ready }, [values.buffer]);
       } else if (request.type === "initialize") await initialize(request);
       else if (request.type === "frame") await encode(request);
       else if (request.type === "temporal") await temporal(request);

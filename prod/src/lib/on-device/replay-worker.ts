@@ -1,0 +1,229 @@
+import type * as Ort from "onnxruntime-web";
+import { loadCv } from "./worker-cv";
+import { Grid, rank, type Config, type Cv, type Model } from "./replay-core/grid";
+import { contactAudio } from "./replay-core/audio";
+import { observe, serialPose } from "./replay-core/visual";
+import { identify, recoverTracks, trackingGrid } from "./replay-core/identity";
+import { maps } from "./replay-core/maps";
+import { prepareMotion, features, team } from "./replay-core/features";
+import { verifyEvents } from "./replay-core/verify";
+import { bodyMotion, receiveRoles } from "./replay-core/body";
+import { sixes } from "./replay-core/rotation";
+import { sixViews } from "./replay-core/templates";
+import { passes, retime } from "./replay-core/finish";
+import { ballPeaks } from "./replay-ball";
+import { decodeBatch } from "./replay-pose";
+import { batchSize, posePipeline, specializePose } from "./replay-gpu";
+import serving from "../../../../models/serving-side/joint-v1/manifest.json";
+import assets from "../../../../models/replay-v1/sha256.json";
+
+import { verifiedAsset } from "./rally-model";
+
+let gpuBall = false;
+let gpuOperation = false;
+let ball: Ort.InferenceSession | undefined;
+let context: (Uint8Array | undefined)[] = [];
+let pipeline: ReturnType<typeof posePipeline> | undefined;
+let cv: Cv;
+let grid: Grid;
+let audio: Float32Array;
+let ort: typeof Ort;
+const sessions = new Map<string, Ort.InferenceSession>();
+const timings: Record<string, number> = {};
+const pose = (name: string) => name === "wide.onnx" || name === "center.onnx";
+
+const infer: Model = async (name, inputs) => {
+  const net = sessions.get(name)!;
+  const feeds: Record<string, Ort.Tensor> = {};
+  for (const [key, [values, dims]] of Object.entries(inputs))
+    feeds[key] = new ort.Tensor("float32", values, dims);
+  const start = performance.now();
+  const results = await net.run(feeds);
+  timings[name] = (timings[name] ?? 0) + performance.now() - start;
+  try {
+    return net.outputNames.map((key) => (results[key].data as Float32Array).slice());
+  } finally {
+    for (const tensor of [...Object.values(feeds), ...Object.values(results)]) tensor.dispose();
+  }
+};
+async function single(name: string, values: Uint16Array, dims: number[]) {
+  const start = performance.now();
+  gpuOperation = webgpu;
+  const input = new ort.Tensor("float16", values, dims);
+  const { output0 } = await sessions.get(name)!.run({ images: input });
+  gpuOperation = false;
+  timings[name] = (timings[name] ?? 0) + performance.now() - start;
+  try {
+    // ORT exposes Float16Array on recent browsers and Uint16Array on
+    // others. Pose decoding consumes the packed IEEE-754 bits in both cases.
+    const raw = output0.data as Uint16Array;
+    return new Uint16Array(raw.buffer, raw.byteOffset, raw.length).slice();
+  } finally {
+    input.dispose();
+    output0.dispose();
+  }
+}
+let webgpu = false;
+async function init(
+  root: string,
+  config: Config & { serial?: boolean; ballCpu?: boolean; cpu?: boolean },
+  needBall: boolean,
+) {
+  const base = new URL("replay-v1/", root).href,
+    runtime = new URL("ort/", root).href;
+  grid = new Grid(config);
+  ort = await import(/* @vite-ignore */ runtime + "ort.all.min.mjs");
+  ort.env.wasm.wasmPaths = runtime;
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  const gpu = config.cpu ? undefined : navigator.gpu;
+  const adapter = await gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
+  const provider = adapter?.features.has("shader-f16") ? "webgpu" : "wasm";
+  if (provider === "webgpu") ort.env.webgpu.adapter = adapter as unknown as typeof ort.env.webgpu.adapter;
+  webgpu = provider === "webgpu";
+  const batched = provider === "webgpu" && config.roster.players.length !== 12 && !config.serial;
+  const [files, vision] = await Promise.all([
+    Promise.all(Object.values(assets).map((asset) => verifiedAsset(base + asset.name, asset))),
+    loadCv(new URL("opencv-worker.js", root).href),
+  ]);
+  cv = vision;
+  for (const [i, name] of Object.keys(assets).entries()) {
+    gpuOperation = provider === "webgpu" && pose(name);
+    if (batched && (name === "wide.onnx" || name === "center.onnx")) {
+      sessions.set(
+        name,
+        await ort.InferenceSession.create(specializePose(name, files[i]), {
+          executionProviders: ["webgpu"],
+          graphOptimizationLevel: "all",
+          preferredOutputLocation: "gpu-buffer",
+        }),
+      );
+    } else
+      sessions.set(
+        name,
+        await ort.InferenceSession.create(files[i], {
+          executionProviders: [pose(name) ? provider : "wasm"],
+          graphOptimizationLevel: "all",
+        }),
+      );
+  }
+  gpuOperation = batched;
+  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings);
+  gpuOperation = false;
+  if (needBall) {
+    const asset = serving.files.ball;
+    const bytes = await verifiedAsset(new URL("joint-v1/" + asset.name, root).href, asset);
+    gpuBall = provider === "webgpu" && !config.ballCpu;
+    gpuOperation = gpuBall;
+    ball = await ort.InferenceSession.create(bytes, {
+      executionProviders: [config.ballCpu ? "wasm" : provider],
+      graphOptimizationLevel: "all",
+    });
+  }
+  gpuOperation = false;
+  return provider;
+}
+
+async function trackBall(first: number, small: (Uint8Array | undefined)[], indices: number[]) {
+  if (!ball) return {};
+  const start = performance.now();
+  const samples = context.concat(small);
+  const origin = first - context.length;
+  context = samples.slice(-2);
+  if (!indices.length) return {};
+  const bytes = 512 * 288 * 3;
+  const input = new Uint8Array(indices.length * bytes * 3);
+  for (const [i, tick] of indices.entries()) {
+    for (let k = 0; k < 3; k++) {
+      const image = samples[tick - origin - 1 + k];
+      if (image?.length !== bytes) throw new Error("Incomplete ball triplet.");
+      input.set(image, (3 * i + k) * bytes);
+    }
+  }
+  const images = new ort.Tensor("uint8", input, [indices.length, 3, 288, 512, 3]);
+  const name = gpuBall ? "logits" : "peaks";
+  const peaks = (await ball.run({ images }, [name]))[name];
+  try {
+    if (gpuBall && peaks.data instanceof Float32Array)
+      return { detections: ballPeaks(peaks.data, indices.length), elapsed: performance.now() - start };
+    if (
+      !(peaks.data instanceof Float32Array) ||
+      peaks.data.length !== 36 * indices.length ||
+      !peaks.data.every(Number.isFinite)
+    )
+      throw new Error("Invalid ball peak batch.");
+    return { detections: peaks.data.slice(), elapsed: performance.now() - start };
+  } finally {
+    peaks.dispose();
+    images.dispose();
+  }
+}
+
+self.onmessage = async ({ data }) => {
+  try {
+    if (data.type === "init") {
+      const provider = await init(data.root, data.config, data.ball);
+      postMessage({ provider, batch: pipeline ? batchSize : 1 });
+    } else if (data.type === "audio") {
+      const start = performance.now();
+      audio = contactAudio(data.pcm, grid.n);
+      timings.audioFeaturesMs = performance.now() - start;
+      postMessage({});
+    } else if (data.type === "batch") {
+      const frames: Uint8Array[] = data.frames;
+      let rows: Float32Array;
+      let start = performance.now();
+      if (pipeline) {
+        gpuOperation = true;
+        const { wide, center } = await pipeline(frames);
+        gpuOperation = false;
+        start = performance.now();
+        rows = decodeBatch(wide, center, frames.length, rank);
+      } else {
+        rows = await serialPose(cv, frames[0], grid, single);
+        start = performance.now();
+      }
+      frames.forEach((frame, i) =>
+        observe(cv, grid, data.i + i, frame, rows.subarray(i * 1120, (i + 1) * 1120)),
+      );
+      timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
+      gpuOperation = gpuBall;
+      postMessage(await trackBall(data.i, data.small, data.indices));
+      gpuOperation = false;
+    } else {
+      const start = performance.now(),
+        tracking = trackingGrid(grid);
+      const views =
+        grid.p === 12 ? sixViews(grid, tracking) : [{ ids: identify(grid, tracking, tracking.cost) }];
+      const ids = views[0].ids,
+        tracks = recoverTracks(grid, ids);
+      timings.identityMs = performance.now() - start;
+      const before = performance.now(),
+        images = maps(cv, grid);
+      grid.gray.length = 0;
+      timings.motionMapsMs = performance.now() - before;
+      const shared = prepareMotion(grid, images);
+      const f = features(grid, ids, audio, shared);
+      timings.track_features = performance.now() - start;
+      let d = await team(grid, f, infer);
+      let decoded;
+      if (views.length === 2) {
+        const second = performance.now();
+        const other = features(grid, views[1].ids, audio, shared);
+        timings.track_features += performance.now() - second;
+        const raw = [d, await team(grid, other, infer)];
+        const { stream, revised, events } = sixes(grid, views, raw);
+        bodyMotion(grid, views, raw, revised, events);
+        d = stream;
+        decoded = events;
+      } else decoded = await verifyEvents(grid, d, f, infer);
+      const timed = retime(grid, d, decoded, views);
+      const roles = receiveRoles(grid, d, timed, ids, tracks);
+      const final = passes(grid, d, timed, ids, tracks, data.peaks, roles);
+      const events = final.map((e) => [e.frame, grid.roster.players[e.i], e.a]);
+      postMessage({ events, timings, tracks }, { transfer: [tracks.buffer] });
+    }
+  } catch (error) {
+    postMessage({ error: String(error), gpuOperation });
+  }
+};
