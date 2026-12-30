@@ -36,7 +36,29 @@ test("rally labels follow teams through switches and stay apart even on a narrow
 const server = await createTestServer();
 const { reviewedPlan, summarize, playerName } = await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
 const { comparisonFile } = await server.ssrLoadModule("/src/designs/taste/replay-export.ts");
+const { replayFrameRange } = await server.ssrLoadModule("/src/lib/on-device/replay-processing.ts");
 await server.close();
+
+test("audio padding cannot add a tracking tick past the last video picture", async () => {
+  const media = {
+    info: { duration: 10.12 },
+    videoTrack: { computePacketStats: async () => ({ averagePacketRate: 30 }), computeDuration: async () => 302 / 30 },
+  };
+  const window = { start: 0, end: media.info.duration };
+  const { fps, count, origin } = await replayFrameRange(media, window);
+  assert.deepEqual({ fps, count, origin }, { fps: 30, count: 302, origin: 0 });
+  assert.equal(missingBallTicks({ start: origin, end: origin + count / fps }, new Map()).at(-1), 100);
+  assert.equal(window.end, media.info.duration);
+  assert.deepEqual(await replayFrameRange(media, { start: 1.02, end: 8.1 }), { origin: 1.1, count: 210, fps: 30 });
+});
+
+test("tracking covers all joined recordings even when the first video track is shorter", async () => {
+  const media = {
+    parts: [{ start: 0 }, { start: 4 }], info: { duration: 9 },
+    videoTrack: { computePacketStats: async () => ({ averagePacketRate: 59.94 }), computeDuration: async () => 4 },
+  };
+  assert.deepEqual(await replayFrameRange(media, { start: 0, end: 9 }), { origin: 0, count: 540, fps: 60 });
+});
 
 function review() {
   const ordered = [1, 5, 9, 13].map((start, i) => ({ start, end: start + 3, id: "r" + i }));

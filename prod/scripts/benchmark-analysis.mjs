@@ -14,6 +14,12 @@ import { build } from "vite";
 import { referenceVideo, compareIdentities, compareReplay } from "./replay-parity.mjs";
 
 const env = process.env;
+const depths = env.WEB_BENCH_REPLAY_DEPTHS?.split(",");
+if (depths) {
+  assert(env.WEB_BENCH_INPUT && !env.WEB_BENCH_REPLAY_KEY, "Use a local video for the tracking sweep.");
+  assert(depths[0] === "1" && depths.every(d => ["1","2","3","4","6","8","auto"].includes(d)),
+    "Start with depth 1, then select from 2,3,4,6,8,auto.");
+}
 const validation = env.WEB_BENCH_REPLAY_KEY
   ? await referenceVideo(env.WEB_BENCH_REPLAY_KEY, env.VOLLEYCUT_REPLAY_LEDGER, env.WEB_BENCH_REPLAY_AUTOMATIC === "1") : null;
 if (!validation && !env.WEB_BENCH_INPUT) throw new Error("WEB_BENCH_INPUT is required.");
@@ -38,7 +44,7 @@ const { output } = await build({
   build: {
     target: "es2022", write: false, assetsInlineLimit: 0,
     rolldownOptions: {
-      input: join(root, validation ? "scripts/validate-replay-entry.mjs" : replayRanges ? "scripts/benchmark-replay-entry.mjs" : "scripts/benchmark-analysis-entry.mjs"),
+      input: join(root, validation || depths ? "scripts/validate-replay-entry.mjs" : replayRanges ? "scripts/benchmark-replay-entry.mjs" : "scripts/benchmark-analysis-entry.mjs"),
       preserveEntrySignatures: "strict",
       output: { entryFileNames: "bench.js" },
     },
@@ -73,10 +79,24 @@ try {
     return route.fulfill({ contentType, body });
   });
   await page.goto(origin);
-  if (!replayRanges && !validation) await page.waitForFunction(() => typeof window.runAnalysis === "function");
+  if (!replayRanges && !validation && !depths) await page.waitForFunction(() => typeof window.runAnalysis === "function");
   await page.setInputFiles("input", validation?.file ?? env.WEB_BENCH_INPUT);
   let cold;
-  if (validation) {
+  if (depths) {
+    let baseline;
+    for (const depth of depths) {
+      const result = await page.evaluate(async config => {
+        const { benchmarkReplay } = await import("/bench.js");
+        return benchmarkReplay(document.querySelector("input").files[0], config);
+      }, { concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true, end: options.end });
+      assert.equal(result.profile.provider, "webgpu");
+      assert.equal(result.profile.fallbackMs, 0, "Unexpected fallback during tracking sweep.");
+      assert.ok(result.outputs.features?.length >= 2);
+      baseline ??= result.outputs;
+      assert.deepEqual(result.outputs, baseline, "Tracking outputs changed at depth " + depth);
+      console.log(JSON.stringify({ browser: browser.version(), depth, ...result }));
+    }
+  } else if (validation) {
     const { config, reference } = validation;
     let rallies = validation.rallies;
     if (env.WEB_BENCH_REPLAY_PROJECT) {

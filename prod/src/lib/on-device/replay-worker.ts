@@ -120,7 +120,8 @@ async function init(
       );
   }
   gpuOperation = batched;
-  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings);
+  const overlap = batched && config.concurrency !== 1;
+  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings, overlap);
   gpuOperation = false;
   if (needBall) {
     progress("models", (files.length + 1) / setupSteps);
@@ -130,6 +131,7 @@ async function init(
     gpuOperation = gpuBall;
     ball = await ort.InferenceSession.create(bytes, {
       executionProviders: [config.ballCpu ? "wasm" : provider],
+      ...(overlap && gpuBall ? { preferredOutputLocation: { logits: "gpu-buffer" as const } } : {}),
       graphOptimizationLevel: "all",
     });
   }
@@ -137,13 +139,13 @@ async function init(
   return provider;
 }
 
-async function trackBall(first: number, small: (Uint8Array | undefined)[], indices: number[]) {
-  if (!ball) return {};
+async function submitBall(first: number, small: (Uint8Array | undefined)[], indices: number[]) {
+  if (!ball) return { ready: Promise.resolve({}) };
   const start = performance.now();
   const samples = context.concat(small);
   const origin = first - context.length;
   context = samples.slice(-2);
-  if (!indices.length) return {};
+  if (!indices.length) return { ready: Promise.resolve({}) };
   const bytes = 512 * 288 * 3;
   const input = new Uint8Array(indices.length * bytes * 3);
   for (const [i, tick] of indices.entries()) {
@@ -155,21 +157,49 @@ async function trackBall(first: number, small: (Uint8Array | undefined)[], indic
   }
   const images = new ort.Tensor("uint8", input, [indices.length, 3, 288, 512, 3]);
   const name = gpuBall ? "logits" : "peaks";
-  const peaks = (await ball.run({ images }, [name]))[name];
-  try {
-    if (gpuBall && peaks.data instanceof Float32Array)
-      return { detections: ballPeaks(peaks.data, indices.length), elapsed: performance.now() - start };
-    if (
-      !(peaks.data instanceof Float32Array) ||
-      peaks.data.length !== 36 * indices.length ||
-      !peaks.data.every(Number.isFinite)
-    )
+  const peaks = await ball.run({ images }, [name]).then(outputs => outputs[name]).finally(() => images.dispose());
+  const ready = peaks.getData().then(values => {
+    if (!(values instanceof Float32Array)) throw new Error("Invalid ball peak batch.");
+    const detections = gpuBall ? ballPeaks(values, indices.length) : values.slice();
+    if (detections.length !== 36 * indices.length || !detections.every(Number.isFinite))
       throw new Error("Invalid ball peak batch.");
-    return { detections: peaks.data.slice(), elapsed: performance.now() - start };
-  } finally {
-    peaks.dispose();
-    images.dispose();
+    return { detections, elapsed: performance.now() - start };
+  }).finally(() => peaks.dispose());
+  return { ready };
+}
+
+type Batch = { i: number; frames: Uint8Array[]; small: (Uint8Array | undefined)[]; indices: number[] };
+
+// ORT runs and the two frames of ball context stay ordered. After the GPU
+// copies are submitted, CPU processing can overlap the next submission.
+// Observations are written by source tick, independent of completion order.
+let submissions = Promise.resolve();
+async function submitBatch({ i, frames, small, indices }: Batch) {
+  function observeBatch(rows: Float32Array, start: number) {
+    frames.forEach((frame, j) => observe(cv, samples, i + j, frame, rows.subarray(j * 1120, (j + 1) * 1120)));
+    timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
   }
+  if (!pipeline) {
+    const rows = await serialPose(cv, frames[0], samples, single);
+    observeBatch(rows, performance.now());
+    gpuOperation = gpuBall;
+    postMessage({ i, ...await (await submitBall(i, small, indices)).ready });
+    gpuOperation = false;
+    return;
+  }
+  const pose = await pipeline(frames);
+  const observed = pose.ready.then(([wide, center]) => {
+    const start = performance.now();
+    observeBatch(decodeBatch(wide, center, frames.length, rank), start);
+  });
+  if (settings.concurrency === 1) await observed;
+  else void observed.catch(() => {});
+  const ballBatch = await submitBall(i, small, indices);
+  void Promise.all([observed, ballBatch.ready]).then(([, result]) => postMessage({ i, ...result }), batchFailed);
+}
+
+function batchFailed(error: unknown) {
+  postMessage({ error: String(error), gpuOperation: !!pipeline || gpuOperation });
 }
 
 self.onmessage = async ({ data }) => {
@@ -183,26 +213,7 @@ self.onmessage = async ({ data }) => {
       timings.audioFeaturesMs = performance.now() - start;
       postMessage({});
     } else if (data.type === "batch") {
-      const frames: Uint8Array[] = data.frames;
-      let rows: Float32Array;
-      let start = performance.now();
-      if (pipeline) {
-        gpuOperation = true;
-        const { wide, center } = await pipeline(frames);
-        gpuOperation = false;
-        start = performance.now();
-        rows = decodeBatch(wide, center, frames.length, rank);
-      } else {
-        rows = await serialPose(cv, frames[0], samples, single);
-        start = performance.now();
-      }
-      frames.forEach((frame, i) =>
-        observe(cv, samples, data.i + i, frame, rows.subarray(i * 1120, (i + 1) * 1120)),
-      );
-      timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
-      gpuOperation = gpuBall;
-      postMessage(await trackBall(data.i, data.small, data.indices));
-      gpuOperation = false;
+      submissions = submissions.then(() => submitBatch(data)).catch(batchFailed);
     } else {
       const beforeRoster = performance.now();
       const roster = settings.roster ?? automaticRoster(samples, settings);
@@ -237,12 +248,14 @@ self.onmessage = async ({ data }) => {
       const scoring = (view: number) => (fraction: number) =>
         progress("actions", (2 * view + 1 + fraction) / parts);
       const f = features(grid, ids, audio, shared);
+      const verify = settings.verifyFeatures ? [f.scene, f.x] : undefined;
       timings.track_features = performance.now() - start;
       let d = await team(grid, f, infer, scoring(0));
       let decoded;
       if (views.length === 2) {
         const second = performance.now();
         const other = features(grid, views[1].ids, audio, shared);
+        verify?.push(other.scene, other.x);
         timings.track_features += performance.now() - second;
         const raw = [d, await team(grid, other, infer, scoring(1))];
         const { stream, revised, events } = sixes(grid, views, raw);
@@ -254,7 +267,11 @@ self.onmessage = async ({ data }) => {
       const roles = receiveRoles(grid, d, timed, ids, tracks);
       const final = passes(grid, d, timed, ids, tracks, data.peaks, roles);
       const events = final.map((e) => [e.frame, grid.roster.players[e.i], e.a]);
-      postMessage({ events, timings, tracks, roster }, { transfer: [tracks.buffer] });
+      // Benchmark-only parity check on the exact float32 model inputs.
+      const hashes = verify && await Promise.all(verify.map(async values =>
+        Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", values.buffer as ArrayBuffer)),
+          byte => byte.toString(16).padStart(2, "0")).join("")));
+      postMessage({ events, timings, tracks, roster, hashes }, { transfer: [tracks.buffer] });
     }
   } catch (error) {
     postMessage({ error: String(error), gpuOperation });

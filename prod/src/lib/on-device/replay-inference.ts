@@ -1,3 +1,4 @@
+import { BatchWindow } from "./replay-window";
 import { AudioAccumulator } from "./audio-features";
 import { LibswresampleWasmResampler } from "./libswresample-wasm";
 import type { OpenedMedia } from "./media";
@@ -7,7 +8,7 @@ import { detectorProfile, type ReplayProfile } from "./replay-profile";
 import { reportFraction, type ReplayReporter } from "./replay-progress";
 import { missingBallTicks, type Action, type Roster, type ReplayPlan } from "./replay";
 
-type Result = { tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
+type Result = { hashes?: string[]; tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
 type SixesSetup = { sixesRoster: Roster; timings: Record<string, number>; audio: Float32Array };
 
 async function audio(media: OpenedMedia, start: number, end: number, signal: AbortSignal, report: ReplayReporter) {
@@ -37,7 +38,7 @@ async function audio(media: OpenedMedia, start: number, end: number, signal: Abo
 
 class GpuError extends Error {}
 export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
-  cpu?: boolean; serial?: boolean; ballCpu?: boolean };
+  concurrency?: number; verifyFeatures?: boolean; cpu?: boolean; serial?: boolean; ballCpu?: boolean };
 
 export async function predict(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
   peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile) {
@@ -51,11 +52,14 @@ export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Repl
   } catch (error) {
     signal.throwIfAborted();
     if (!(error instanceof GpuError) || config.cpu || config.serial) throw error;
-    console.warn("Replay GPU unavailable, retrying on CPU", error);
-    profile.fallbackMs = performance.now() - start;
+    const retry = config.concurrency !== 1 && profile.poseBatch > 1;
+    console.warn(retry ? "Retrying with one tracking batch" : "Replay GPU unavailable, retrying on CPU", error);
+    profile.fallbackMs += performance.now() - start;
     profile.pose = detectorProfile();
     profile.ball = detectorProfile();
-    return predictOnce(media, plan, { ...config, cpu: true }, peaks, signal, report, profile);
+    profile.peakBatches = profile.queueWaitMs = 0;
+    profile.trackingMs = 0;
+    return predict(media, plan, { ...config, concurrency: 1, cpu: !retry }, peaks, signal, report, profile);
   }
 }
 
@@ -63,22 +67,34 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
   peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile,
   setup?: SixesSetup): Promise<Result> {
   const worker = new Worker(new URL("./replay-worker.ts", import.meta.url), { type: "module" });
-  // Only one request is active. A second batch can decode while the first runs.
-  function request<T>(message: object, transfer: Transferable[] = []) {
+  // Control requests are sequential. Tracking replies use the first tick
+  // as an ID so that out-of-order readbacks cannot cross-wire ball rows.
+  const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>();
+  function fail(error: unknown) {
+    for (const request of waiting.values()) request.reject(error);
+    waiting.clear();
+  }
+  const abort = () => fail(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  worker.onerror = e => fail(new Error(e.message || "Replay worker failed"));
+  worker.onmessage = ({ data }) => {
+    if (data.type === "progress") {
+      if (!signal.aborted && !(setup && data.stage === "models")) report(data.stage, data.fraction);
+      return;
+    }
+    if (data.error) {
+      fail(data.gpuOperation ? new GpuError(data.error) : new Error(data.error));
+      return;
+    }
+    const id = data.i ?? -1;
+    const request = waiting.get(id);
+    waiting.delete(id);
+    request?.resolve(data);
+  };
+  function request<T>(message: object, transfer: Transferable[] = [], id = -1) {
     return new Promise<T>((resolve, reject) => {
       signal.throwIfAborted();
-      const abort = () => reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      worker.onerror = e => { signal.removeEventListener("abort", abort); reject(new Error(e.message || "Replay worker failed")); };
-      worker.onmessage = ({ data }) => {
-        if (data.type === "progress") {
-          if (!signal.aborted && !(setup && data.stage === "models")) report(data.stage, data.fraction);
-          return;
-        }
-        signal.removeEventListener("abort", abort);
-        if (data.error) reject(data.gpuOperation ? new GpuError(data.error) : new Error(data.error));
-        else resolve(data);
-      };
+      waiting.set(id, { resolve: value => resolve(value as T), reject });
       worker.postMessage(message, transfer);
     });
   }
@@ -112,15 +128,22 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     const before = performance.now();
     if (!setup) report("video", 0, needBall.size ? undefined : "Tracking players");
     const progress = reportFraction(fraction => report(setup ? "teams" : "video", fraction));
-    let pending: Promise<void> | undefined;
+    const batchWindow = new BatchWindow(batch === 1 ? 1 : config.concurrency,
+      (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
+    if (!setup) profile.batches = batchWindow.history;
+    const pending = new Set<Promise<void>>();
+    let completed = 0;
+    let failed: { error: unknown } | undefined;
     let frames: Uint8Array[] = [];
     let balls: (Uint8Array | undefined)[] = [];
     let targets: number[] = [];
     type Batch = { detections?: Float32Array; elapsed?: number };
     async function submit(i: number, images: Uint8Array[], small: (Uint8Array | undefined)[], indices: number[]) {
       const transfer = [...images.map(f => f.buffer), ...small.flatMap(f => f ? [f.buffer] : [])];
-      const result = await request<Batch>({ type: "batch", i, frames: images, small, indices }, transfer);
-      progress((i + images.length) / n);
+      const result = await request<Batch>({ type: "batch", i, frames: images, small, indices }, transfer, i);
+      completed += images.length;
+      batchWindow.completed(performance.now());
+      progress(completed / n);
       if (result.detections) {
         profile.ball.workerInferenceMs += result.elapsed!;
         profile.ball.jobs++;
@@ -136,15 +159,24 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
       balls.push(small);
       if (small && i >= 2 && !peaks.has(first+i-1)) targets.push(i-1);
       if (frames.length < batch && i + 1 < n) return;
-      await pending;
-      pending = submit(i+1-frames.length, frames, balls, targets);
-      void pending.catch(() => {});
+      if (pending.size >= batchWindow.limit) {
+        const blocked = performance.now();
+        do { await Promise.race(pending); } while (pending.size >= batchWindow.limit);
+        profile.queueWaitMs += performance.now() - blocked;
+      }
+      if (failed) throw failed.error;
+      const task = submit(i+1-frames.length, frames, balls, targets)
+        .catch(error => { failed ??= { error }; })
+        .finally(() => pending.delete(task));
+      pending.add(task);
+      profile.peakBatches = Math.max(profile.peakBatches, pending.size);
       frames = [];
       balls = [];
       targets = [];
     }, () => {}, signal, profile.pose, needBall);
     profile.ball.frames += needBall.size;
-    await pending;
+    await Promise.all(pending);
+    if (failed) throw failed.error;
     profile.pose.jobs += Math.ceil(n/batch) * (config.roster?.players.length === 12 ? 3 : 2);
     profile.pose.wallMs += performance.now() - before;
     if (!setup) report("teams", config.roster ? "skipped" : 0);
@@ -161,5 +193,9 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     profile.stages = result.timings;
     profile.pose.workerInferenceMs = result.timings["wide.onnx"] + result.timings["center.onnx"];
     return result;
-  } finally { worker.terminate(); }
+  } finally {
+    signal.removeEventListener("abort", abort);
+    fail(new Error("Replay worker stopped."));
+    worker.terminate();
+  }
 }

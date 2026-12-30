@@ -91,8 +91,13 @@ This clears the saved run, player names and individual action corrections
 for the current project and restores automatic team sizing. Rally edits,
 scores, shared detections and downloaded models stay available.
 
-On FP16 WebGPU, doubles and fours batch eight frames at a time. A shader
-resizes the input and selects pose candidates on the GPU. Sixes retains
+On FP16 WebGPU, each batched pose model call uses eight frames. A bounded
+queue adjusts how many batches can be in flight based on completed batches
+per second. It starts at two when memory allows. Submissions stay in source
+order so ball triplets span batches. Independent readbacks allow the GPU
+to keep working while the worker processes earlier frames. A failed queue
+can retry with one batch before falling back to WASM. A shader resizes
+the input and selects pose candidates on the GPU. Sixes retains
 single-frame pose inference. Missing ball inputs share the pose video decode.
 Devices without compatible WebGPU use the single-frame WASM path.
 The original Replay decoder uses two 10 Hz pose views, aligned appearance,
@@ -189,12 +194,24 @@ the cost of a separate precomputation, without sharing a video decoder.
 The stage breakdown includes runtime startup, audio decoding and the
 release decoder's feature and scoring functions. In the optimized run
 `pose.wallMs` covers the shared 10 Hz video pass. It overlaps video decoding
-with GPU work. `pose.workerInferenceMs` includes both views, GPU preparation
-and candidate readback. `ball.workerInferenceMs` measures missing triplets
+with GPU work. `batches` records the queue limits selected during the pass.
+`peakBatches` is the highest number actually in flight. `queueWaitMs`
+measures time the frame producer spent waiting for space in the queue.
+`pose.workerInferenceMs` sums elapsed times for both views, including GPU
+preparation and candidate readback. `ball.workerInferenceMs` measures missing triplets
 within the same pass. `stages.postprocessMs` covers pose decoding, crops and
 grayscale features. Nested times overlap. The repeat benchmark forces
 model inference again to measure its cost, while the editor restores a saved
 result directly.
+
+To compare tracking concurrency on a local video, set `WEB_BENCH_INPUT`
+and `WEB_BENCH_REPLAY_DEPTHS=1,2,3,4,6,8,auto`. Optionally set
+`WEB_BENCH_END` to limit each run to the same prefix. The first run uses
+one batch and waits for each readback. Every later run must match its
+model input tensors, roster, player tracks, ball peaks and raw contacts
+byte for byte. These checks require WebGPU and fail on a fallback. Use
+`pose.wallMs` and `totalMs` for comparisons. With concurrent work the sum
+of individual inference latencies can exceed wall time.
 
 Set `WEB_BENCH_REPLAY_SERIAL=1` for the separate WASM ball pass and original
 single-frame pose path in reference mode. Set `WEB_BENCH_REPLAY_COMPARE_BALL=1`

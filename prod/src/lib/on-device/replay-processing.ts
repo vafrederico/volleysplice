@@ -1,10 +1,26 @@
 import { replayProfile } from "./replay-profile";
 import type { ReplayReporter } from "./replay-progress";
-import { openLocalMedia } from "./media";
+import { openLocalMedia, type OpenedMedia } from "./media";
+import type { AnalysisWindow } from "./analysis-window";
 import { predict } from "./replay-inference";
 import { modelData, type ReplayPlan } from "./replay";
 import { readTracking, saveTracking } from "./tracking-cache";
 import { holdScreenWakeLock } from "./wake-lock";
+
+export async function replayFrameRange(media: OpenedMedia, window: AnalysisWindow) {
+  // A single file can end with audio-only padding. Joined recordings already
+  // use video-only durations and videoTrack refers to just the first part.
+  const [stats, videoEnd] = await Promise.all([
+    media.videoTrack.computePacketStats(120),
+    media.parts ? media.info.duration : media.videoTrack.computeDuration(),
+  ]);
+  const fps = stats.averagePacketRate >= 45 ? 60 : 30;
+  // Keep the model on the absolute 10 Hz grid used by serving-side analysis.
+  const origin = Math.ceil(window.start * 10) / 10;
+  const count = Math.round((Math.min(window.end, videoEnd) - origin) * fps);
+  if (!Number.isFinite(count) || count <= fps / 10) throw new Error("The selected game is too short for Replay.");
+  return { origin, count, fps };
+}
 
 export async function processReplay(file: File, instance: string | undefined, plan: ReplayPlan,
   signal: AbortSignal, report: ReplayReporter, profile = replayProfile(), teamSize?: number) {
@@ -22,13 +38,8 @@ export async function processReplay(file: File, instance: string | undefined, pl
     profile.openMs = performance.now() - opening;
     try {
       report("prepare", 2 / 3);
-      const stats = await media.videoTrack.computePacketStats(120);
-      const fps = stats.averagePacketRate >= 45 ? 60 : 30;
-      // Keep the model on the absolute 10 Hz grid used by serving-side analysis.
-      const origin = Math.ceil(plan.start * 10) / 10;
-      const count = Math.round((plan.end - origin) * fps);
+      const { origin, count, fps } = await replayFrameRange(media, window);
       const grid = { ...plan, start: origin, end: origin + count / fps };
-      if (count <= fps / 10) throw new Error("The selected game is too short for Replay.");
       profile.reusedPeaks = peaks.size;
       signal.throwIfAborted();
       // Only reviewed switch times enter the roster. Never pass player IDs

@@ -117,7 +117,7 @@ fn main(@builtin(global_invocation_id) i:vec3u) {
 }
 
 export function posePipeline(ort: typeof Ort, device: GPUDevice, sessions: Map<string, Ort.InferenceSession>,
-  timings: Record<string, number>) {
+  timings: Record<string, number>, overlap: boolean) {
   const storage = (size: number) => device.createBuffer({ size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const frames = storage(batchSize * inputBytes);
@@ -133,7 +133,9 @@ export function posePipeline(ort: typeof Ort, device: GPUDevice, sessions: Map<s
     const stride = 1 + anchors/2 + 29*maxCandidates;
     const size = batchSize*stride*4;
     const compact = storage(size);
-    const readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    // GPU commands are submitted in order, so input/output scratch is reusable
+    // after the copy is queued. Each outstanding map needs its own buffer.
+    const available: GPUBuffer[] = [];
     const prepare = kernel(device,prepareShader(spec),[frames,input,coeff]);
     const select = kernel(device,selectShader(anchors,stride),[output,compact]);
     const feeds = { images: ort.Tensor.fromGpuBuffer(input, { dataType: "float16", dims: [batchSize,3,height,width] }) };
@@ -147,20 +149,31 @@ export function posePipeline(ort: typeof Ort, device: GPUDevice, sessions: Map<s
       const after = device.createCommandEncoder();
       after.clearBuffer(compact);
       select(after,Math.ceil(anchors/256),count,1);
-      after.copyBufferToBuffer(compact,0,readback,0,size);
+      const readback = available.pop() ??
+        device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const bytes = count * stride * 4;
+      after.copyBufferToBuffer(compact,0,readback,0,bytes);
       device.queue.submit([after.finish()]);
-      await readback.mapAsync(GPUMapMode.READ);
-      const data = new Uint32Array(readback.getMappedRange().slice(0,count*stride*4));
-      readback.unmap();
-      timings[name] = (timings[name] ?? 0) + performance.now() - start;
-      for (let i = 0; i < count; i++)
-        if (data[i*stride] > maxCandidates) throw new Error("Pose candidate capacity exceeded.");
-      return data;
+      const ready = readback.mapAsync(GPUMapMode.READ, 0, bytes).then(() => {
+        const data = new Uint32Array(readback.getMappedRange(0, bytes).slice(0));
+        readback.unmap();
+        available.push(readback);
+        timings[name] = (timings[name] ?? 0) + performance.now() - start;
+        for (let i = 0; i < count; i++)
+          if (data[i*stride] > maxCandidates) throw new Error("Pose candidate capacity exceeded.");
+        return data;
+      });
+      // Another view can still be in net.run when the map rejects.
+      if (overlap) void ready.catch(() => {});
+      else await ready;
+      return { ready };
     };
   }
   const wide = view("wide.onnx"), center = view("center.onnx");
   return async (batch: Uint8Array[]) => {
     for (const [i, frame] of batch.entries()) device.queue.writeBuffer(frames,i*inputBytes,frame.buffer as ArrayBuffer);
-    return { wide: await wide(batch.length), center: await center(batch.length) };
+    const a = await wide(batch.length);
+    const b = await center(batch.length);
+    return { ready: Promise.all([a.ready, b.ready]) };
   };
 }

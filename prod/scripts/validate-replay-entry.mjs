@@ -1,6 +1,7 @@
 import { rallyTrajectory } from "../src/lib/on-device/joint-trajectory.ts";
 import { openLocalMedia } from "../src/lib/on-device/media.ts";
 import { predict } from "../src/lib/on-device/replay-inference.ts";
+import { replayFrameRange } from "../src/lib/on-device/replay-processing.ts";
 import { replayProfile } from "../src/lib/on-device/replay-profile.ts";
 import { ballEvidence } from "../src/lib/on-device/tracking-samples.ts";
 
@@ -10,13 +11,18 @@ export async function benchmarkReplay(file, config, report = () => {}) {
   const start = performance.now();
   const media = await openLocalMedia(file, { analyzeAudio: false, signal });
   try {
+    if (config.verifyFeatures && !config.fps) {
+      const end = Math.min(media.info.duration, config.end ?? Infinity);
+      const { fps, count } = await replayFrameRange(media, { start: 0, end });
+      config = { ...config, fps, count, switches: [] };
+    }
     const plan = { start: 0, end: config.count / config.fps };
     const ticks = Array.from({length: Math.ceil(plan.end * 10)}, (_, i) => i);
     const peaks = config.serial
       ? await ballEvidence(media, ticks, plan, (i, n) => report("ball", i / n), signal, undefined, profile.ball)
       : new Map();
     if (config.serial) profile.ball.wallMs = performance.now() - start;
-    const { events, tracks, roster } = await predict(media, plan, config, peaks, signal, report, profile);
+    const { events, tracks, roster, hashes } = await predict(media, plan, config, peaks, signal, report, profile);
     profile.totalMs = performance.now() - start;
     const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
       byte => byte.toString(16).padStart(2, "0")).join("");
@@ -36,6 +42,12 @@ export async function benchmarkReplay(file, config, report = () => {}) {
         }
       }
       comparison = { changed, maxError, changedPath: a.filter((p,i) => p?.x !== b[i]?.x || p?.y !== b[i]?.y).length };
+    }
+    if (config.verifyFeatures) {
+      const jsonHash = data => hash(new TextEncoder().encode(JSON.stringify(data)));
+      const outputs = { features: hashes, tracks: await hash(tracks), peaks: await hash(ball),
+        roster: await jsonHash(roster), actions: await jsonHash(events) };
+      return { profile, duration: plan.end, actions: events.length, players: roster.players.length, outputs };
     }
     const identity = config.roster ? undefined : { players: roster.players, boxes: Array.from(tracks) };
     return { events, profile, comparison, identity, tracks: await hash(tracks), peaks: await hash(ball) };
