@@ -534,8 +534,9 @@ try {
   }
   const checked = { ...overlap, reviewedCutIds: adjacent.rallies.map(r => r.id) };
   const durationHint = /several minutes, depending on your device’s speed/;
+  const accuracyHint = /early version.*behind the end line.*net parallel to the bottom of the frame.*recording angle.*team size.*lighting.*block one another.*individual players/;
   function pendingInsights(panel) {
-    assert.match(panel.textContent, /early version.*individual players.*Larger teams, poor lighting/);
+    assert.match(panel.textContent, accuracyHint);
     assert.match(panel.textContent, /Track players and the ball, identify actions, and explore statistics from your kept rallies\./);
     assert.match(panel.textContent, /Resolve all rallies.*Keep or Remove.*Near or Far/);
     assert.match(panel.textContent, durationHint);
@@ -551,7 +552,7 @@ try {
   assert.match(removedPanel.textContent, /Keep at least one rally/);
   assert.equal(removedPanel.querySelector("button, select"), null);
   const panelReady = await openAnalysis(checked, "reviewed");
-  assert.match(panelReady.textContent, /early version.*individual players/);
+  assert.match(panelReady.textContent, accuracyHint);
   assert.match(panelReady.textContent, durationHint);
   assert.doesNotMatch(panelReady.textContent, /Resolve all rallies/);
   assert.equal(button("Generate match insights", panelReady).disabled, false);

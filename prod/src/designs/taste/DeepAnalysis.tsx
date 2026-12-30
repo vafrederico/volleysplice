@@ -291,7 +291,7 @@ function ProcessingEstimate({ analysis }: { analysis: Analysis }) {
     : <p>{processingTime} We’ll estimate the time remaining once tracking gets underway.</p>;
 }
 const description = "Track players and the ball, identify actions, and explore statistics from your kept rallies.";
-const betaNote = "This is an early version. Results depend on how well it tracks individual players. Larger teams, poor lighting and players blocking one another can reduce accuracy.";
+const betaNote = "We designed this early version for recordings from behind the end line, with the net parallel to the bottom of the frame. The recording angle, team size, lighting and how often players block one another can affect how accurately we track individual players.";
 
 export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
   const analysis = useReplay()!;
