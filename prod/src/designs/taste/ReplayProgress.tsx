@@ -14,7 +14,7 @@ export function ReplayProgress({ steps, duration }: { steps: ReplayStep[]; durat
   }, []);
   const now = performance.now();
   const current = steps.findIndex(s => s.status === "running");
-  return <section className="da-progress" aria-label="Deep analysis progress">
+  return <section className="da-progress" aria-label="Match Insights progress">
     <div className="da-progress-header">
       <strong role="status">{current >= 0 && <>Step {current + 1} of {steps.length} · {steps[current].label}</>}</strong>
       <span title="Elapsed time">{time(Math.floor((now - (steps[0].startedAtMs ?? now)) / 1000))}</span>

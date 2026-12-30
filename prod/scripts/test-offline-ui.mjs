@@ -111,7 +111,7 @@ test("a local probe can install from HTTP cache without downloading any missing 
   assert.equal(network.requests, 0);
 });
 
-test("Deep Analysis requires consent and a verified download before returning ready", async t => {
+test("Match Insights requires consent and a verified download before returning ready", async t => {
   const { createTestServer } = await import("./ui-test-server.mjs");
   const server = await createTestServer({ plugins: [{
     name: "simulate-built-module-url",
@@ -157,6 +157,7 @@ test("Deep Analysis requires consent and a verified download before returning re
   assert.equal(stale.network.requests, 0);
   assert.equal(network.requests, 0);
   assert.match(prompts[0], /models and dependencies.*100 MB/s);
+  assert.match(prompts[0], /Match Insights/);
   assert.doesNotMatch(prompts[0], /\bapp\b/i);
   accepted = true;
   network.corrupt = true;

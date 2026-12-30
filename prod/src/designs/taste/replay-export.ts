@@ -113,6 +113,6 @@ export async function comparisonFile(input: Comparison) {
   }).pipeThrough(new TextEncoderStream());
   const gzip = typeof CompressionStream !== "undefined";
   const file = await new Response(gzip ? bytes.pipeThrough(new CompressionStream("gzip")) : bytes).blob();
-  return new File([file], "deep-analysis.json" + (gzip ? ".gz" : ""),
+  return new File([file], "match-insights.json" + (gzip ? ".gz" : ""),
     { type: gzip ? "application/gzip" : "application/json" });
 }

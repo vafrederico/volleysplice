@@ -50,7 +50,7 @@ export function ReplayOverlay({ videoRef }: { videoRef: RefObject<HTMLVideoEleme
     (!options.setter || options.setter === event.p) &&
     (!options.attacker || options.attacker === (attack?.p ?? "-"))) : [];
   return <>
-    <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Deep analysis overlay">
+    <svg className="da-overlay" viewBox="0 0 960 540" aria-label="Match Insights overlay">
       {traces.map(({ event, group: rally }, i) => {
         const next = rally.events[rally.events.indexOf(event) + 1];
         const end = Math.min(traceUntil, next?.f ?? rally.end);

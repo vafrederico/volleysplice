@@ -6,10 +6,14 @@ import { attackOutcomes, passOutcomes, serveOutcomes } from "../../../../analysi
 
 type Review = Pick<Prototype, "reviewQueue" | "provenance" | "gameStart" | "gameEnd" | "activeScoreTracking">;
 
+export function hasPendingReview(state: Review) {
+  return state.reviewQueue.items.length > 0 || state.activeScoreTracking.serveMarkers.some(m => m.side === "review");
+}
+
 export function reviewedPlan(state: Review): ReplayPlan | null {
+  if (hasPendingReview(state)) return null;
   const score = state.activeScoreTracking;
   const markers = orderedServeMarkers(score);
-  if (state.reviewQueue.items.length || markers.some(m => m.side === "review")) return null;
 
   // Project set/match boundaries can reset the initial near team. Collapse
   // those and explicit switches into the same timeline used for player IDs.

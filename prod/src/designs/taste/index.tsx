@@ -26,7 +26,7 @@ import {
   type CutDraft,
   type EditableCut,
 } from "@/lib/cut-draft";
-import { AnalysisProvider, DeepAnalysis, ActionMarkers } from "./DeepAnalysis";
+import { AnalysisProvider, MatchInsights, ActionMarkers } from "./DeepAnalysis";
 import { downloadBlob } from "@/lib/on-device/export-delivery";
 import { ReplayOverlay } from "./ReplayOverlay";
 import { editorTimeline, type TimelineFormat } from "@/lib/editor-timeline";
@@ -3177,7 +3177,7 @@ export function RallyDesk({
         <ResizableWorkspace
           {...layoutPreferences}
           ledger={<><RallyDeskEventRail state={state} /><RallyDeskClipRegister state={state} /></>}
-          inspector={<><DeepAnalysis /><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
+          inspector={<><MatchInsights /><ClipInspector state={state} condensed current /><RallyDeskRangeTools state={state} /></>}
           mobileRegister={<RallyDeskClipRegister state={state} />}
         >
           {(videoResize) => <>

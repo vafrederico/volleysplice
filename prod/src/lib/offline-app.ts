@@ -51,7 +51,7 @@ export async function prepareAnalysisDownload(signal: AbortSignal, status: (valu
     }
     signal.throwIfAborted();
     if (result === "missing") {
-      if (!window.confirm("Download models and dependencies?\n\nThe full download is about 100 MB. Saved files will be reused. Deep analysis starts after the download is verified.")) return false;
+      if (!window.confirm("Download models and dependencies?\n\nThe full download is about 100 MB. Saved files will be reused. Match Insights will start after the download is verified.")) return false;
       const update = (fraction: number) => status("Downloading models and dependencies · " + Math.floor(fraction * 100) + "%");
       update(0);
       result = await offlineRequest(worker, true, update);
@@ -61,6 +61,6 @@ export async function prepareAnalysisDownload(signal: AbortSignal, status: (valu
     throw new Error("Couldn’t load models and dependencies. Check your connection and browser storage, then try again.", { cause });
   }
   if (result === "changed")
-    throw new Error("VolleySplice was updated. Refresh this tab and reconnect the video before starting Deep analysis.");
+    throw new Error("VolleySplice was updated. Refresh this tab and reconnect the video before generating match insights.");
   return result === "ready";
 }

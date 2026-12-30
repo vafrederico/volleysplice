@@ -525,16 +525,35 @@ try {
   async function openAnalysis(draft, key, base = connected) {
     await act(async () => root.render(React.createElement(RallyDesk, { key,
       review: { ...base, draft, modelDraft: overlap, draftSeed: adjacent } })));
-    return document.querySelector(".da-panel");
+    const panel = document.querySelector(".da-panel");
+    const summary = panel.querySelector("summary");
+    assert.equal(summary.textContent, "Match Insights");
+    assert.equal(panel.open, false);
+    await act(async () => summary.click());
+    assert.equal(panel.open, true);
+    return panel;
   }
   const checked = { ...overlap, reviewedCutIds: adjacent.rallies.map(r => r.id) };
-  assert.equal(await openAnalysis(overlap, "pending"), null);
-  assert.equal(await openAnalysis({ ...checked, scoreTracking: { ...checked.scoreTracking,
+  const durationHint = /several minutes, depending on your device’s speed/;
+  function pendingInsights(panel) {
+    assert.match(panel.textContent, /Resolve all rallies.*Keep or Remove.*Near or Far/);
+    assert.match(panel.textContent, durationHint);
+    assert.equal(panel.querySelector("button, select"), null);
+  }
+  pendingInsights(await openAnalysis(overlap, "pending"));
+  pendingInsights(await openAnalysis({ ...checked, scoreTracking: { ...checked.scoreTracking,
     serveMarkers: [...overlap.scoreTracking.serveMarkers, { id: "orphan", side: "review", timestamp: 55,
-      origin: "manual", ignorePreviousPoint: false }] } }, "pending-serve"), null);
+      origin: "manual", ignorePreviousPoint: false }] } }, "pending-serve"));
+  const removedPanel = await openAnalysis({ ...checked,
+    cuts: checked.cuts.map(cut => ({ ...cut, included: false })),
+    scoreTracking: { ...checked.scoreTracking, serveMarkers: [] } }, "all-removed");
+  assert.match(removedPanel.textContent, /Keep at least one rally/);
+  assert.equal(removedPanel.querySelector("button, select"), null);
   const panelReady = await openAnalysis(checked, "reviewed");
-  assert.equal(button("Process video", panelReady).disabled, false);
-  assert.equal(button("Export deep analysis", panelReady), undefined);
+  assert.match(panelReady.textContent, durationHint);
+  assert.doesNotMatch(panelReady.textContent, /Resolve all rallies/);
+  assert.equal(button("Generate match insights", panelReady).disabled, false);
+  assert.equal(button("Export match insights", panelReady), undefined);
   assert.equal(panelReady.nextElementSibling.classList.contains("td-clip-inspector"), true);
   // Restore a completed analysis with no source attached. A saved name
   // should reach the action, the statistics matrix and the timeline.
@@ -692,10 +711,10 @@ try {
     window.HTMLAnchorElement.prototype.click = function() {
       downloaded = { name: this.download, bytes: fetch(this.href).then(response => response.arrayBuffer()) };
     };
-    await click("Export deep analysis", reopened);
+    await click("Export match insights", reopened);
     for (let i = 0; i < 50 && !downloaded; i++)
       await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
-    assert.equal(downloaded.name, "deep-analysis.json.gz");
+    assert.equal(downloaded.name, "match-insights.json.gz");
     const json = gunzipSync(await downloaded.bytes).toString();
     assert.ok(!json.includes(instanceId) && !json.includes(review.sourceName) && !json.includes(review.projectId));
     const exported = JSON.parse(json);
@@ -719,7 +738,7 @@ try {
   await store.updateReplay(other.instanceId, "names", () => ({ A: "Other" }));
   const shared = { peaks: new Map([[3, Float32Array.of(4,5,6)]]) };
   await store.updateReplay(instanceId, "tracking", () => shared);
-  const resetButton = "Reset deep analysis for this video";
+  const resetButton = "Reset match insights for this video";
   window.confirm = message => {
     assert.match(message, /player names and action corrections/);
     return false;
@@ -729,7 +748,7 @@ try {
   assert.ok(await store.readReplay(instanceId, "result"));
   window.confirm = () => true;
   await click(resetButton, reopened);
-  for (let i = 0; i < 20 && !button("Process video", reopened); i++)
+  for (let i = 0; i < 20 && !button("Generate match insights", reopened); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
   assert.equal(button(resetButton, reopened), undefined);
   assert.equal(reopened.querySelector(".da-actions"), null);
@@ -741,11 +760,11 @@ try {
   assert.deepEqual(await store.readReplay(other.instanceId, "result"), result);
   assert.deepEqual(await store.readReplay(other.instanceId, "names"), { A: "Other" });
   const resetPanel = await openAnalysis(checked, "after-reset", { ...connected, projectInstanceId: instanceId });
-  for (let i = 0; i < 20 && !button("Process video", resetPanel); i++)
+  for (let i = 0; i < 20 && !button("Generate match insights", resetPanel); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
-  assert.equal(button("Process video", resetPanel).disabled, false);
+  assert.equal(button("Generate match insights", resetPanel).disabled, false);
   assert.equal(resetPanel.querySelector(".da-filters select").value, "0");
   const detached = await openAnalysis(checked, "disconnected", review);
-  assert.equal(button("Process video", detached).disabled, true);
+  assert.equal(button("Generate match insights", detached).disabled, true);
   console.log("Rallies UI: combined decisions, web shortcuts, shared Editor state, trims/undo, serve reviews, missing rallies, disconnected playback guards and source reconnection passed.");
 } finally { await act(async () => root.unmount()); dom.window.close(); await server.close(); }

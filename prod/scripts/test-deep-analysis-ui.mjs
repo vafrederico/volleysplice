@@ -266,7 +266,7 @@ test("comparison export preserves full tracking precision, model frames and revi
   const game = summarize(withPlayerOverrides(applyReview(plan, data), { "event:1": "A" }));
   const file = await comparisonFile({ data, game, plan, names: { A: "Ari", Z: "unused" },
     requestedTeamSize: 2, people: observations });
-  assert.equal(file.name, "deep-analysis.json.gz");
+  assert.equal(file.name, "match-insights.json.gz");
   const json = gunzipSync(await file.arrayBuffer()).toString();
   assert.doesNotMatch(json, /private-rally|private-marker|unused/);
   const output = JSON.parse(json);

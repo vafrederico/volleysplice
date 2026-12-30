@@ -6,7 +6,7 @@ import { readReplay, resetDeepAnalysis, updateReplay } from "@/lib/project-store
 import { readTracking, trackingVersion } from "@/lib/on-device/tracking-cache";
 import { downloadBlob } from "@/lib/on-device/export-delivery";
 import { comparisonFile } from "./replay-export";
-import { actionLabel, clock, playerName, reviewedPlan, summarize, type Names } from "./replay-model";
+import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, summarize, type Names } from "./replay-model";
 import { prepareAnalysisDownload } from "@/lib/offline-app";
 import { advanceReplayProgress, startReplayProgress, type ReplayStep } from "@/lib/on-device/replay-progress";
 import { ReplayProgress } from "./ReplayProgress";
@@ -93,7 +93,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
 
   async function reset() {
     if (pendingReset.current || current.current || loading || exporting) return;
-    if (!window.confirm("Reset Deep analysis for this video? This deletes the saved results, player names and action corrections. Your rally edits, scores and downloaded models will stay.")) return;
+    if (!window.confirm("Reset Match Insights for this video? This deletes the saved results, player names and action corrections. Your rally edits, scores and downloaded models will stay.")) return;
     const request = instance ? resetDeepAnalysis(instance) : Promise.resolve();
     pendingReset.current = request;
     setResetting(true);
@@ -108,7 +108,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
       setExportError("");
       setError("");
     } catch {
-      if (pendingReset.current === request) setError("Couldn’t reset Deep analysis. Check browser storage and try again.");
+      if (pendingReset.current === request) setError("Couldn’t reset Match Insights. Check browser storage and try again.");
     } finally {
       if (pendingReset.current === request) {
         pendingReset.current = null;
@@ -167,13 +167,13 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
         people: cache?.people });
       downloadBlob(file, file.name);
     } catch {
-      setExportError("Couldn’t prepare the Deep analysis export. Try again or free up browser memory.");
+      setExportError("Couldn’t prepare the Match Insights export. Try again or free up browser memory.");
     } finally {
       setExporting(false);
     }
   }
   return { plan, game, size, setSize, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
-    exportAnalysis, exporting, exportError, reset, resetting,
+    exportAnalysis, exporting, exportError, reset, resetting, pendingReview: !plan && hasPendingReview(state),
     legacyRoster: !!game && !saved?.data.inference?.rosterSource,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
     seek: (time: number) => { state.setFinalPreview(false); state.setPlayhead(time); }, time: state.playhead };
@@ -306,13 +306,19 @@ function Controls({ analysis }: { analysis: Analysis }) {
   </>;
 }
 
-export function DeepAnalysis() {
+const processingTime = "Processing can take several minutes, depending on your device’s speed.";
+
+export function MatchInsights() {
   const analysis = useReplay()!;
   const { plan, job, game, run, cancel, loading, stale, connected, error, names, seek } = analysis;
-  if (!plan) return null;
-  return <details className="da-panel" open>
-    <summary>Deep analysis</summary>
-    <div className="da-content">
+  return <details className="da-panel">
+    <summary>Match Insights</summary>
+    {!plan ? <div className="da-content">
+      <p role="status">{analysis.pendingReview
+        ? "Resolve all rallies before generating insights. In the Rallies tab, choose Keep or Remove for flagged rallies and Near or Far for flagged serves."
+        : "Keep at least one rally to generate match insights."}</p>
+      <p>{processingTime}</p>
+    </div> : <div className="da-content">
       {error && <p role="alert">{error}</p>}
       {!loading && !analysis.resetting && !job && connected && <div className="da-filters">
         <label>Players per team <select disabled={!!analysis.notice} value={analysis.size} onChange={e => analysis.setSize(Number(e.target.value))}>
@@ -320,12 +326,13 @@ export function DeepAnalysis() {
           {[2, 3, 4, 6].map(n => <option key={n} value={n}>{n}</option>)}
         </select></label>
       </div>}
-      {analysis.resetting ? <p role="status">Resetting Deep analysis…</p> :
-        loading ? <p role="status">Checking saved analysis…</p> : game && !job ? <>
+      {analysis.resetting ? <p role="status">Resetting Match Insights…</p> :
+        loading ? <p role="status">Checking for saved insights…</p> : game && !job ? <>
         {analysis.legacyRoster && <>
           <p role="status">{analysis.notice || (connected
             ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
             : "Reconnect the source video to update player tracking.")}</p>
+          {connected && !analysis.notice && <p>{processingTime}</p>}
           <button type="button" disabled={!connected || !!analysis.notice} onClick={run}>Update player tracking</button>
         </>}
         <p>{analysis.size ? "Selected" : "Detected"} {game.players.length / 2} players per team ({game.players.length} total).
@@ -334,7 +341,7 @@ export function DeepAnalysis() {
         <ReplayStats game={game} names={names} seek={seek} />
         <Actions analysis={analysis} />
         <button type="button" disabled={analysis.exporting} onClick={analysis.exportAnalysis}>
-          {analysis.exporting ? "Preparing export…" : "Export deep analysis"}
+          {analysis.exporting ? "Preparing export…" : "Export match insights"}
         </button>
         {analysis.exportError ? <p role="alert">{analysis.exportError}</p> :
           <p>For Rally Replay comparison. Includes player names and tracking data. Video and audio stay out of the file.</p>}
@@ -342,18 +349,19 @@ export function DeepAnalysis() {
         <ReplayProgress steps={job} duration={plan.end - plan.start} />
         <button type="button" disabled={job.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
       </> : <>
-        <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to analyze these rallies." : stale
-          ? "The analysis window, lineup or court assignments changed. Update the estimates to match."
-          : "Analyze the full game on this device and show results for kept rallies.")}</p>
+        <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to generate match insights." : stale
+          ? "Update match insights to reflect changes to the game window, lineup or court assignments."
+          : "Track players and the ball, review actions, and see statistics for kept rallies.")}</p>
+        {!analysis.notice && <p>{processingTime}</p>}
         <button type="button" className="td-primary-button" disabled={!connected || !!analysis.notice} onClick={run}>
-          {stale ? "Update analysis" : "Process video"}
+          {stale ? "Update match insights" : "Generate match insights"}
         </button>
       </>}
       {!loading && !analysis.resetting && !job && (game || stale) &&
         <button type="button" disabled={!!analysis.notice || analysis.exporting} onClick={analysis.reset}>
-          Reset deep analysis for this video
+          Reset match insights for this video
         </button>}
-    </div>
+    </div>}
   </details>;
 }
 

@@ -45,10 +45,12 @@ Neural runs also sample 2 Hz image context from 3 seconds before the game window
 - **Failure recovery:** If score-specialist extraction fails, the browser shows the error and still opens the editor with the completed rally analysis. You can rerun just the missing specialist stage from the score panel without repeating AV extraction.
 - **Score display & burn-in:** Score tracking is enabled by default per project. Ignored, disabled, and suppressed rallies are filtered out of the score without modifying stored model output. **Preview score on video** toggles the editor preview overlay; **Render score on final video** (default on when score tracking is enabled, including for older drafts) composites the Team 1 / Team 2 scoreboard onto the top-left of every exported MP4 frame through a reusable canvas using the same decode/AVC encode pipeline.
 
-## Deep analysis experiment
+## Match Insights
 
-Finish the pending rally and serving-side decisions, then open **Editor** and
-choose **Process video** above **Current rally**. This runs locally. Review
+In **Editor**, expand **Match Insights** above **Current rally**. Finish any
+pending rally and serving-side decisions in **Rallies** and keep at least one
+rally. Then choose **Generate match insights**. Processing runs locally and
+can take several minutes depending on your device’s speed. Review
 the estimated contacts, select an action or a timeline mark to seek, or select
 a statistics count repeatedly to cycle through its plays with two seconds of
 lead-in. Set traces accumulate up to the playhead. Their filters use the
@@ -60,12 +62,12 @@ add attempts. A replayed rally stays visible in the action list but contributes
 no statistics. A missing serve or a score reset cannot award an inferred point.
 The statistics use the same outcome rules as the Rally Replay viewer.
 
-Deep analysis runs in a dedicated browser worker using TypeScript, the
+Match Insights runs in a dedicated browser worker using TypeScript, the
 shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
 server inference or media upload is required. Replay adds about 14 MB of
 model weights. The ball model is shared with serving-side analysis.
 
-In the static build, starting Deep Analysis checks for verified offline files.
+In the static build, starting Match Insights checks for verified offline files.
 If any are missing, confirm the download of models and dependencies (about
 100 MB for a fresh install). Canceling or failing verification stops the run.
 Regular rally analysis does not trigger this download. Reopen the same URL
@@ -77,7 +79,7 @@ game duration covered by a step divided by its elapsed time. ETA is the
 remaining time for that step, estimated after enough work has completed.
 Setup and storage have no video speed. Cached and skipped steps are labeled.
 
-Deep analysis reuses compatible 10 Hz ball peaks from the main pass. It builds
+Match Insights reuses compatible 10 Hz ball peaks from the main pass. It builds
 its roster from Replay's own 10 Hz pose detections and appearance descriptors.
 The 2 Hz serving-side player scan stays separate. Choose a team size to override
 the estimated count. The worker selects a clear lineup, applies the reviewed
@@ -86,7 +88,7 @@ examples. Both automatic and supplied rosters feed the same feature and scoring
 code. Sixes requires another video pass for the roster-dependent far-court crop.
 Older results remain available until **Update player tracking** succeeds.
 Recheck saved names because the new run can assign different letters.
-To start over, choose **Reset deep analysis for this video** and confirm.
+To start over, choose **Reset match insights for this video** and confirm.
 This clears the saved run, player names and individual action corrections
 for the current project and restores automatic team sizing. Rally edits,
 scores, shared detections and downloaded models stay available.
@@ -120,8 +122,8 @@ are excluded from regular project exports and feedback files.
 
 ### Temporary Rally Replay comparison export
 
-Under **Deep analysis → Actions**, select **Export deep analysis**. The browser
-saves `deep-analysis.json.gz` (plain JSON if gzip is unavailable). Keep this file
+Under **Match Insights → Actions**, select **Export match insights**. The browser
+saves `match-insights.json.gz` (plain JSON if gzip is unavailable). Keep this file
 private. It contains player names and cached appearance descriptors. It omits
 source media, filenames and project IDs. The export works without reconnecting
 the video and includes every player regardless of the overlay filters.
@@ -172,7 +174,7 @@ In the feature profile, `hdrFrames` counts pictures converted by the pool.
 and excludes conversion time that overlaps other work.
 Keep inputs and benchmark output outside Git.
 
-### Benchmarking deep analysis
+### Benchmarking Match Insights
 
 Set `WEB_BENCH_REPLAY_RANGES` to a JSON array of ordered, non-overlapping
 `[start, end]` pairs in source seconds and use the runner above. This mode
