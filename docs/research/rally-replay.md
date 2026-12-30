@@ -15,8 +15,10 @@ full-rally and contact-only boxes. The ring and short trail follow detections
 sampled at 10 Hz. A dashed ring marks a gap filled from neighboring samples.
 Long gaps stay blank. These are predictions and can be wrong during occlusion.
 
-Use **H** to toggle set traces independently of the ball ring. Teal paths
-accumulate across rallies up to the playhead. Scrub backward to remove later
+Use **H** to toggle set traces independently of the ball ring. Choose **Both**,
+**Near** (teal) or **Far** (gold) to filter by the setter's side of the net
+at contact, relative to the camera. Paths accumulate across rallies up to
+the playhead. Scrub backward to remove later
 paths. A coral dot marks the attack when the ball position is available.
 Click or tap the dot to seek to two seconds before the corresponding set.
 Playback stays paused if you were paused and continues if you were playing.
@@ -24,7 +26,67 @@ When dots coincide, the most recent visible attack is selected first.
 The next touch must be an attack in the same rally to count as a pairing.
 **No attack** includes free balls and sets with no recorded follow-up.
 Use **J** for the setter and **K** for the attacker. Hold Shift to cycle
-backward. Both filters start at All and reset when switching videos.
+backward. Switching videos resets the side and player filters.
+
+Open **Statistics** (**G**) and select any count to seek two seconds before
+the matching contact, or to the start of the video if less time is available.
+Set pairs use the set as the contact. Select the same count again to cycle
+through plays. Seeking preserves the current play or pause state.
+
+Choose **Kill rate** to review attack results by player and for the full game.
+The last attack earns a point if the attacker's team serves next. An **attack
+error** requires the attack to be the final touch of the rally and the
+opponents to serve next. Any later touch, including a block, rules out an
+error. Both rates use all attacks as the denominator. Team membership is
+compared at the attack frame so switching ends does not change the result.
+Outside attacks and attacks without a known next serve count as attempts only.
+
+Choose **Serving** for per-player and full-game estimates. Select a count
+to cycle through the corresponding serves. The next rally's server indicates
+the point winner, accounting for teams switching ends.
+
+- A **no-touch ace** wins the point without a receiving touch. A **serve
+  error** loses it without a receiving touch.
+- A **touched ace** wins after one or two receiving touches with no attack
+  and no return to the serving team.
+- A **free ball** counts when the receiving team's first possession ends
+  with a free ball that the serving team touches next. The eventual point
+  winner does not matter.
+- **Effectiveness** is the sum of no-touch aces, touched aces and returned
+  free balls divided by all recorded serves.
+
+Only rallies that begin with a single serve can earn an outcome. Outside
+serves and ambiguous rallies still count toward attempts. A missing next
+serve prevents credit for aces and errors but leaves observed returns intact.
+
+Choose **Passing** to review each player’s passes and the full-game totals.
+Select any count to cycle through the matching passes.
+
+- A **dig** starts with a pass of an opposing attack, including an attack
+  deflected by a teammate’s block. It counts if the passing team sets or
+  attacks, or if the opponents play the ball again in the same rally.
+- A **receive** requires the passing team to set or attack on its first
+  possession after an opposing serve. Both successes count regardless of
+  who wins the rally.
+- An unsuccessful pass counts as a **dig error** or **receive error** only
+  when the opponents serve in the next rally. Without a known next serve,
+  the unsuccessful pass stays unclassified.
+- **Made** and **Errors** show counts and percentages for digs and receives.
+  Each percentage divides its count by the combined made and error counts
+  for that category. Unclassified passes are excluded. A dash means there
+  were no classified attempts. The **All** row uses the combined counts.
+- **Passes** includes all recorded passes, including free-ball receptions
+  and passes outside labeled rallies. The four categories can therefore
+  add up to fewer than the total.
+
+For side colors and point estimates, include the roster's `sides` array
+in each replay video or offline input record. Each entry gives the first
+frame and the letters on the near side, for example
+`[[0, ["A", "C"]], [900, ["B", "D"]]]`. Start at frame zero and list changes
+in increasing order. For existing predictions, supply the same array in
+`replay.sides[videoKey]` in the release ledger or on the cut catalog's video
+entry as `sides`. Keep all other roster fields private. Without side data
+the viewer uses a single trace color and marks point estimates unavailable.
 
 ## Serving a release
 

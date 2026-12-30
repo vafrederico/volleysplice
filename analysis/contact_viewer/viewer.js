@@ -229,7 +229,7 @@ function drawFocus(g){
   times($('times'),lo,hi,true);
   const band=drawCut(g,lo,hi);
   if(g.core && (g.core[1]-g.core[0])*track.clientWidth/span>75)
-    band.firstChild.textContent=g.label.toUpperCase();
+    band.firstChild.textContent=g.label;
   const cursor=document.createElement('i');cursor.className='needle';
   track.append(band,cursor);
   // Stack simultaneous touches on opposite sides. Narrow dense sequences use letters.
@@ -383,11 +383,15 @@ function ballAt(ball,f){
 // Match only adjacent contacts. A block or a later attack must never
 // extend a set past the first touch that ended its flight.
 let setTraces=[];
+let traceSide='';
 function prepareSets(){
   highlightSet(null);
   const layer=$('setPaths');
   layer.replaceChildren();
   setTraces=[];
+  traceSide='';
+  $('courtFilter').hidden=!game.sides?.length;
+  for(const b of $('courtFilter').children)b.setAttribute('aria-pressed',String(!b.dataset.side));
   const pairs=[];
   for(const e of game.events){
     if(e.a!=='set')continue;
@@ -395,14 +399,16 @@ function prepareSets(){
     const sameRally=next?.group===e.group && next.a!=='serve';
     const attacker=sameRally && next.a==='attack'?next.p:'none';
     // A missing ball track suppresses the trace, not the predicted pairing.
-    if(attacker!=='none')pairs.push({start:e.f,setter:e.p,attacker});
+    if(attacker!=='none')pairs.push({f:e.f,setter:e.p,attacker});
     if(!game.ball)continue;
     // A set outside a labeled rally may still have tracked ball samples.
     const limit=e.group.core?e.group.end:Math.min(next?.f??game.frames-1,e.group.hi);
     const end=sameRally?next.f:Math.min(limit,e.f+3*game.fps);
     const path=document.createElementNS(layer.namespaceURI,'path');
+    const side=courtSide(game.sides,e.p,e.f)??'';
+    path.dataset.side=side;
     layer.append(path);
-    setTraces.push({start:e.f,end,setter:e.p,attacker,path,until:null});
+    setTraces.push({start:e.f,end,setter:e.p,attacker,side,path,until:null});
   }
   for(const role of ['setter','attacker']){
     const select=$(role);
@@ -442,21 +448,22 @@ function drawStats(pairs){
   const body=table.createTBody();
   const foot=table.createTFoot().insertRow();
   header(foot,'Attacks','row').dataset.action='attack';
-  const cell=(row,items,label,action)=>{
+  const cell=(row,items,label,action,rate)=>{
     const td=row.insertCell();
     if(!items.length){
       td.textContent='0';
+      if(rate)td.append(span('passRate',rate));
       return;
     }
     let index=0;
-    const title=label+' · '+items.length+' · '+(action?'Jump to contact':'Seek 2 seconds before set');
+    const title=label+' · '+items.length+(rate?' · '+rate:'')+' · Seek 2 seconds before '+(action||'set');
     const b=button(String(items.length),'',title,()=>{
-      if(action)jump(items[index]);
-      else seekSet(items[index]);
+      seekBeforeContact(items[index].f);
       index=(index+1)%items.length;
     });
     if(action)b.dataset.action=action;
     else b.dataset.pairs=items.length;
+    if(rate)b.append(span('passRate',rate));
     td.append(b);
   };
   for(const setter of players){
@@ -474,6 +481,64 @@ function drawStats(pairs){
   const peak=Math.max(1,...Array.from(cells,b=>Number(b.dataset.pairs)));
   for(const b of cells)b.style.setProperty('--level',(24+76*b.dataset.pairs/peak)+'%');
   $('matrixScroll').scrollTo(0,0);
+
+  function playerTable(table,action,attempts,results){
+    table.tBodies[0]?.remove();
+    table.tFoot?.remove();
+    const rows=table.createTBody();
+    const columns=Array.from(table.tHead.rows[0].cells).reduce((sum,th)=>sum+th.colSpan,0);
+    const addRow=(row,player,items)=>{
+      const label=player?'Player '+player:'All players';
+      header(row,player||'All','row');
+      cell(row,items,label+' '+(action==='pass'?'passes':action+'s'),action);
+      if(game.sides?.length)results(row,label,items);
+      else{
+        while(row.cells.length<columns)row.insertCell().textContent='—';
+      }
+    };
+    for(const player of players)addRow(rows.insertRow(),player,attempts.filter(e=>e.p===player));
+    addRow(table.createTFoot().insertRow(),null,attempts);
+    table.parentElement.scrollTo(0,0);
+  }
+  const attackResults=attackOutcomes(groups,game.sides);
+  playerTable($('kills'),'attack',attacks,(row,label,items)=>{
+    const winners=items.filter(e=>attackResults.get(e)==='point');
+    const errors=items.filter(e=>attackResults.get(e)==='error');
+    cell(row,winners,label+' estimated points','attack');
+    cell(row,errors,label+' attack errors','attack');
+    row.insertCell().textContent=percentage(winners.length,items.length);
+    row.insertCell().textContent=percentage(errors.length,items.length);
+  });
+  $('killNote').textContent=game.sides?.length?
+    'The last attack earns a point if that team serves next. It counts as an error if nobody touches the ball afterward and the opponents serve next. Both rates use all attacks.':
+    'Attack points, errors and rates need team rosters for this video.';
+
+  const serves=game.events.filter(e=>e.a==='serve');
+  const outcomes=serveOutcomes(groups,game.sides);
+  playerTable($('serving'),'serve',serves,(row,label,items)=>{
+    const stats=serveStats(items,outcomes);
+    cell(row,stats.noTouch,label+' no-touch aces','serve');
+    cell(row,stats.touched,label+' touched aces','serve');
+    cell(row,stats.error,label+' serve errors','serve');
+    cell(row,stats.freeBall,label+' free balls received','serve');
+    row.insertCell().textContent=stats.effectiveness;
+  });
+  $('serveNote').textContent=game.sides?.length?
+    'Effectiveness = (no-touch aces + touched aces + free balls returned) ÷ all serves. Touched aces end after 1–2 touches without an attack.':
+    'Serve outcomes and effectiveness need team rosters for this video.';
+
+  const passes=game.events.filter(e=>e.a==='pass');
+  const passing=passOutcomes(groups,game.sides);
+  playerTable($('passing'),'pass',passes,(row,label,items)=>{
+    const stats=passStats(items,passing);
+    cell(row,stats.dig,label+' digs','pass',stats.digRate);
+    cell(row,stats.digError,label+' dig errors','pass',stats.digErrorRate);
+    cell(row,stats.receive,label+' receives','pass',stats.receiveRate);
+    cell(row,stats.receiveError,label+' receive errors','pass',stats.receiveErrorRate);
+  });
+  $('passNote').textContent=game.sides?.length?
+    'Digs follow attacks. Receives follow serves. Each percentage uses the made and error counts for that category.':
+    'Dig and receive results need team rosters for this video.';
 }
 function setPath(start,end){
   const ball=game.ball;
@@ -518,9 +583,9 @@ function attackAt(event){
   }
   return closest;
 }
-function seekSet(s){
+function seekBeforeContact(contactFrame){
   highlightSet(null);
-  seek(s.start-2*game.fps);
+  seek(contactFrame-2*game.fps);
 }
 function drawSets(f){
   const enabled=pressed('sets');
@@ -529,7 +594,8 @@ function drawSets(f){
   const setter=$('setter').value, attacker=$('attacker').value;
   let count=0;
   for(const s of setTraces){
-    const show=f>=s.start && (!setter||setter===s.setter) && (!attacker||attacker===s.attacker);
+    const show=f>=s.start && (!traceSide||traceSide===s.side) &&
+      (!setter||setter===s.setter) && (!attacker||attacker===s.attacker);
     const until=show?Math.min(f,s.end):null;
     // Completed paths persist across rallies. Only the moving tip changes.
     if(until!==s.until){
@@ -556,7 +622,7 @@ function drawSets(f){
             if(event.key!=='Enter' && event.key!==' ')return;
             event.preventDefault();
             event.stopPropagation();
-            seekSet(s);
+            seekBeforeContact(s.start);
           };
           $('setPaths').append(s.dot);
         }
@@ -720,7 +786,7 @@ $('screen').onpointermove=event=>highlightSet(attackAt(event));
 $('screen').onpointerleave=()=>highlightSet(null);
 $('screen').onclick=event=>{
   const s=event.detail===0 ? setTraces.find(t=>t.dot===event.target) : attackAt(event);
-  if(s)seekSet(s);
+  if(s)seekBeforeContact(s.start);
   else play();
 };
 $('play').onclick=play;
@@ -773,6 +839,11 @@ rails.addEventListener('click',ev=>{
 $('rate').onchange=()=>film.playbackRate=Number($('rate').value);
 $('ball').onclick=()=>{set('ball',!pressed('ball'));drawBall(Number($('time').value));};
 $('setter').onchange=$('attacker').onchange=()=>drawSets(Number($('time').value));
+for(const b of $('courtFilter').children)b.onclick=()=>{
+  traceSide=b.dataset.side;
+  for(const option of $('courtFilter').children)option.setAttribute('aria-pressed',String(option===b));
+  drawSets(Number($('time').value));
+};
 $('sets').onclick=()=>{
   set('sets',!pressed('sets'));
   $('setFilters').hidden=!pressed('sets');
@@ -792,6 +863,13 @@ $('replay').onclick=()=>{
   if(film.paused)play();
 };
 $('who').onchange=$('what').onchange=drawList;
+for(const b of $('statsView').children)b.onclick=()=>{
+  for(const option of $('statsView').children){
+    option.setAttribute('aria-pressed',String(option===b));
+    $(option.getAttribute('aria-controls')).hidden=option!==b;
+  }
+  follow();
+};
 $('toggleStats').onclick=()=>{
   const panel=$('statsPanel');
   panel.hidden=!panel.hidden;
@@ -807,7 +885,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey||e.ctrlKey||e.metaKey||$('guide').open)return;
   if(e.target.matches('select,input')&&['ArrowLeft','ArrowRight',' '].includes(e.key))return;
   const key=e.key.toLowerCase();
-  if(e.key===' '&&e.target.closest('#stats button'))return;
+  if(e.key===' '&&e.target.closest('#stats button,#courtFilter button'))return;
   const clicks={' ':'play','arrowleft':'prev','arrowright':'next','[':'back',']':'forward',r:'replay',l:'repeat',s:'rate',m:'audio',f:'expand',a:'follow',o:'ball',g:'toggleStats','?':'help'};
   if(key==='h'){
     if(!e.repeat)$('sets').click();

@@ -2,7 +2,8 @@
 :root{color-scheme:dark;--core:#9cdb57;--pad:color-mix(in srgb,var(--core) 32%,#171e1a);--accent:#c6f24e;--line:#272727;--dim:#aaa;--back:#111;--edge:clamp(16px,1.65vw,32px)}
 [data-action="serve"]{--action:#ffda55}
 [data-action="pass"]{--action:#64baff}
-[data-action="set"]{--action:#48e2c1}
+[data-action="set"],[data-side="near"]{--action:#48e2c1}
+[data-side="far"]{--action:#ffbf48}
 [data-action="attack"]{--action:#ff746c}
 [data-action="block"]{--action:#cc9aff}
 [data-action="freeball"]{--action:#ff9f48}
@@ -38,14 +39,18 @@ main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1f
 #flight,#setPaths{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none}
 #flight{z-index:3}
 #setPaths{stroke:var(--action);stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6;filter:drop-shadow(0 1px 1px #0009)}
-#setPaths path{opacity:.58}
+#setPaths path{opacity:.68;stroke:var(--action)}
 #setPaths path.live{opacity:1;stroke-width:4}
 #setPaths circle{fill:var(--action);stroke:#151515;stroke-width:1;pointer-events:all}
 #setPaths circle.highlight,#setPaths circle:focus-visible{stroke:white;stroke-width:2;r:7px}
 #setPaths path.highlight{opacity:1;stroke-width:4}
 #sets[aria-pressed=true] svg{color:var(--action)}
 #sets:disabled{display:none}
-#setFilters:not([hidden]){display:flex;align-items:center;justify-content:end;gap:6px;padding:2px 0 5px}
+#setFilters:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;justify-content:end;gap:6px;padding:2px 0 5px}
+.switch:not([hidden]){display:flex;background:#191919;border-radius:7px;padding:2px}
+.switch button{height:28px;border-radius:5px;color:#ccc;font-size:12px}
+.switch button[aria-pressed=true]{background:#3a3a3a;color:white}
+#courtFilter [data-side]:not([data-side=""])::before{content:"";width:13px;height:3px;background:var(--action);border-radius:2px}
 #setCount{font-size:13px;color:#ccc;white-space:nowrap;margin-right:5px}
 #setFilters select{background:#222;height:32px}
 #setFilters select:hover{background:#313131}
@@ -94,7 +99,7 @@ main{display:grid;max-width:1920px;margin:auto;grid-template-columns:minmax(0,1f
 .times{display:flex;justify-content:space-between;color:#b4bdb6;font:600 11px/1.2 ui-monospace,Consolas,monospace;margin:4px 0}
 #track{height:82px}
 #track .cut{top:12px;bottom:12px;border-radius:0;pointer-events:none}
-#track .cut i{inset-block:13px;display:grid;place-items:center;overflow:hidden;font:750 10px/1 ui-monospace,Consolas,monospace;letter-spacing:.08em;color:#16240d;white-space:nowrap}
+#track .cut i{inset-block:13px;display:grid;place-items:center;overflow:hidden;font:700 11px/1 Inter,system-ui,sans-serif;color:#16240d;white-space:nowrap}
 .needle{width:2px;background:white;box-shadow:0 0 0 1px #0009;position:absolute;inset-block:0;transform:translateX(-50%);pointer-events:none;z-index:3}
 .touch{position:absolute;padding:0;transform:translateX(-50%);height:22px;top:var(--offset);min-width:22px;gap:0;border-radius:4px;color:#101010;background:var(--action);font-size:12px;font-weight:750;z-index:4;cursor:pointer}
 .touch span{font-size:11px;font-weight:550;color:var(--action);background:#141917;padding:0 5px;line-height:20px;margin-right:1px;border-radius:0 3px 3px 0}
@@ -150,9 +155,36 @@ aside{grid-column:2;grid-row:1/4;min-height:0;border-left:1px solid var(--line);
 #toggleStats[aria-expanded=true] svg{transform:rotate(180deg)}
 #stats [data-action]{color:var(--action)}
 #statsPanel{padding:0 max(8px, var(--edge) - 10px) 12px;font-size:12px}
-#statsPanel .line,#statsNote{margin:0 10px;color:var(--dim)}
+#statsPanel .line,#statsPanel p{margin:0 10px;color:var(--dim)}
+#statsView{margin:0 10px 8px}
+#statsView button{flex:1;padding-inline:3px;white-space:nowrap}
 #pairCount{margin-left:auto}
-#matrixScroll{max-height:clamp(207px,calc(100dvh - 525px),440px);overflow:auto;margin:6px 0;scrollbar-width:thin;scrollbar-color:#555 transparent;scroll-padding:28px 40px 28px 52px}
+#matrixScroll,.statsScroll{max-height:clamp(180px,calc(100dvh - 565px),440px);overflow:auto;margin:6px 0;scrollbar-width:thin;scrollbar-color:#555 transparent;scroll-padding:28px 40px 28px 52px}
+.statsScroll{scroll-padding:40px 0}
+.playerStats{border-collapse:collapse;width:100%;font-size:13px;--inset:3px}
+.playerStats :is(th,td){height:32px;text-align:right;padding:0 var(--inset)}
+.playerStats th:first-child{text-align:left}
+.playerStats thead th,.playerStats tfoot tr>*{position:sticky;background:#111;font-weight:600}
+.playerStats thead th{top:0;color:#bbb;font-size:12px;height:40px;line-height:1.2;white-space:nowrap}
+.playerStats tfoot tr>*{bottom:0}
+.playerStats tbody tr{border-bottom:1px solid #222}
+.playerStats button{font:inherit;height:30px;padding:0 var(--inset);margin-inline:calc(-1 * var(--inset));width:calc(100% + 2 * var(--inset));justify-content:end;outline-offset:-2px}
+.playerStats tbody tr:is(:hover,:focus-within){background:#171717}
+#passing thead{position:sticky;top:0}
+#passing thead th{position:static;height:22px;text-align:right}
+#passing thead th[rowspan]:first-child{text-align:left}
+#passing th[scope=colgroup]{color:white;text-align:center}
+#passing :is(th[scope=colgroup],thead tr:nth-child(2) th:nth-child(odd),td:nth-child(3),td:nth-child(5)){border-left:1px solid var(--line)}
+#passing td{height:46px}
+#passing button{height:44px;flex-direction:column;align-items:end;justify-content:center;gap:0}
+#passing .passRate{display:block;color:#ccc;font-size:12px;font-weight:400}
+#passingView .statsScroll{scroll-padding-top:44px}
+@container (max-width:375px){
+  .playerStats{--inset:2px}
+  .playerStats thead th{font-size:11px}
+  .statsScroll{margin-inline:-5px}
+  #passing{font-size:12px}
+}
 #matrix{width:100%;border-spacing:2px;line-height:1}
 #matrix :is(td,th){padding:0;text-align:center;height:25px;min-width:22px}
 #matrix th{font-weight:600}
@@ -209,7 +241,8 @@ dd{margin:0}
   #latest .line{display:block}#latest h2{font-size:12px}#replay{padding:0}#detail{margin:0}
   .summary strong{font-size:16px}.summary .initial{width:32px;height:32px;font-size:16px}
   #focus{order:2}#density{order:3}#stats,#log>.line,#filters,#list{order:4}
-  #matrixScroll{max-height:none}
+  #matrixScroll,.statsScroll{max-height:none}
+  .playerStats :is(td,button){height:40px}
   #matrix :is(td,th){height:32px;min-width:30px}
   #list{max-height:60dvh;overscroll-behavior:auto}
   #map{column-gap:1px}#map span{padding-right:4px}
@@ -221,6 +254,10 @@ dd{margin:0}
   #sets,#ball{font-size:0;gap:0}
 }
 @media(max-width:580px){
+  #setFilters:not([hidden]){display:grid;grid-template-columns:1fr 1fr}
+  #courtFilter{justify-self:end;grid-column:2}
+  #setFilters select{width:100%}
+  #setFilters:has(#courtFilter[hidden]) #setCount{grid-column:1/-1}
   header:has(#videoGroup:not([hidden])){height:auto;flex-wrap:wrap;justify-content:space-between;padding-block:6px}
   #library:has(#videoGroup:not([hidden])){order:1;width:100%;display:grid;grid-template-columns:1.15fr 1fr}
   #library:has(#videoGroup:not([hidden])) select{max-width:100%;width:100%}
@@ -228,7 +265,7 @@ dd{margin:0}
   #focus .line{gap:0}#focus .line button{padding-inline:6px}
   #modes{margin-right:4px}#rally{font-size:13px}
   #repeat{font-size:12px;gap:3px}
-  .key{gap:9px;font-size:10px}
+  .key{gap:9px}
   .toolbar{gap:0}.toolbar button{padding:0 4px}#clock{font-size:12px;margin-left:2px}
   #rate{padding:0;font-size:12px}#total{font-size:11px}
   #outline{font-size:11px;padding:0 2px;min-width:0;height:29px}

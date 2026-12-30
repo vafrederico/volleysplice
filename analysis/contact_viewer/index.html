@@ -48,6 +48,11 @@
     </div>
     <div id="setFilters" role="group" aria-label="Set traces" hidden>
       <span id="setCount" role="status"></span>
+      <div id="courtFilter" class="switch" role="group" aria-label="Filter traces by court side">
+        <button data-side="" aria-pressed="true">Both</button>
+        <button data-side="near" aria-pressed="false">Near</button>
+        <button data-side="far" aria-pressed="false">Far</button>
+      </div>
       <select id="setter" aria-label="Filter traces by setter" title="Setter (J)"></select>
       <select id="attacker" aria-label="Filter traces by attacker" title="Attacker (K)"></select>
     </div>
@@ -87,11 +92,62 @@
         <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m5 8 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
       </button></h2>
       <div id="statsPanel" hidden>
-        <div class="line"><span>Setter ↓</span><span>Attacker →</span><span id="pairCount"></span></div>
-        <div id="matrixScroll">
-          <table id="matrix" aria-label="Sets by setter and attacker for the full video" aria-describedby="statsNote"></table>
+        <div class="switch" id="statsView" role="group" aria-label="Statistic">
+          <button aria-controls="pairsView" aria-pressed="true">Set pairs</button>
+          <button aria-controls="killsView" aria-pressed="false">Kill rate</button>
+          <button aria-controls="servingView" aria-pressed="false">Serving</button>
+          <button aria-controls="passingView" aria-pressed="false">Passing</button>
         </div>
-        <p id="statsNote">Full video. Totals include unpaired actions.</p>
+        <div id="pairsView">
+          <div class="line"><span>Setter ↓</span><span>Attacker →</span><span id="pairCount"></span></div>
+          <div id="matrixScroll">
+            <table id="matrix" aria-label="Sets by setter and attacker for the full video" aria-describedby="statsNote"></table>
+          </div>
+          <p id="statsNote">Full video. Totals include unpaired actions.</p>
+        </div>
+        <div id="killsView" hidden>
+          <div id="killsScroll" class="statsScroll">
+            <table id="kills" class="playerStats" aria-label="Estimated attack results for the full video" aria-describedby="killNote">
+              <thead><tr>
+                <th scope="col" aria-label="Player">By</th><th scope="col">Attacks</th>
+                <th scope="col">Points</th><th scope="col">Errors</th>
+                <th scope="col">Kill rate</th><th scope="col">Error rate</th>
+              </tr></thead>
+            </table>
+          </div>
+          <p id="killNote"></p>
+        </div>
+        <div id="servingView" hidden>
+          <div class="statsScroll">
+            <table id="serving" class="playerStats" aria-label="Estimated serving results for the full video" aria-describedby="serveNote">
+              <thead><tr>
+                <th scope="col" aria-label="Player">By</th><th scope="col">Serves</th>
+                <th scope="col">No-touch<br>aces</th><th scope="col">Touched<br>aces</th>
+                <th scope="col">Errors</th><th scope="col">Free<br>balls</th>
+                <th scope="col" aria-label="Serve effectiveness" title="Serve effectiveness">Eff. %</th>
+              </tr></thead>
+            </table>
+          </div>
+          <p id="serveNote"></p>
+        </div>
+        <div id="passingView" hidden>
+          <div class="statsScroll">
+            <table id="passing" class="playerStats" aria-label="Estimated passing results for the full video" aria-describedby="passNote">
+              <colgroup span="2"></colgroup><colgroup span="2"></colgroup><colgroup span="2"></colgroup>
+              <thead>
+                <tr>
+                  <th scope="col" rowspan="2" aria-label="Player">By</th><th scope="col" rowspan="2">Passes</th>
+                  <th scope="colgroup" colspan="2">Digs</th><th scope="colgroup" colspan="2">Receives</th>
+                </tr>
+                <tr>
+                  <th scope="col">Made</th><th scope="col">Errors</th>
+                  <th scope="col">Made</th><th scope="col">Errors</th>
+                </tr>
+              </thead>
+            </table>
+          </div>
+          <p id="passNote"></p>
+        </div>
       </div>
     </section>
     <section id="log">
@@ -105,11 +161,15 @@
   <div class="line"><h2>Rally replay</h2><button id="close" title="Close (Escape)" data-icon="close"></button></div>
   <p>These are model predictions. Pass includes reception and defense. Attack includes dumps. Player letters are local to each video.</p>
   <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. Action list filters only affect the list.</p>
-  <p>Statistics cover the full video, including outside actions. Each row shows who set the ball and each column shows who attacked it. A pair counts when the next action in the same group is an attack. Select a count repeatedly to cycle through plays. Pairs start two seconds before the set. Player totals jump to the contact.</p>
+  <p>Statistics cover the full video, including outside actions. Select a count to seek two seconds before the contact. Select it again to cycle through matching plays. In Set pairs, rows show setters and columns show attackers. A pair counts when the next action in the same group is an attack. Playback starts two seconds before the set.</p>
   <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
   <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
   <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
-  <p>Set traces show ball paths from the start of the video to the playhead. Select a coral attack dot to jump to two seconds before its set. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost. Choose either player or both to narrow the traces.</p>
+  <p>Set traces show ball paths up to the playhead. Teal marks the near side and gold the far side at the time of the set. Filter by side, setter or attacker. Select a coral attack dot to jump to two seconds before its set. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost.</p>
+  <p>The last attack earns a point if the attacker’s team serves next. An attack error requires the attack to be the final touch of the rally and the opponents to serve next. Kill and error rates divide each count by all attacks. Select a count to replay those attacks.</p>
+  <p>Serving uses the next rally’s server to estimate who won. With no receiving touch, a win is a no-touch ace and a loss is a serve error. A touched ace ends in a serving point after one or two receiving touches without an attack or a return.</p>
+  <p>Serve effectiveness counts both types of aces and free balls the serving team plays on the first return, divided by all serves. A free ball counts regardless of who wins. Without a known next serve, aces and errors stay uncredited. Select a count to replay the serves.</p>
+  <p>After an opposing attack, a pass counts as a dig if the passing team sets or attacks, or if the opponents play the ball again in the same rally. This includes attacks deflected by a teammate’s block. After a serve, a receive still requires a set or attack by the passing team. An unsuccessful pass counts as an error only if the opponents serve next.</p>
   <p id="model"></p>
   <p>Rally windows include predictions up to one second beyond the recorded edges. A dotted column marks actions farther outside.</p>
   <dl>
@@ -126,6 +186,6 @@
   </dl>
 </dialog>
 <script id="data" type="application/json">{{VIDEOS}}</script>
-<script>{{SCRIPT}}</script>
+<script type="module">{{SCRIPT}}</script>
 </body>
 </html>
