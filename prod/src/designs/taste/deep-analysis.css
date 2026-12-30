@@ -272,6 +272,9 @@
 .da-progress { font-size: 12px; font-variant-numeric: tabular-nums; }
 .da-progress-header { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
 .da-progress-header span { color: var(--td-muted); }
+.da-progress-header.da-total { flex-wrap: wrap; border-bottom: 1px solid var(--td-line); padding-bottom: 8px; }
+.da-estimate strong { color: var(--td-ink); margin-right: 4px; }
+.da-estimate span { display: block; }
 .da-progress table { border-collapse: collapse; width: 100%; text-align: right; }
 .da-progress th, .da-progress td { padding: 5px 0 5px 6px; }
 .da-progress th:first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }

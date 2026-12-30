@@ -109,7 +109,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     });
   }
   try {
-    if (setup) report("teams", 0, "Tracking far court");
+    if (setup) report("far");
     else report("models");
     const start = performance.now();
     const first = Math.round(plan.start * 10);
@@ -138,7 +138,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     });
     const before = performance.now();
     if (!setup) report("video", 0, needBall.size ? undefined : "Tracking players");
-    const progress = reportFraction(fraction => report(setup ? "teams" : "video", fraction));
+    const progress = reportFraction(fraction => report(setup ? "far" : "video", fraction));
     const batchWindow = new BatchWindow(batch === 1 ? 1 : config.concurrency,
       (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
     if (!setup) profile.batches = batchWindow.history;

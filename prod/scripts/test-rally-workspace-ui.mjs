@@ -38,7 +38,7 @@ try {
   draft.scoreTracking.serveMarkers = [{ id: "S1", timestamp: 10, rallyId: "R001", side: "review", origin: "model", ignorePreviousPoint: false }];
   const review = { state: "ready", projectId: seed.recordingId, projectName: "Practice", sourceName: "Practice.mp4",
     sourceNeedsReconnect: false, sourceFile: null, videoUrl: null, productAnalysis: null,
-    duration: 60, width: 320, height: 240, gameStart: 0, gameEnd: 60, cropCourt: false, sideSwitchEnabled: false,
+    duration: 60, width: 320, height: 240, videoCodec: "avc", gameStart: 0, gameEnd: 60, cropCourt: false, sideSwitchEnabled: false,
     draft, modelDraft: draft, draftSeed: seed, cleanupSuggestions: [], projects: [], workActivity: [], exportJob: null,
     selectProject() {}, attachSource() {}, queueVideoExport() {}, saveDraft(value) { saved = value; return { ok: true }; } };
   const exportRequests = [];
@@ -560,6 +560,23 @@ try {
   assert.equal(button("Generate match insights", panelReady).disabled, false);
   assert.equal(button("Export match insights", panelReady), undefined);
   assert.equal(panelReady.nextElementSibling.classList.contains("td-clip-inspector"), true);
+  const { saveTimings, replayTimingKey } = await server.ssrLoadModule("/src/lib/on-device/replay-history.ts");
+  const timing = { prepare: 1, models: 2, decode: .04, audio: .01, video: .5, teams: .01, far: 0,
+    identity: .02, motion: .02, paths: .01, actions: .04, save: 1 };
+  saveTimings([{ key: replayTimingKey(connected) + "fp32", timing }]);
+  const features = new Set();
+  navigator.gpu = { requestAdapter: async () => ({ features }) };
+  const estimateFor = async (key, source = connected) => {
+    const panel = await openAnalysis(checked, key, source);
+    await act(async () => panel.dispatchEvent(new window.Event("toggle")));
+    return panel.querySelector(".da-estimate")?.textContent;
+  };
+  assert.match(await estimateFor("timed"), /Estimated processing time.*seconds.*Six-player teams/);
+  assert.equal(await estimateFor("resized", { ...connected, height: 480 }), undefined);
+  assert.equal(await estimateFor("codec", { ...connected, videoCodec: "hevc" }), undefined);
+  features.add("shader-f16");
+  assert.equal(await estimateFor("precision"), undefined);
+  delete navigator.gpu;
   // Restore a completed analysis with no source attached. A saved name
   // should reach the action, the statistics matrix and the timeline.
   const { IDBFactory } = await import("fake-indexeddb");

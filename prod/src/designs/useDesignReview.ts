@@ -101,6 +101,7 @@ export type ReadyDesignReview = {
   duration: number;
   width: number;
   height: number;
+  videoCodec: string;
   gameStart: number;
   gameEnd: number;
   cropCourt: boolean;
@@ -374,6 +375,7 @@ export function useDesignReview(
           duration: project.info.duration,
           width: project.info.width,
           height: project.info.height,
+          videoCodec: project.info.videoCodec,
           gameStart: project.analysisWindow.start,
           gameEnd: project.analysisWindow.end,
           cropCourt:

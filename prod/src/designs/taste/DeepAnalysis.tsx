@@ -7,7 +7,8 @@ import { trackingVersion } from "@/lib/on-device/tracking-cache";
 import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, statisticsScopes, summarize, type Names } from "./replay-model";
 import { replayAdapter } from "@/lib/on-device/replay-support";
 import { prepareAnalysisDownload } from "@/lib/offline-app";
-import { advanceReplayProgress, startReplayProgress, type ReplayMatch, type ReplayStep } from "@/lib/on-device/replay-progress";
+import { replayRange, replayTimer, replayWork, type ReplayJob } from "@/lib/on-device/replay-estimate";
+import { readTimings, replayTimingKey, saveTimings, timingsFor } from "@/lib/on-device/replay-history";
 import { ReplayProgress } from "./ReplayProgress";
 import { placeMarkers } from "./replay-markers";
 import { ReplayStats } from "./ReplayStats";
@@ -18,6 +19,8 @@ type Saved = { key: string; data: ReplayData; size: number; sizes?: Record<numbe
 type Overrides = { runId: string; players: Record<string, string> };
 const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility,
   wholeGameTraces: false, side: "", setter: "", attacker: "" };
+const precision = (adapter: GPUAdapter) => adapter.features.has("shader-f16") ? "fp16" : "fp32";
+
 function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const plan = useMemo(() => reviewedPlan(state), [state.provenance, state.reviewQueue, state.gameStart, state.gameEnd,
     state.activeScoreTracking, state.recordings]);
@@ -37,8 +40,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   const scopes = useMemo(() => statisticsScopes(state.activeScoreTracking, state.gameStart, state.gameEnd),
     [state.activeScoreTracking, state.gameStart, state.gameEnd]);
   const [error, setError] = useState("");
-  const [job, setJob] = useState<ReplayStep[]>();
-  const [match, setMatch] = useState<ReplayMatch>();
+  const [job, setJob] = useState<ReplayJob>();
+  const timingKey = replayTimingKey(review);
   const [notice, setNotice] = useState("");
   const current = useRef<AbortController | null>(null);
   const file = review.sourceFile;
@@ -113,7 +116,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     setError("");
     try {
       setNotice("Checking device support...");
-      await replayAdapter();
+      const adapter = await replayAdapter();
       signal.throwIfAborted();
       setNotice("");
       if (import.meta.env.PROD && !await prepareAnalysisDownload(signal, message => {
@@ -121,23 +124,25 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
       })) return;
       signal.throwIfAborted();
       setNotice("");
-      setMatch(undefined);
-      setJob(startReplayProgress(performance.now()));
+      const timer = replayTimer(replayWork(plan, size, sizes), timingsFor(timingKey + precision(adapter)), performance.now());
+      setJob(timer.initial);
       const { processReplay } = await import("@/lib/on-device/replay-processing");
       signal.throwIfAborted();
-      const result = await processReplay(file, instance, plan, signal, (stage, progress, label, section) => {
-        const now = performance.now();
-        if (section && stage === "models" && !signal.aborted) setMatch(section);
-        if (!signal.aborted) setJob(previous => previous && advanceReplayProgress(previous, now, stage, progress, label));
+      const result = await processReplay(file, instance, plan, signal, (...args) => {
+        if (!signal.aborted) setJob(timer.update(performance.now(), ...args));
       }, undefined, plan.matches ? sizes : size || undefined);
       signal.throwIfAborted();
       const next = { key, size, sizes, data: result, runId: crypto.randomUUID() };
-      const now = performance.now();
-      setJob(previous => previous && advanceReplayProgress(previous, now, "save", 0.5));
+      setJob(timer.update(performance.now(), "save", 0.5));
       if (instance) await updateReplay(instance, "result", () => next).catch(() => {
         if (!signal.aborted) setError("Results are visible but could not be saved. Check your browser storage.");
       });
       signal.throwIfAborted();
+      const timings = timer.finish(performance.now());
+      saveTimings((result.matches ?? [result]).flatMap((item, i) => {
+        const actual = item.inference?.profile.posePrecision;
+        return actual && timings[i] ? [{ key: timingKey + actual, timing: timings[i] }] : [];
+      }));
       setSaved(next);
       setOptions(defaults);
     } catch (cause) {
@@ -151,7 +156,7 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  return { plan, game, size, setSize, sizes, setSizes, match, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
+  return { plan, game, size, setSize, sizes, setSizes, timingKey, names, rename, correctPlayer, options, setOptions, error, job, run, loading, notice,
     directory, identities, scopes, scope, setScope, pendingReview: !plan && hasPendingReview(state),
     legacyRoster: !!game && !game.matches && !saved?.data.inference?.rosterSource,
     connected: !!file, stale: !!saved && !game, cancel: () => current.current?.abort(),
@@ -300,11 +305,32 @@ function Controls({ analysis }: { analysis: Analysis }) {
 }
 
 const processingTime = "Processing can take several minutes, depending on your device’s speed.";
+
+function ProcessingEstimate({ analysis }: { analysis: Analysis }) {
+  const { timingKey, plan, size, sizes } = analysis;
+  const [history, setHistory] = useState<ReturnType<typeof timingsFor>>([]);
+  useEffect(() => {
+    const samples = readTimings().filter(sample => sample.key.startsWith(timingKey));
+    if (!samples.length) return;
+    let live = true;
+    void replayAdapter().then(adapter => {
+      const key = timingKey + precision(adapter);
+      if (live) setHistory(samples.filter(s => s.key === key).map(s => s.timing));
+    }).catch(() => { /* Generate handles the support check. */ });
+    return () => { live = false; };
+  }, [timingKey]);
+  const work = useMemo(() => replayWork(plan!, size, sizes), [plan, size, sizes]);
+  const range = useMemo(() => replayRange(work, history), [work, history]);
+  return range ? <p className="da-estimate"><strong>Estimated processing time</strong> {range}
+    {work.some(m => !m.size) && <span>Six-player teams take an extra tracking pass.</span>}</p>
+    : <p>{processingTime} We’ll estimate the time remaining once tracking gets underway.</p>;
+}
 const description = "Track players and the ball, identify actions, and explore statistics from your kept rallies.";
 const betaNote = "This is an early version. Results depend on how well it tracks individual players. Larger teams, poor lighting and players blocking one another can reduce accuracy.";
 
 export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
   const analysis = useReplay()!;
+  const [open, setOpen] = useState(false);
   const { plan, job, game, run, cancel, loading, stale, connected, error } = analysis;
   // Keep the statistics matrix stable during playback, while seeking with
   // the latest workspace selection and review mode.
@@ -316,7 +342,8 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
     };
   }, [onSeek, analysis.seek]);
   const seek = useCallback((event: Contact, lead = 0) => seekRef.current(event, lead), []);
-  return <details className="da-panel">
+  const estimate = open && connected ? <ProcessingEstimate key={analysis.timingKey} analysis={analysis} /> : <p>{processingTime}</p>;
+  return <details className="da-panel" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Match Insights <span className="da-beta" title={betaNote}>BETA</span></summary>
     {!plan ? <div className="da-content">
       <p>{description}</p>
@@ -343,7 +370,7 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
           <p role="status">{analysis.notice || (connected
             ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
             : "Reconnect the source video to update player tracking.")}</p>
-          {connected && !analysis.notice && <p>{processingTime}</p>}
+          {connected && !analysis.notice && estimate}
           <button type="button" disabled={!connected || !!analysis.notice} onClick={run}>Update player tracking</button>
         </>}
         {game.matches ? <p>{game.matches.map(m => "Match " + m.number + " · " + m.players.length / 2 + " per team").join(" / ")}</p> :
@@ -354,15 +381,15 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
           scopes={analysis.scopes} scope={analysis.scope} setScope={analysis.setScope} />
         <Actions analysis={analysis} seek={seek} />
       </> : job ? <>
-        {analysis.match && <strong>Match {analysis.match.index} of {analysis.match.total}</strong>}
-        <ReplayProgress steps={job} duration={analysis.match?.duration ?? plan.end - plan.start} />
-        <button type="button" disabled={job.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
+        {job.match && <strong>Match {job.match.index} of {job.match.total}</strong>}
+        <ReplayProgress {...job} duration={job.match?.duration ?? plan.end - plan.start} />
+        <button type="button" disabled={job.steps.at(-1)?.status === "running"} onClick={cancel}>Cancel</button>
       </> : <>
         <p role="status">{analysis.notice || (!connected ? "Reconnect the source video to generate match insights." : stale
           ? "Update match insights to reflect changes to the game window, lineup or court assignments."
           : description)}</p>
         {!analysis.notice && <p>{betaNote}</p>}
-        {!analysis.notice && <p>{processingTime}</p>}
+        {!analysis.notice && estimate}
         <button type="button" className="td-primary-button" disabled={!connected || !!analysis.notice} onClick={run}>
           {stale ? "Update match insights" : "Generate match insights"}
         </button>
