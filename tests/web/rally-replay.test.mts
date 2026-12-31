@@ -390,6 +390,21 @@ test("Cut games use a separate, confined catalog with on-demand checked predicti
   assert.deepEqual(await (await get(clip + "/tracks")).json(), samples);
   assert.deepEqual(await (await get("release/video-01/tracks")).json(), samples);
   assert.equal((await get("release/video-09/tracks")).status, 404);
+  const previous = process.env.VOLLEYCUT_REPLAY_EXCLUDE;
+  try {
+    process.env.VOLLEYCUT_REPLAY_EXCLUDE = "video-01, video-03";
+    const filtered = await (await get()).text();
+    assert.doesNotMatch(filtered, /video-01|video-03/);
+    assert.match(filtered, /release\/video-02/);
+    for (const asset of ["release/video-01", "release/video-01/tracks", clip, clip + "/data", clip + "/tracks"]) {
+      assert.equal((await get(asset)).status, 404);
+    }
+    process.env.VOLLEYCUT_REPLAY_EXCLUDE = "bad-index";
+    assert.equal((await get()).status, 503);
+  } finally {
+    if (previous === undefined) delete process.env.VOLLEYCUT_REPLAY_EXCLUDE;
+    else process.env.VOLLEYCUT_REPLAY_EXCLUDE = previous;
+  }
   extra.sourceSha256 = sha("old version");
   await saveTracks();
   assert.equal((await get(clip + "/tracks")).status, 404);

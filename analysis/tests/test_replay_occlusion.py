@@ -2,9 +2,11 @@ import unittest
 
 import numpy as np
 
-from analysis.contact_identity import predict_tracks, recover_tracks
+from analysis.contact_identity import _gallery_cost, predict_tracks, recover_tracks
 from analysis.contact_landmarks import DESCRIPTOR_SHAPE, track_views
-from analysis.contact_occlusion import motion_cost, select_paths, stationary_background, window_ticks
+from analysis.contact_occlusion import (
+    motion_cost, recurring_background, select_paths, stationary_background, window_ticks,
+)
 from analysis.replay_tracking_eval import continuity, dropouts, holdouts, inputs, recovery
 
 
@@ -13,6 +15,49 @@ def detection(x, y=200, h=100):
 
 
 class ReplayOcclusionTests(unittest.TestCase):
+    def test_background_requires_distant_matching_pixels_in_one_period(self):
+        boxes = np.tile(np.array([detection(100), detection(300), detection(500),
+                                  detection(700)], np.float32), (1201, 1, 1))
+        boxes[:, :3, 4] = .18
+        crops = np.zeros((len(boxes), 4, 32, 16, 3), np.uint8)
+        crops[:, [0, 1, 3]] = 125
+        valid = np.zeros(boxes.shape[:2], bool)
+        valid[::300] = True
+        # Same geometry, but the second box contains a different person.
+        crops[600, 1] = 225
+        cuts = np.zeros(len(boxes) - 1, bool)
+        mask = recurring_background(boxes, crops, valid, cuts)
+        np.testing.assert_array_equal(mask[600], [True, False, False, False])
+        # Short edge jitter can use the fixed match, never another jitter tick.
+        valid[601:604, 0] = True
+        crops[601:604, 0] += 20
+        mask = recurring_background(boxes, crops, valid, cuts)
+        np.testing.assert_array_equal(mask[600:604, 0], [True, True, True, False])
+        cuts[599] = True
+        self.assertFalse(recurring_background(boxes, crops, valid, cuts).any())
+
+    def test_filter_precedes_assignment_without_motion_and_respects_anchors(self):
+        boxes = np.tile(np.array([detection(100), detection(450)], np.float32), (1201, 1, 1))
+        boxes[:, 0, 4] = .2
+        crops = np.full((len(boxes), 2, 32, 16, 3), 100, np.uint8)
+        near = np.tile([True, False], (len(boxes), 1))
+        anchors = [(0, p, boxes[0, p, :4]) for p in range(2)]
+        ticks = np.ones(len(boxes), bool)
+        plain, _ = predict_tracks(boxes, crops, anchors, 2, near=near)
+        filtered, _ = predict_tracks(boxes, crops, anchors, 2, near=near, background_ticks=ticks)
+        np.testing.assert_array_equal(filtered[0], [0, 1])
+        self.assertTrue((plain[1:] == 0).any())
+        self.assertFalse((filtered[1:] == 0).any())
+        self.assertTrue((filtered[1:] == 1).any())
+
+    def test_only_filtered_ticks_consult_second_roster_view(self):
+        appearance = np.array([[[1., 0.]], [[0., 1.]], [[1., 0.]]], np.float32)
+        refs = [(0, 0, 0), (1, 0, 0), (2, 0, 1)]
+        cost = _gallery_cost(appearance, None, refs, np.zeros((3, 2), bool),
+                             np.ones((3, 1), bool), filtered=np.array([True, False, False]))
+        np.testing.assert_allclose(cost[:, 0, 0], [.1, 0., 0.])
+        np.testing.assert_allclose(cost[:, 0, 1], [0., 1., 0.])
+
     def test_asymmetric_window_uses_before_then_after_in_seconds(self):
         window = window_ticks((5., 2.5))
         self.assertEqual(window, (50, 25))

@@ -99,7 +99,8 @@ def _paths(data, workers):
 
 
 @contextmanager
-def _release_hooks(release, peaks, times, paths=None, measurements=None, *, motion_window=None, valid=None):
+def _release_hooks(release, peaks, times, paths=None, measurements=None, *, motion_window=None, valid=None,
+                   filter_background=False):
     # The selected offline release imports detect inside the pass decoder.
     # Scope its overrides to one invocation of this single-recording CLI.
     import passmix.runtime as passes
@@ -113,6 +114,8 @@ def _release_hooks(release, peaks, times, paths=None, measurements=None, *, moti
         fn = getattr(release, name)
         if motion_window is not None and name in ("track_features", "track_views"):
             fn = partial(fn, motion_window=motion_window)
+        if filter_background and name in ("track_features", "track_views"):
+            fn = partial(fn, filter_background=True)
         if paths is not None and name == "track_features":
             fn = partial(fn, trajectories=paths)
         if measurements is not None and name in ("features", "track_features"):
@@ -306,8 +309,10 @@ def _predict(release, args, cuda):
         cap.release()
     peaks = data.pop("peaks")
     measurements = data.pop("measurements", None)
+    filter_background = getattr(args, "filter_background", False)
     with _paths(data, args.workers) as paths, _release_hooks(
-            release, peaks, times, paths, measurements, motion_window=window, valid=valid):
+            release, peaks, times, paths, measurements, motion_window=window, valid=valid,
+            filter_background=filter_background):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,
@@ -321,6 +326,8 @@ def _predict(release, args, cuda):
     times["write"] = perf_counter() - before
     times["total"] = perf_counter() - start
     report = dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
+    if filter_background:
+        report["filter_background"] = True
     if fours_occlusion:
         report["fours_occlusion"] = True
     if window is not None:
@@ -351,6 +358,8 @@ def main(argv=None):
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
+    parser.add_argument("--filter-background", action="store_true",
+                        help="reject recurring scenery during player identification, with or without motion")
     motion = parser.add_mutually_exclusive_group()
     motion.add_argument("--fours-occlusion", action="store_true",
                         help="four-a-side shortcut for --occlusion-window 2.5 2.5")

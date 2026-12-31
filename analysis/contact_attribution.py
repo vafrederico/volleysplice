@@ -104,7 +104,7 @@ def actor_scores(session, x, prior, ticks):
 
 
 def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, pose, audio,
-                   trajectories=None, measurements=None, motion_window=None):
+                   trajectories=None, measurements=None, motion_window=None, filter_background=False):
     """Build the shared track and feature grid for either temporal model pair."""
     if fps not in (30, 60) or not 2 <= len(players) <= 12:
         raise ValueError("Expected a roster of 2–12 players and a 30/60 fps recording")
@@ -121,6 +121,7 @@ def track_features(*, players, fps, anchors, near, valid, boxes, crops, gray, po
     ids, tracks = predict_tracks(
         boxes, crops, anchors, len(players), near=near, max_gap=5, pad=0.05, formation_weight=0.20,
         motion_ticks=valid if motion_window is not None else None, window=motion_window,
+        background_ticks=valid if filter_background else None,
     )
     scene, x = features(gray, boxes, pose, audio, ids, valid,
                         trajectories=trajectories, measurements=measurements)

@@ -104,6 +104,12 @@ catalog file, then restart Lab. If unset, Lab checks the configured private
 ledger for the same replay entry. Keep the viewer assets under
 `analysis/contact_viewer` available to the server at runtime.
 
+To remove recordings from Replay, set `VOLLEYCUT_REPLAY_EXCLUDE` to a
+comma-separated list of recording indexes in the host's ignored environment
+and restart Lab. This excludes each index from the library and all comparison
+groups and blocks direct media, prediction and track requests. The original
+release, its checksums and the footage remain intact.
+
 For a replay-only host, use Node.js 22 or newer from the release root.
 The distributed `lab` directory includes the server and UI with no package
 install or inference environment required.

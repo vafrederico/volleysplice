@@ -591,6 +591,20 @@ class ReplayInferenceTests(unittest.TestCase):
         patch_image = cv2.resize(frame[240:360, 450:510], (40, 80))
         np.testing.assert_array_equal(crops[2, 0], cv2.resize(patch_image, (16, 32), interpolation=cv2.INTER_AREA))
 
+    def test_background_filter_reaches_both_decoders_without_motion(self):
+        release = Mock()
+        runtime = SimpleNamespace(detect=Mock())
+        views, single = release.track_views, release.track_features
+        with patch.dict(sys.modules, {"passmix": SimpleNamespace(runtime=runtime),
+                                      "passmix.runtime": runtime}):
+            with replay._release_hooks(release, None, {}, filter_background=True):
+                release.track_features()
+                release.track_views()
+        single.assert_called_once_with(filter_background=True)
+        views.assert_called_once_with(filter_background=True)
+        self.assertIs(release.track_features, single)
+        self.assertIs(release.track_views, views)
+
     def test_motion_window_reaches_both_decoders_only_inside_release_hooks(self):
         release = Mock()
         runtime = SimpleNamespace(detect=Mock())

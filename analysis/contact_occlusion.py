@@ -42,6 +42,59 @@ def stationary_background(boxes, valid, cuts):
     return background
 
 
+def recurring_background(boxes, crops, valid, cuts):
+    """Identify weak detections that repeatedly show the same fixed scenery.
+
+    Foreground players can hide equipment for several seconds at a time. Look
+    beyond the motion window for the same outline *and* pixels, without using
+    any player's ID. Only compare within a continuous camera/validity period.
+    """
+    weak = valid & (boxes[..., 4] < .35)
+    t, j = np.nonzero(weak)
+    hits = np.zeros_like(weak, dtype=np.uint8)
+    period = np.cumsum(np.r_[False, cuts])
+
+    def matches(lag, tolerance, pixel_limit):
+        stop = np.searchsorted(t, len(boxes) - lag)
+        a, i = t[:stop], j[:stop]
+        b = a + lag
+        height = boxes[a, i, 3] - boxes[a, i, 1]
+        # Check the left edge first to avoid building all pairs of image crops.
+        row, k = np.nonzero(weak[b] & (period[a] == period[b])[:, None]
+                            & (np.abs(boxes[a, i, None, 0] - boxes[b, :, 0]) < tolerance * height[:, None]))
+        a, i, b = a[row], i[row], b[row]
+        size = np.minimum(height[row], boxes[b, k, 3] - boxes[b, k, 1])
+        same = np.max(np.abs(boxes[a, i, :4] - boxes[b, k, :4]), axis=1) < tolerance * size
+        a, i, b, k = a[same], i[same], b[same], k[same]
+        # A subsample of the original 32x16 BGR crop preserves spatial detail
+        # that a clothing histogram discards. Empty crops are missing evidence.
+        left, right = crops[a, i, ::2, ::2], crops[b, k, ::2, ::2]
+        axes = (1, 2, 3)
+        match = (left.any(axes) & right.any(axes)
+                 & (np.abs(left.astype(np.int16) - right).mean(axes) < pixel_limit))
+        return (a[match], i[match]), (b[match], k[match])
+
+    # Sample every ten seconds from 30 to 330 seconds away. A brief wait
+    # between serves is insufficient. Count at most one vote per other tick.
+    for lag in range(300, min(len(boxes), 3301), 100):
+        earlier, later = matches(lag, .08, 12)
+        hits[earlier] += 1
+        hits[later] += 1
+    fixed = hits >= 4
+    if not fixed.any():
+        return fixed
+    # A passing player changes the pixels just as the equipment disappears.
+    # Allow two ticks of jitter only at the same tightly matched outline.
+    # Never propagate from these extra matches or through a cut.
+    result = fixed.copy()
+    for lag in (1, 2):
+        earlier, later = matches(lag, .05, 32)
+        for source, target in ((earlier, later), (later, earlier)):
+            use = fixed[source]
+            result[target[0][use], target[1][use]] = True
+    return result
+
+
 def _clear(box, measured):
     """Exclude overlapping bodies from the motion history, including partial boxes."""
     lo = np.maximum(box[:, :, None, :2], box[:, None, :, :2])

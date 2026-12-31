@@ -156,32 +156,38 @@ def inputs(data, roster, meta):
     return boxes, anchors, near, valid, periods
 
 
-def track(data, boxes, anchors, near, valid, window, release):
+def track(data, boxes, anchors, near, valid, window, release, *, filter_background=False):
     """Match the release's displayed track, including sixes cross-view recovery."""
     mask = None if window is None else valid
     if near.shape[1] in (4, 8):
         return predict_tracks(boxes, data["crops"], anchors, near.shape[1], near=near,
-                              formation_weight=.20, motion_ticks=mask, window=window)
+                              formation_weight=.20, motion_ticks=mask, window=window,
+                              background_ticks=valid if filter_background else None)
     if release is None:
         raise ValueError("Supply the same trusted --bundle for sixes gap recovery")
     pair = track_views(boxes, data["crops"], data["pose"], anchors, near,
-                       data["landmarks"], valid=valid, motion_window=window)
+                       data["landmarks"], valid=valid, motion_window=window,
+                       filter_background=filter_background)
     ids, _ = release.recover(boxes, pair, valid, near)
     return ids, recover_tracks(boxes, ids, near=near, valid_ticks=mask)
 
 
-def evaluate(data, roster, meta, *, window=DEFAULT_WINDOW, release=None, gap=10):
+def evaluate(data, roster, meta, *, window=DEFAULT_WINDOW, release=None, gap=10, filter_background=False):
     boxes, anchors, near, valid, periods = inputs(data, roster, meta)
     masked, probes = dropouts(boxes, periods, anchors, gap)
     result = {}
     for name, horizon in (("baseline", None), ("motion", window)):
-        ids, tracks = track(data, boxes, anchors, near, valid, horizon, release)
+        def predict(observations, refs):
+            return track(data, observations, refs, near, valid, horizon, release,
+                         filter_background=filter_background and name == "motion")
+
+        ids, tracks = predict(boxes, anchors)
         score = continuity(tracks, ids >= 0, periods)
         if probes:
-            interrupted, _ = track(data, masked, anchors, near, valid, horizon, release)
+            interrupted, _ = predict(masked, anchors)
             score.update(recovery(interrupted, probes, gap))
         for train, (t, p, slot) in holdouts(anchors, boxes, valid):
-            predicted, _ = track(data, boxes, train, near, valid, horizon, release)
+            predicted, _ = predict(boxes, train)
             assigned = predicted[t, p]
             score.update(targets=len(t), correct=int((assigned == slot).sum()),
                          missing=int((assigned < 0).sum()))
@@ -196,6 +202,7 @@ def main():
     parser.add_argument("--bundle", type=Path, help="trusted replay release (required for 6s)")
     parser.add_argument("--occlusion-window", type=float, nargs=2, default=(2.5, 2.5),
                         metavar=("BEFORE", "AFTER"), help="motion horizons in seconds")
+    parser.add_argument("--filter-background", action="store_true", help="filter scenery in the motion run")
     parser.add_argument("--gap-ticks", type=int, default=10, help="detections to hide at 10 Hz")
     args = parser.parse_args()
     if args.gap_ticks < 1:
@@ -209,7 +216,10 @@ def main():
     if data is None:
         parser.error("Replay observation cache verification failed")
     result = evaluate(data, json.loads(args.roster.read_bytes()), json.loads(args.meta.read_bytes()),
-                      window=window_ticks(args.occlusion_window), release=release, gap=args.gap_ticks)
+                      window=window_ticks(args.occlusion_window), release=release, gap=args.gap_ticks,
+                      filter_background=args.filter_background)
+    if args.filter_background:
+        result["filter_background"] = True
     print(json.dumps(dict(result, window_seconds=args.occlusion_window, gap_ticks=args.gap_ticks)))
 
 

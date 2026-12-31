@@ -12,7 +12,7 @@ import numpy as np
 from scipy.special import softmax
 
 from .contact_identity import (
-    _appearance, _assign, _formation_cost, _gallery_cost, _geometry, _motion_assign, _unit,
+    _appearance, _assign, _filter_background, _formation_cost, _gallery_cost, _geometry, _motion_assign, _unit,
 )
 from .contact_occlusion import stationary_background
 from .contact_roster import _anchor_matches, _smooth, _track_links
@@ -289,7 +289,7 @@ def combine(p_leg, p_torso, maps):
 
 
 def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, valid=None,
-                motion_window=None):
+                motion_window=None, filter_background=False):
     """Return leg- and torso-weighted [T,P] slot indices. Missing slots are -1.
 
     Inputs share a 10 Hz grid. Anchors are (tick, player index, xyxy) on the
@@ -343,6 +343,9 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     if motion_window is not None:
         cuts |= timeline[1:] != timeline[:-1]
         common += .18 * stationary_background(boxes, visible, cuts)
+    filtered = None
+    if filter_background:
+        filtered = _filter_background(boxes, crops, visible, cuts, timeline, refs)
     visible[t, j] = True
     raw = _appearance(crops, visible)
     links = _track_links(boxes, visible, raw)
@@ -350,7 +353,7 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     links[3][:-1][cuts] = 0
     for weight in links[2:]:
         weight *= .959 / .91
-    gallery = _gallery_cost(_unit(_smooth(raw, links)), None, refs, near, visible)
+    gallery = _gallery_cost(_unit(_smooth(raw, links)), None, refs, near, visible, filtered=filtered)
     del raw
     geometry = np.where(near[:, None], sides[..., 1:2], sides[..., :1])
     mass = _smooth(np.ones((*visible.shape, 1), np.float32), links)

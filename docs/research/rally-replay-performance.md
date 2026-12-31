@@ -61,6 +61,28 @@ at one-second intervals up to six seconds on either side, requiring six
 matches within the same uninterrupted period. Roster anchors take precedence.
 This helps prevent a box from locking onto a spectator or equipment.
 
+Use `--filter-background` to test a separate change to player identification.
+It works alone or with `--occlusion-window` in Replay inference. The tracking
+diagnostic applies this flag only to the motion run and keeps its reference
+unchanged. Existing results and runs without the flag keep the old matcher.
+
+The filter checks detections below 0.35 confidence before linking player
+crops. At least four other samples must have nearly identical box edges
+and pixels at the same location. The search checks every ten seconds from
+30 to 330 seconds in each direction, stopping at side changes and ignored
+spans. This longer search recognizes fixed scenery and never supplies
+positions for motion prediction. A confirmed match may also cover two
+adjacent ticks with tighter edge agreement as someone passes in front.
+Empty crops cannot vote. Matched roster boxes always remain eligible.
+On ticks where scenery was removed, the best and second-best available
+roster views contribute 90% and 10% of each player's appearance cost.
+With one view the matcher uses that view alone.
+
+Check the filtered and unfiltered runs on the same recording. In particular,
+review changed contacts, visible coverage and distant returns alongside
+large jumps. Removing a false box can expose a gap, and a real player
+repeatedly waiting in the same place can resemble scenery.
+
 The first assignment supplies provisional positions. Each direction estimates
 velocity from three clear, consecutive observations. Heavily overlapping or
 low-confidence boxes cannot update this estimate. The tracker limits changes
@@ -244,6 +266,37 @@ which dominated visual processing. On the 8,341-tick game, the cached
 decoder took 7.9 s for the baseline and 8.6 s with 5 s either way, using
 observations already in memory. Concurrent jobs and different video
 lengths make these workload timings unsuitable for ranking windows.
+
+#### Background filter with five seconds of motion in each direction
+
+This paired Lab check used 34 recordings (1,323 rallies) after excluding
+two beach recordings with unsuitable camera angles. It reused each recording's
+verified 10 Hz CUDA observations, roster, side schedule and rally ranges.
+All three columns use the same detections. The no-motion control uses the
+unrefined tracker on those inputs, including for beach where some archived
+reference boxes differ slightly from the replayed control.
+
+| Large jumps | No motion refinement | 5 s each way | 5 s each way with filter |
+| --- | ---: | ---: | ---: |
+| Fours (23 recordings) | 1,075 | 655 | 620 |
+| Sixes (3) | 911 | 572 | 572 |
+| Beach (8) | 102 | 69 | 69 |
+| Pooled | 2,088 | 1,296 | 1,261 |
+
+The entire incremental reduction came from the one recording used to develop
+the filter. Its jumps fell from 87 to 52. The other 33 recordings retained
+identical boxes and measurement masks. Across all recordings, visible coverage
+went from 89.681% to 89.668%, distant returns from 862 to 860 and reciprocal
+jumps stayed at 15. All 7,495 in-rally contacts matched within 200 ms with
+the same actions. Three player assignments changed.
+
+Both five-second runs matched 3,697 of 3,862 withheld lineup boxes and
+recovered the same identity across 4,080 of 4,242 one-second gaps and
+1,728 of 1,806 three-second gaps. The diagnostic reused control scores
+where even the full set of weak detections without cuts had no recurring
+matches. Withholding references or removing detections cannot create
+matches in that case. These checks show a specific equipment correction,
+with no measured gain in general occlusion recovery.
 
 ### Runtime dependencies
 
