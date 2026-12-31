@@ -1,8 +1,8 @@
-import { passStats, percentage, serveStats } from "../../../../analysis/contact_viewer/court.mjs";
+import { passStats, serveStats } from "../../../../analysis/contact_viewer/court.mjs";
 import type { ReplayData, ReplayPlan } from "@/lib/on-device/replay";
 import type { PlayerObservation } from "@/lib/on-device/player-switch-model";
 import { trackingVersion } from "@/lib/on-device/tracking-cache";
-import type { Names, Summary } from "./replay-model";
+import { attackStats, type Names, type Summary } from "./replay-model";
 
 type Comparison = {
   data: ReplayData;
@@ -15,9 +15,7 @@ type Comparison = {
 
 function statistics(game: Summary, player: string | null) {
   const events = game.statEvents.filter(e => player === null || e.p === player);
-  const attacks = events.filter(e => e.a === "attack");
-  const kills = attacks.filter(e => game.kills.get(e) === "point").length;
-  const errors = attacks.filter(e => game.kills.get(e) === "error").length;
+  const { attacks, kills, errors, killRate, errorRate, hitRate } = attackStats(events, game.kills);
   const serves = events.filter(e => e.a === "serve");
   const serving = serveStats(serves, game.serving);
   const passes = events.filter(e => e.a === "pass");
@@ -26,8 +24,7 @@ function statistics(game: Summary, player: string | null) {
   return {
     sets: sets.length,
     setsTo: Object.fromEntries(game.players.map(p => [p, sets.filter(pair => pair.attack?.p === p).length])),
-    attacking: { attempts: attacks.length, kills, errors, killRate: percentage(kills, attacks.length),
-      errorRate: percentage(errors, attacks.length) },
+    attacking: { attempts: attacks.length, kills: kills.length, errors: errors.length, killRate, errorRate, hitRate },
     serving: { attempts: serves.length, noTouch: serving.noTouch.length, touched: serving.touched.length,
       errors: serving.error.length, freeBall: serving.freeBall.length, effectiveness: serving.effectiveness },
     passing: { attempts: passes.length, dig: passing.dig.length, digError: passing.digError.length,

@@ -1,7 +1,7 @@
 import { memo, useId, useMemo, useRef, useState } from "react";
 import type { Contact } from "@/lib/on-device/replay";
-import { passStats, percentage, serveStats } from "../../../../analysis/contact_viewer/court.mjs";
-import { scopedStatistics, type StatsScope, type Summary } from "./replay-model";
+import { passStats, serveStats } from "../../../../analysis/contact_viewer/court.mjs";
+import { attackStats, scopedStatistics, type StatsScope, type Summary } from "./replay-model";
 import type { PlayerDirectory } from "./replay-names";
 
 const definitions = {
@@ -15,6 +15,7 @@ const definitions = {
     Errors: "The last touch is an attack and the opponents serve next. A later block rules out an error.",
     "Kill %": "Estimated kills divided by all attacks.",
     "Error %": "Attack errors divided by all attacks.",
+    "Hit %": "Subtract attack errors from kills, then divide by all attacks.",
   },
   Serving: {
     Serves: "All serves. Outcomes require one serve at the start of the rally.",
@@ -102,11 +103,9 @@ export const ReplayStats = memo(function ReplayStats({ game: full, directory, se
           {count(events.filter(e => e.a === "set"), players.length)}</>;
       }
       if (view === "Kill rate") {
-        const attacks = events.filter(e => e.a === "attack");
-        const kills = attacks.filter(e => game.kills.get(e) === "point");
-        const errors = attacks.filter(e => game.kills.get(e) === "error");
-        return <>{count(attacks, 0)}{count(kills, 1)}{count(errors, 2)}
-          <td>{percentage(kills.length, attacks.length)}</td><td>{percentage(errors.length, attacks.length)}</td></>;
+        const s = attackStats(events, game.kills);
+        return <>{count(s.attacks, 0)}{count(s.kills, 1)}{count(s.errors, 2)}
+          <td>{s.killRate}</td><td>{s.errorRate}</td><td>{s.hitRate}</td></>;
       }
       if (view === "Serving") {
         const serves = events.filter(e => e.a === "serve");

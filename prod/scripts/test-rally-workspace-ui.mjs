@@ -658,7 +658,10 @@ try {
   assert.match(pair.getAttribute("aria-label"), /Setter Ari → Attacker B/);
   assert.ok(pair.parentElement.style.background.includes("--td-accent"));
   await click("Kill rate", stats);
-  assert.ok(stats.querySelector('table[aria-label="Kill rate"]'));
+  const attackTable = stats.querySelector('table[aria-label="Kill rate"]');
+  assert.equal(attackTable.querySelector("thead th:last-child").textContent, "Hit %");
+  assert.equal(attackTable.querySelector("tbody tr:first-child td:last-child").textContent, "—");
+  assert.equal(attackTable.querySelector("tfoot td:last-child").textContent, "100.0%");
   await act(async () => button("Kill rate", stats).dispatchEvent(
     new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
   assert.equal(stats.querySelector('[aria-selected="true"]').textContent, "Serving");

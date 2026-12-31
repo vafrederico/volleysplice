@@ -2,7 +2,7 @@ import { deriveScoreAt, orderedServeMarkers } from "@/lib/score-tracking";
 import { scoreContext } from "@/lib/score-changes";
 import type { Prototype } from "./index";
 import type { MatchStart, ReplayPlan, Replay, Contact } from "@/lib/on-device/replay";
-import { attackOutcomes, passOutcomes, serveOutcomes } from "../../../../analysis/contact_viewer/court.mjs";
+import { attackOutcomes, passOutcomes, percentage, serveOutcomes } from "../../../../analysis/contact_viewer/court.mjs";
 
 type Review = Pick<Prototype, "reviewQueue" | "provenance" | "gameStart" | "gameEnd" | "activeScoreTracking" | "recordings">;
 
@@ -99,6 +99,18 @@ export function summarize(game: Replay) {
 }
 
 export type Summary = ReturnType<typeof summarize>;
+
+export function attackStats(events: Contact[], outcomes: Summary["kills"]) {
+  const attacks = events.filter(e => e.a === "attack");
+  const kills = attacks.filter(e => outcomes.get(e) === "point");
+  const errors = attacks.filter(e => outcomes.get(e) === "error");
+  return {
+    attacks, kills, errors,
+    killRate: percentage(kills.length, attacks.length),
+    errorRate: percentage(errors.length, attacks.length),
+    hitRate: percentage(kills.length - errors.length, attacks.length),
+  };
+}
 
 export type StatsScope = {
   id: string; label: string; start: number; end: number;

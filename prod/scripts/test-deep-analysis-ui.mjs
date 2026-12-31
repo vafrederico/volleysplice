@@ -34,7 +34,7 @@ test("rally labels follow teams through switches and stay apart even on a narrow
 });
 
 const server = await createTestServer();
-const { reviewedPlan, summarize, playerName, statisticsScopes, scopedStatistics } =
+const { attackStats, reviewedPlan, summarize, playerName, statisticsScopes, scopedStatistics } =
   await server.ssrLoadModule("/src/designs/taste/replay-model.ts");
 const { comparisonFile } = await server.ssrLoadModule("/src/designs/taste/replay-export.ts");
 const { replayFrameRange } = await server.ssrLoadModule("/src/lib/on-device/replay-processing.ts");
@@ -277,6 +277,16 @@ test("ball path bridges brief gaps, preserves long gaps and never crosses a rall
   assert.equal(game.groups[1].ball[0], null);
 });
 
+test("hit percentage subtracts errors and includes attacks with unknown outcomes", () => {
+  const [kill, error, unknown, secondError] = Array.from({ length: 4 }, () => ({ a: "attack" }));
+  const outcomes = new Map([[kill, "point"], [error, "error"], [secondError, "error"]]);
+  const hitRate = (...events) => attackStats(events, outcomes).hitRate;
+  assert.equal(hitRate(kill, unknown, { a: "set" }), "50.0%");
+  assert.equal(hitRate(kill, error), "0.0%");
+  assert.equal(hitRate(kill, error, secondError, unknown), "-25.0%");
+  assert.equal(hitRate(), "—");
+});
+
 test("comparison export preserves full tracking precision, model frames and reviewed outcomes separately", async () => {
   const plan = reviewedPlan(review());
   plan.start = .5;
@@ -324,6 +334,8 @@ test("comparison export preserves full tracking precision, model frames and revi
   assert.equal(output.statistics.byPlayer.A.setsTo.A, 1);
   assert.equal(output.statistics.total.passing.attempts, 0);
   assert.equal(output.statistics.total.attacking.kills, 1);
+  assert.equal(output.statistics.total.attacking.hitRate, "100.0%");
+  assert.equal(output.statistics.byPlayer.B.attacking.hitRate, "—");
 });
 
 test("ball heatmaps use pixel centers, 5x5 suppression and stable tied scores per frame", () => {
