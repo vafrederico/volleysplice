@@ -22,6 +22,7 @@ import numpy as np
 
 from . import contact_pose as pose, devices, features, replay_cache
 from .contact_motion import measure_slots
+from .contact_occlusion import DEFAULT_WINDOW, window_ticks
 from .contact_tracking_predict import _audio, _roster, _visual, _write
 from .replay_cpu import pose_model
 from .replay_features import FeatureBlocks
@@ -98,15 +99,20 @@ def _paths(data, workers):
 
 
 @contextmanager
-def _release_hooks(release, peaks, times, paths=None, measurements=None):
+def _release_hooks(release, peaks, times, paths=None, measurements=None, *, motion_window=None, valid=None):
     # The selected offline release imports detect inside the pass decoder.
     # Scope its overrides to one invocation of this single-recording CLI.
     import passmix.runtime as passes
 
     hooks = [(passes, "detect", partial(_requested, peaks))]
+    if motion_window is not None and hasattr(release, "recover_tracks"):
+        # The paired sixes branch interpolates after borrowing from the other view.
+        hooks.append((release, "recover_tracks", partial(release.recover_tracks, valid_ticks=valid)))
     for name in ("track_features", "track_views", "features", "team_outputs",
                  "adaptive", "refine_local", "checked", "sixes"):
         fn = getattr(release, name)
+        if motion_window is not None and name in ("track_features", "track_views"):
+            fn = partial(fn, motion_window=motion_window)
         if paths is not None and name == "track_features":
             fn = partial(fn, trajectories=paths)
         if measurements is not None and name in ("features", "track_features"):
@@ -279,6 +285,15 @@ def _predict(release, args, cuda):
             raise ValueError("Expected a 960x540 replay proxy at constant 30 or 60 fps")
         step = fps // 10
         players, anchors, near, valid = _roster(roster, count, step)
+        fours_occlusion = getattr(args, "fours_occlusion", False)
+        if fours_occlusion and (len(players) != 8 or not np.all(near.sum(1) == 4)):
+            raise ValueError("--fours-occlusion requires four players per side")
+        seconds = getattr(args, "occlusion_window", None)
+        window = DEFAULT_WINDOW if fours_occlusion else None
+        if seconds is not None:
+            if len(players) not in (4, 8, 12) or not np.all(near.sum(1) == len(players) // 2):
+                raise ValueError("--occlusion-window requires two, four or six players per side")
+            window = window_ticks(seconds)
         sixes = args.device == "cuda" and len(players) == 12
         mode = getattr(args, "sixes_pass", "batch")
         if mode != "batch" and not sixes:
@@ -291,7 +306,8 @@ def _predict(release, args, cuda):
         cap.release()
     peaks = data.pop("peaks")
     measurements = data.pop("measurements", None)
-    with _paths(data, args.workers) as paths, _release_hooks(release, peaks, times, paths, measurements):
+    with _paths(data, args.workers) as paths, _release_hooks(
+            release, peaks, times, paths, measurements, motion_window=window, valid=valid):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,
@@ -305,6 +321,10 @@ def _predict(release, args, cuda):
     times["write"] = perf_counter() - before
     times["total"] = perf_counter() - start
     report = dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
+    if fours_occlusion:
+        report["fours_occlusion"] = True
+    if window is not None:
+        report["occlusion_window_seconds"] = [t / 10 for t in window]
     if sixes:
         report["sixes_pass"] = mode
     return report
@@ -331,6 +351,11 @@ def main(argv=None):
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--verify", type=Path, help="require exact parity with this output directory")
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
+    motion = parser.add_mutually_exclusive_group()
+    motion.add_argument("--fours-occlusion", action="store_true",
+                        help="four-a-side shortcut for --occlusion-window 2.5 2.5")
+    motion.add_argument("--occlusion-window", nargs=2, type=float, metavar=("BEFORE", "AFTER"),
+                        help="motion horizons in seconds for two, four or six players per side")
     devices.add_device_argument(parser)
     parser.add_argument("--cuda-ops", type=Path, help="trusted compiled replay CUDA operator library")
     parser.add_argument("--sixes-pass", choices=("batch", "archive", "linear"), default="batch",

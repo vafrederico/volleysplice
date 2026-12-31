@@ -591,6 +591,24 @@ class ReplayInferenceTests(unittest.TestCase):
         patch_image = cv2.resize(frame[240:360, 450:510], (40, 80))
         np.testing.assert_array_equal(crops[2, 0], cv2.resize(patch_image, (16, 32), interpolation=cv2.INTER_AREA))
 
+    def test_motion_window_reaches_both_decoders_only_inside_release_hooks(self):
+        release = Mock()
+        runtime = SimpleNamespace(detect=Mock())
+        views, single, recover = release.track_views, release.track_features, release.recover_tracks
+        valid = np.array([True, False, True])
+        with patch.dict(sys.modules, {"passmix": SimpleNamespace(runtime=runtime),
+                                      "passmix.runtime": runtime}):
+            with replay._release_hooks(release, None, {}, motion_window=(25, 80), valid=valid):
+                release.track_features()
+                release.track_views()
+                release.recover_tracks()
+        single.assert_called_once_with(motion_window=(25, 80))
+        views.assert_called_once_with(motion_window=(25, 80))
+        self.assertIs(recover.call_args.kwargs["valid_ticks"], valid)
+        self.assertIs(release.track_features, single)
+        self.assertIs(release.track_views, views)
+        self.assertIs(release.recover_tracks, recover)
+
     def test_pass_decoder_sees_only_requested_peaks_and_hooks_restore_on_error(self):
         peaks = np.ones((9, 12, 3), np.float32)
         release = Mock()

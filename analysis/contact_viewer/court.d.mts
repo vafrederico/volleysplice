@@ -2,6 +2,28 @@
 type Event = { a: string; f: number; p: string };
 type Group<T> = { core: boolean; events: T[] };
 type Sides = [number, string[]][];
+export function rosterKey(game: {
+  id?: string; groupId?: string; model?: string; name: string; frames: number;
+}): string;
+export function readRoster(raw: string | null, players: string[]): Map<string, string>;
+export function eventDisagreements<T extends Event & {group: {number?: number}}>(
+  left: T[], right: T[], fps: number,
+): {frame: number; a: T | null; b: T | null}[];
+type ReplayTracks = {
+  fps: number;
+  frames: number;
+  rallies: number[][];
+  tracks: {
+    players: string[];
+    step: number;
+    samples: Record<number, (number[] | null)[]>;
+  };
+};
+export function trackingDifferences(left: ReplayTracks, right: ReplayTracks): {
+  frame: number;
+  player: string;
+  kind: "jumpA" | "jumpB" | "missingA" | "missingB" | "position";
+}[];
 type ServeOutcome = "noTouch" | "touched" | "error" | "freeBall";
 type PassOutcome = "dig" | "digError" | "receive" | "receiveError";
 export function attackOutcomes<T extends Event>(groups: Group<T>[], sides: Sides): Map<T, "point" | "error">;

@@ -1,3 +1,93 @@
+// Group IDs identify the tracking version. A comparison key alone would
+// give both versions the same roster, and pane positions can be swapped.
+export function rosterKey(game) {
+  const identity = game.id ? [game.groupId, game.model, game.id] : [game.name, game.frames];
+  return "volleycut.replay.names.v1:" + JSON.stringify(identity);
+}
+
+export function readRoster(raw, players) {
+  const names = new Map();
+  let saved;
+  try { saved = JSON.parse(raw); } catch { return names; }
+  for (const player of players) {
+    const name = saved?.[player];
+    if (typeof name === "string" && name.trim()) names.set(player, name.trim().slice(0, 32));
+  }
+  return names;
+}
+
+// Pair once per contact. Prefer matching actions, then the nearest frame,
+// resolving simultaneous touches (e.g. blocks) by player. Only after matching
+// can a detection be identified as unique to one version.
+export function eventDisagreements(left, right, fps) {
+  const tolerance = Math.floor(fps / 10);
+  const candidates = [];
+  let start = 0;
+  for (const a of left) {
+    while (start < right.length && right[start].f < a.f - tolerance) start++;
+    for (let i = start; i < right.length && right[i].f <= a.f + tolerance; i++) {
+      const b = right[i];
+      if (a.group.number !== b.group.number) continue;
+      candidates.push({a, b, distance: Math.abs(a.f - b.f)});
+    }
+  }
+  candidates.sort((x, y) => Number(x.a.a !== x.b.a) - Number(y.a.a !== y.b.a) ||
+    x.distance - y.distance || Number(x.a.p !== x.b.p) - Number(y.a.p !== y.b.p));
+  const usedA = new Set(), usedB = new Set(), results = [];
+  for (const {a, b} of candidates) {
+    if (usedA.has(a) || usedB.has(b)) continue;
+    usedA.add(a);
+    usedB.add(b);
+    // At the later contact both sides have already displayed their call.
+    if (a.a !== b.a || a.p !== b.p) results.push({frame: Math.max(a.f, b.f), a, b});
+  }
+  for (const a of left) if (!usedA.has(a)) results.push({frame: a.f, a, b: null});
+  for (const b of right) if (!usedB.has(b)) results.push({frame: b.f, a: null, b});
+  return results.sort((x, y) => x.frame - y.frame);
+}
+
+// Same half-mean-height threshold as replay_tracking_eval.continuity, here
+// applied to the displayed (rounded) tracks. These are review cues, not labels.
+function separated(a, b) {
+  return Math.hypot(a[0]+a[2]-b[0]-b[2], a[1]+a[3]-b[1]-b[3]) >
+    .5 * (a[3]-a[1] + b[3]-b[1]);
+}
+
+export function trackingDifferences(left, right) {
+  const a = left.tracks, b = right.tracks;
+  if (!a || !b || a.step !== b.step || !(a.step > 0) ||
+      left.fps !== right.fps || left.frames !== right.frames ||
+      JSON.stringify(left.rallies) !== JSON.stringify(right.rallies) ||
+      a.players.length !== b.players.length || a.players.some(p => !b.players.includes(p))) {
+    throw new Error("Incompatible replay tracks");
+  }
+  const results = [];
+  for (const [start, end] of left.rallies) {
+    a.players.forEach((player, i) => {
+      const j = b.players.indexOf(player);
+      let previousA, previousB, last;
+      for (let t = Math.ceil(start/a.step); t*a.step <= end; t++) {
+        const boxA = a.samples[t]?.[i], boxB = b.samples[t]?.[j];
+        let kind;
+        if (!!boxA !== !!boxB) kind = boxA ? "missingB" : "missingA";
+        if (boxA && boxB) {
+          if (previousA && previousB) {
+            const jumpA = separated(previousA, boxA), jumpB = separated(previousB, boxB);
+            if (jumpA !== jumpB) kind = jumpA ? "jumpA" : "jumpB";
+          }
+          if (!kind && separated(boxA, boxB)) kind = "position";
+        }
+        // Keep one cue per continuous run, resetting across cuts and gaps.
+        if (kind && kind !== last) results.push({frame: t*a.step, player, kind});
+        previousA = boxA;
+        previousB = boxB;
+        last = kind;
+      }
+    });
+  }
+  return results.sort((x, y) => x.frame - y.frame);
+}
+
 // A roster change lists the players on the camera side from that frame onward.
 export function courtSide(sides, player, frame) {
   const stint = sides?.findLast(([start]) => start <= frame);

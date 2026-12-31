@@ -12,8 +12,9 @@ import numpy as np
 from scipy.special import softmax
 
 from .contact_identity import (
-    _appearance, _assign, _formation_cost, _gallery_cost, _geometry, _unit,
+    _appearance, _assign, _formation_cost, _gallery_cost, _geometry, _motion_assign, _unit,
 )
+from .contact_occlusion import stationary_background
 from .contact_roster import _anchor_matches, _smooth, _track_links
 
 DESCRIPTOR_SHAPE = (7, 13)
@@ -287,7 +288,8 @@ def combine(p_leg, p_torso, maps):
     return _normalize((p_leg @ maps[0]) + (p_torso @ maps[1]))
 
 
-def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, valid=None):
+def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, valid=None,
+                motion_window=None):
     """Return leg- and torso-weighted [T,P] slot indices. Missing slots are -1.
 
     Inputs share a 10 Hz grid. Anchors are (tick, player index, xyxy) on the
@@ -295,6 +297,7 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     32x16 BGR, with landmarks from extract() in the same detector slot order.
     With templates=True, return a third item to pass to combine(). Optional
     valid[T] excludes ignored ticks from fitting the appearance templates.
+    motion_window gives past and future horizons in ticks for both sixes views.
     """
     near = np.asarray(near, bool)
     if (boxes.ndim != 3 or boxes.shape[-1] != 5
@@ -304,6 +307,8 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
             or near.ndim != 2 or len(near) != len(boxes) or not 2 <= near.shape[1] <= 12):
         raise ValueError("Invalid detection, crop, pose, descriptor or side schedule shape")
     players = near.shape[1]
+    if motion_window is not None and (players != 12 or not np.all(near.sum(1) == 6)):
+        raise ValueError("Paired motion refinement requires six players per side")
     timeline = np.ones(len(boxes), bool) if valid is None else np.asarray(valid)
     if timeline.shape != (len(boxes),) or timeline.dtype != bool:
         raise ValueError("Expected a boolean validity mask per tick")
@@ -334,10 +339,13 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     plausible, sides, common = _geometry(boxes, near, refs)
     t, j, p = np.asarray(refs).T
     visible &= plausible
+    cuts = np.any(near[1:] != near[:-1], axis=1)
+    if motion_window is not None:
+        cuts |= timeline[1:] != timeline[:-1]
+        common += .18 * stationary_background(boxes, visible, cuts)
     visible[t, j] = True
     raw = _appearance(crops, visible)
     links = _track_links(boxes, visible, raw)
-    cuts = np.any(near[1:] != near[:-1], axis=1)
     links[2][1:][cuts] = 0
     links[3][:-1][cuts] = 0
     for weight in links[2:]:
@@ -366,6 +374,8 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     def assign(cost):
         cost[~visible] = 3.
         cost[t, j, p] = -2.
+        if motion_window is not None:
+            return _motion_assign(cost, boxes, links, near, visible, cuts, timeline, motion_window)
         return _assign(cost, boxes, links, near)
 
     first = assign(base + .55 * gallery + .16 * layout + .45 * legs)

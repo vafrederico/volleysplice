@@ -10,8 +10,16 @@ Pick a video, then select a rally, an action in the sidebar, or a heatmap cell t
 The detail panel follows the most recent contact. Actions on the same frame
 retain separate entries.
 
-Use **O** for the ball and **B** for player boxes. **V** switches between
-full-rally and contact-only boxes. The ring and short trail follow detections
+**Compare** lists only videos with multiple tracking versions of the same
+media. For a solo recording without a second version, choose an eligible
+video from the comparison picker. Turning Compare off restores all groups.
+**Disagreements only** shows changes to the assigned player or action and
+marks one-sided predictions with **No contact** in the opposite list.
+
+Use **O** for the ball and **B** for player boxes. **V** cycles through
+**Rally boxes**, **Always on** and **Contact only**. Always on shows valid
+player tracks before, between and after rallies. Each comparison pane has
+its own setting. The ring and short trail follow detections
 sampled at 10 Hz. A dashed ring marks a gap filled from neighboring samples.
 Long gaps stay blank. These are predictions and can be wrong during occlusion.
 
@@ -151,6 +159,15 @@ SHA-256 of the exact replay JSON bytes.
 - Main-library games use the replay item's `group` or `sourceGroup`. For
   older releases, the text before a numbered title such as `Indoor 01`
   supplies the group. Other titles default to **Library**.
+
+New replay exports include all valid player samples. For older exports that
+only include rally windows, the optional top-level `fullTracks` map in the
+cut catalog supplies extra samples on demand. Key each entry by the release
+or group ID followed by `/` and the video key. Give it a catalog-relative
+JSON `file`, its `sha256`, and the `sourceSha256` of the matching release
+inference or cut replay. The file holds the extra `tracks.samples` entries
+on the original tick grid in the same roster order. Verify the overlapping
+samples against the original before exporting the remaining ticks.
 
 ## Release layout
 

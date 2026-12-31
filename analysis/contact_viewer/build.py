@@ -18,7 +18,7 @@ import re
 
 
 def prepare_tracks(path, video):
-    """Pack only rally windows. A fifth coordinate flags tracker gap fills."""
+    """Pack the full valid timeline. A fifth coordinate flags tracker gap fills."""
     import numpy as np
 
     step = video["fps"] // 10
@@ -40,12 +40,7 @@ def prepare_tracks(path, video):
             or valid.shape != (ticks,)):
         raise ValueError("Track dimensions disagree with video or roster")
 
-    # The viewer includes contacts up to one second outside the core, then
-    # one second of playback context. Include bracketing samples at the edges.
-    keep = np.zeros(ticks, dtype=bool)
-    for start, end in video["rallies"]:
-        keep[max(0, start // step - 21):end // step + 22] = True
-    present = (tracks[:, :, 4] > 0) & (keep & valid.astype(bool))[:, None]
+    present = (tracks[:, :, 4] > 0) & valid.astype(bool)[:, None]
     coords = tracks[:, :, :4]
     boxes = coords[present]
     if (not np.isfinite(boxes).all() or (boxes[:, :2] >= boxes[:, 2:]).any()
