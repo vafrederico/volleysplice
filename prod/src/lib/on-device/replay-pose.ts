@@ -16,12 +16,10 @@ export function overlap(a: Float32Array, b: Float32Array) {
   return f(intersection / f(f(area(a) + area(b)) - intersection));
 }
 
-function view(data: Uint32Array, centered: boolean, rank: Rank) {
-  const n = centered ? 8820 : 12600;
+export function poseCandidates(data: Uint32Array, n: number, threshold: number, limit: number, rank: Rank) {
   const scores = new Uint16Array(data.buffer, data.byteOffset+4, n);
   const offsets = new Map<number, number>();
   const ids: number[] = [];
-  const threshold = centered ? .02 : .05;
   const seen = new Set<number>();
   for (let i = 0; i < data[0]; i++) {
     const index = 1 + n/2 + i*29;
@@ -35,14 +33,20 @@ function view(data: Uint32Array, centered: boolean, rank: Rank) {
   // ranking the full score plane. Never use atomic append order as a tie break.
   const order = seen.size === ids.length ? ids.sort((a,b) => scores[b]-scores[a])
     : rank(Float32Array.from(scores, x => half[x]));
+  const candidates: Uint16Array[] = [];
+  for (const id of order.slice(0,limit)) {
+    const offset = offsets.get(id);
+    if (offset !== undefined) candidates.push(new Uint16Array(data.buffer,data.byteOffset+offset*4,56));
+  }
+  return candidates;
+}
+
+function view(data: Uint32Array, centered: boolean, rank: Rank) {
   const scaleX = (x: number) => centered ? f(f(f(x*576)/960)+192) : f(f(x*960)/1280);
   const scaleY = (y: number) => centered ? f(f(f(f(y-14)*252)/420)+170) : f(f(f(y*360)/480)+180);
   const kept: Float32Array[] = [];
   const result: Float32Array[] = [];
-  for (const id of order.slice(0,180)) {
-    const offset = offsets.get(id);
-    if (offset === undefined) continue;
-    const raw = new Uint16Array(data.buffer,data.byteOffset+offset*4,56);
+  for (const raw of poseCandidates(data, centered ? 8820 : 12600, centered ? .02 : .05, 180, rank)) {
     const x = f(half[raw[0]] - half[raw[2]]*.5), y = f(half[raw[1]] - half[raw[3]]*.5);
     const l = max(0,scaleX(x)), t = max(0,scaleY(y));
     const r = min(960,scaleX(f(x+half[raw[2]]))), b = min(540,scaleY(f(y+half[raw[3]])));

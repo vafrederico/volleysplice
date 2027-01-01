@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { createTestServer } from "./ui-test-server.mjs";
 import { compareIdentities } from "./replay-parity.mjs";
@@ -18,7 +19,75 @@ const { sequence } = await load("sequence");
 const { retime, visibleSetter } = await load("finish");
 const { team } = await load("features");
 const { sixes } = await load("rotation");
+const { originalPoses, mergeFar, observe, serialPose } = await load("visual");
+const { poseCoefficients } = await server.ssrLoadModule("/src/lib/on-device/replay-gpu.ts");
 await server.close();
+
+test("far-view gamma and resize coefficients reproduce the OpenCV single-frame input", async () => {
+  const cv = createRequire(import.meta.url)("@techstark/opencv-js");
+  await new Promise(resolve => cv.then(() => resolve()));
+  const frame = Uint8Array.from({ length: 960 * 540 * 3 }, (_, i) => (i * 87 ^ (i >> 9)) & 255);
+  for (const far of [{ x: 233, y: 123, w: 416 }, { x: 0, y: 60, w: 960 }]) {
+    const coeff = poseCoefficients("wide.onnx", far);
+    const lookup = (1280 + 480) * 4;
+    const pixel = i => coeff[lookup + 256 + frame[i]];
+    let input;
+    await serialPose(cv, frame, new Samples({ fps: 30, count: 3 }), async (name, values) => {
+      input = values;
+      return new Uint16Array((name === "wide.onnx" ? 12600 : 8820) * 56);
+    }, far);
+    // Evaluate the integer WGSL operations on all rows, including both
+    // borders. Gamma must be applied to each source pixel before blending.
+    const expected = new Uint16Array(input.length);
+    for (let y = 0; y < 480; y++) {
+      const row = (1280 + y) * 4;
+      for (let c = 0; c < 3; c++) {
+        const base = (far.y * 960 + far.x) * 3 + 2 - c;
+        const horizontal = (r, i) =>
+          (pixel(r + coeff[i]) * coeff[i+2] + pixel(r + coeff[i+1]) * coeff[i+3]) >> 4;
+        for (let x = 0; x < 1280; x++) {
+          const a = (horizontal(base + coeff[row], x*4) * coeff[row+2]) >> 16;
+          const b = (horizontal(base + coeff[row+1], x*4) * coeff[row+3]) >> 16;
+          expected[(c*480+y)*1280+x] = coeff[lookup + ((a+b+2) >> 2)];
+        }
+      }
+    }
+    assert.equal(expected.findIndex((v, i) => v !== input[i]), -1);
+  }
+});
+
+test("a zoom reorders existing poses without repeating appearance work or losing the sixes crops", async () => {
+  const cv = createRequire(import.meta.url)("@techstark/opencv-js");
+  await new Promise(resolve => cv.then(() => resolve()));
+  const frame = new Uint8Array(960*540*3).fill(80);
+  const rows = new Float32Array(20*56);
+  rows.set([120,230,180,375,.25]);
+  const far = { x: 0, y: 0, w: 960 };
+  const stride = 1+12600/2+29;
+  // Second tick of a compact batch, one candidate at score .5.
+  const data = new Uint32Array(stride*2).subarray(stride);
+  data[0] = 1;
+  new Uint16Array(data.buffer,data.byteOffset+4,12600)[0] = 0x3800;
+  new Uint16Array(data.buffer,data.byteOffset+(2+12600/2)*4,56)
+    .set([0x6000,0x5c00,0x5400,0x5800,0x3800]);
+  for (const size of [6, undefined]) {
+    const samples = new Samples({ count: 3, fps: 30 });
+    observe(cv, samples, 0, frame, rows, size);
+    const [original] = samples.detections[0];
+    const gray = samples.gray[0];
+    const merged = mergeFar(originalPoses(samples.detections[0]), data, far);
+    assert.deepEqual([...merged.slice(0,5)], [360,240,408,336,.5]);
+    assert.deepEqual(merged.slice(56,112), rows.slice(0,56));
+    observe(cv, samples, 0, frame, merged, 6, true);
+    const reference = new Samples({ count: 3, fps: 30 });
+    observe(cv, reference, 0, frame, merged, 6);
+    assert.deepEqual(samples.detections, reference.detections);
+    assert.equal(samples.detections[0][1].marks, original.marks);
+    assert.equal(samples.gray[0], gray);
+    assert.equal(samples.detections[0][1].crop.length, 16*32*3);
+    assert.deepEqual(mergeFar(merged.slice(), data, far), merged);
+  }
+});
 
 function observations(size, n = 70, fps = 30) {
   const samples = new Samples({ count: n * fps / 10, fps });

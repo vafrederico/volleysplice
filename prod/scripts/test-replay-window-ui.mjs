@@ -62,7 +62,7 @@ const server = await createTestServer({
         export async function sampleBgr(media, times, plan, mode, consume, report, signal, profile, need) {
           for (let i = 0; i < times.length; i++) {
             signal.throwIfAborted();
-            await consume(Uint8Array.of(i), i, need.has(i) ? Uint8Array.of(i) : undefined);
+            await consume(Uint8Array.of(i), i, need?.has(i) ? Uint8Array.of(i) : undefined);
           }
         }`;
     },
@@ -123,6 +123,7 @@ async function exercise(t, scenario) {
   t.after(() => { globalThis.Worker = before; });
   const controller = new AbortController();
   const attempts = [], done = [], progress = [];
+  const zoom = [], audio = [];
   const profile = replayProfile();
   let active = 0, highest = 0;
   globalThis.Worker = class {
@@ -143,24 +144,35 @@ async function exercise(t, scenario) {
           reply({ batch: slow ? 2 : 8, provider: "webgpu", fp32: this.fp32 });
           break;
         case "audio":
+          audio.push(message.pcm.length);
           reply({});
+          break;
+        case "teams":
+          assert.equal(active, 0);
+          this.far = scenario === "sixes" || scenario === "zoom-fail" || scenario === "zoom-abort";
+          reply({ far: this.far });
           break;
         case "batch": {
           const { i, indices } = message;
+          if (this.far) {
+            assert.deepEqual(indices, []);
+            assert.ok(message.small.every(frame => !frame));
+            zoom.push([i, message.frames.length]);
+          }
           highest = Math.max(highest, ++active);
-          if (scenario === "abort" && active === 3) controller.abort();
+          if ((scenario === "abort" || (scenario === "zoom-abort" && this.far)) && active === 3) controller.abort();
           setTimeout(() => {
             if (this.stopped) return;
             active--;
-            if (((scenario === "fail" && attempts.length === 1) ||
-              (scenario === "cpu" && attempts.length <= 2)) && i === 16) {
+            const failFirst = scenario === "fail" || (scenario === "zoom-fail" && this.far);
+            if (i === 16 && ((failFirst && attempts.length === 1) || scenario === "cpu")) {
               active = 0;
               reply({ error: "buffer allocation failed", gpuOperation: true, fp32: this.fp32 });
               return;
             }
             done.push(i);
             const detections = Float32Array.from(indices.flatMap(tick =>
-              Array(36).fill((scenario === "fail" || scenario === "cpu") && attempts.length === 1 ? -1 : tick)));
+              Array(36).fill(["fail", "cpu", "zoom-fail"].includes(scenario) && attempts.length === 1 ? -1 : tick)));
             reply({ i, detections, elapsed: 1 });
           }, i === 0 ? 15 : 0);
           break;
@@ -175,7 +187,7 @@ async function exercise(t, scenario) {
   const peaks = new Map([[27, cached]]);
   const job = predict({ info: {} }, { start: 2, end: 2 + ticks / 10 }, { count: ticks * 3, fps: 30, switches: [], concurrency: 3 },
     peaks, controller.signal, (stage, value) => { if (stage === "video") progress.push(value); }, profile);
-  if (scenario === "abort") {
+  if (scenario === "abort" || scenario === "zoom-abort") {
     await assert.rejects(job, { name: "AbortError" });
     assert.equal(peaks.size, 1);
     return;
@@ -188,6 +200,19 @@ async function exercise(t, scenario) {
     return;
   }
   const { rows } = await job;
+  if (scenario === "sixes") {
+    assert.deepEqual(attempts, [[3, false]]);
+    assert.equal(audio.length, 1);
+    assert.deepEqual(zoom, [[0,8],[8,8],[16,8],[24,8],[32,3]]);
+    assert.equal(profile.pose.jobs, 15);
+    assert.ok(profile.farMs > 0);
+  } else if (scenario === "zoom-fail") {
+    assert.equal(audio.length, 2);
+    assert.equal(profile.pose.jobs, 15);
+    assert.ok(profile.farMs > 0);
+  } else {
+    assert.equal(profile.farMs, 0);
+  }
   assert.equal(highest, scenario === "init" ? 1 : 3);
   assert.equal(peaks.get(27), cached);
   if (slow) {
@@ -200,7 +225,7 @@ async function exercise(t, scenario) {
     assert.equal(rows[36*i], i === 7 ? 99 : i);
     assert.equal(peaks.get(i + 20)[0], rows[36*i]);
   }
-  if (scenario === "fail" || scenario === "init") {
+  if (scenario === "fail" || scenario === "init" || scenario === "zoom-fail") {
     assert.equal(profile.posePrecision, "fp32");
     assert.deepEqual(attempts, [[3, false], [1, true]]);
     assert.equal(profile.peakBatches, 1);
@@ -211,6 +236,9 @@ async function exercise(t, scenario) {
   }
 }
 test("out-of-order batches preserve cached ticks, source offsets and the last partial batch", t => exercise(t, "normal"));
+test("sixes reuses the worker and audio and runs only one extra view per batch", t => exercise(t, "sixes"));
+test("cancelling the far view discards ball peaks from the first pass", t => exercise(t, "zoom-abort"));
+test("a far-view GPU failure retries the whole match without stale peaks", t => exercise(t, "zoom-fail"));
 test("FP32 tracking finishes even below real-time speed", t => exercise(t, "slow"));
 test("a failed FP16 session can still run on FP32", t => exercise(t, "init"));
 test("failed batches retry at depth one without reusing partial predictions", t => exercise(t, "fail"));

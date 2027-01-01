@@ -141,8 +141,12 @@ can be in flight based on completed batches per second. It starts at two when me
 order so ball triplets span batches. Independent readbacks allow the GPU
 to keep working while the worker processes earlier frames. A failed queue
 can retry once with FP32 and one batch in flight. A shader resizes
-the input and selects pose candidates on the GPU. Sixes retains
-single-frame pose inference. Missing ball inputs share the pose video decode.
+the input and selects pose candidates on the GPU. Missing ball inputs share
+the pose video decode. In sixes, automatic rosters need a second video pass
+once the far court is located. That pass reuses the worker, wide model,
+first-pass poses, grayscale frames and appearance features. Only the extra
+crop goes through batched pose inference. With a supplied roster, all three
+views run in one video pass.
 The device check runs before the model download. If WebGPU is unavailable
 or FP32 inference also fails, processing stops. Slower devices can finish
 processing at any speed. Rally editing and previously saved results remain
@@ -214,11 +218,12 @@ the cost of a separate precomputation, without sharing a video decoder.
 
 The stage breakdown includes runtime startup, audio decoding and the
 release decoder's feature and scoring functions. In the optimized run
-`pose.wallMs` covers the shared 10 Hz video pass. It overlaps video decoding
-with GPU work. `batches` records the queue limits selected during the pass.
+`pose.wallMs` covers the 10 Hz video passes, including the automatic sixes
+zoom when applicable. `farMs` measures that second pass alone. Video decoding
+overlaps GPU work. `batches` records queue limits during the first pass.
 `peakBatches` is the highest number actually in flight. `queueWaitMs`
 measures time the frame producer spent waiting for space in the queue.
-`pose.workerInferenceMs` sums elapsed times for both views, including GPU
+`pose.workerInferenceMs` sums elapsed times for all views, including GPU
 preparation and candidate readback. `ball.workerInferenceMs` measures missing triplets
 within the same pass. `stages.postprocessMs` covers pose decoding, crops and
 pose-aligned appearance and grayscale features. `stages.identityMs` measures
@@ -270,6 +275,33 @@ letter mapping maximizes agreement across all scored rallies. Report
 `consistent / matched` alongside `matched / measured` to expose missing tracks.
 A switch requires two adjacent runs of at least five samples each on the
 same browser track within one rally. Each affected track counts separately.
+
+### Sixes performance check
+
+The web benchmark compared the previous two-pass implementation (b3c4c727)
+with the batched far view on the three full sixes recordings (3,630.5 s).
+Each version ran once per recording in a fresh Chrome 159 process on an
+RTX 3080 using WebGPU FP16, automatic queue depth, 10 Hz sampling and no
+prefilled ball peaks. Both runs used six players per side, automatic player
+identification and the same reviewed rallies and side switches. No run
+retried. The benchmark timed media opening through contact prediction,
+excluding editor persistence. The far interval runs from the start of
+“Tracking far court” to the start of “Matching players”.
+
+| Wall time across recordings | Previous | Batched far view |
+| --- | ---: | ---: |
+| Far interval | 3,545.5 s | 241.6 s |
+| Complete analysis | 4,511.7 s | 1,198.5 s |
+
+The roster, track array, ball peaks, four contact model input arrays and
+all 928 raw contacts matched exactly per recording. These are same-device
+regression measurements. They do not establish player attribution accuracy.
+
+A separate forced-FP32 check on 40.7 seconds of sixes matched all the same
+outputs, including 16 contacts. The roster uses the GPU's native half packing.
+The final sixes decoder requires round-to-nearest-even, as in the original
+single-frame pass. On FP32 the worker can produce both candidate sets from
+one inference and retain only the ticks where decoded poses differ.
 
 ## Run locally
 

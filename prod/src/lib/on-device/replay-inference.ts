@@ -8,10 +8,8 @@ import { sampleBgr, trackingRoot } from "./tracking-samples";
 import { detectorProfile, type ReplayProfile } from "./replay-profile";
 import { reportFraction, type ReplayReporter } from "./replay-progress";
 import { missingBallTicks, type Action, type Roster, type ReplayPlan, type SourceClock } from "./replay";
-import type { FarView, prepareSixes } from "./replay-core/roster";
 
 type Result = { hashes?: string[]; tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
-type SixesSetup = { sixesSetup: ReturnType<typeof prepareSixes>; timings: Record<string, number>; audio: Float32Array };
 
 async function audio(media: OpenedMedia, start: number, end: number, signal: AbortSignal, report: ReplayReporter) {
   const pcm = new Float32Array(Math.ceil((end - start) * 16000));
@@ -44,7 +42,6 @@ class GpuError extends Error {
 export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
   /** Kept rallies in match-local frames, with an exclusive end. */
   rallies?: [number, number][];
-  farView?: FarView;
   sources?: SourceClock[];
   // Also used for a retry if an adapter advertises FP16 but fails to run it.
   forceFp32?: boolean;
@@ -72,14 +69,13 @@ export async function predict(media: OpenedMedia, plan: ReplayPlan, config: Repl
     profile.pose = detectorProfile();
     profile.ball = detectorProfile();
     profile.peakBatches = profile.queueWaitMs = 0;
-    profile.trackingMs = 0;
+    profile.trackingMs = profile.farMs = 0;
     return predict(media, plan, { ...config, forceFp32: true, concurrency: 1 }, peaks, signal, report, profile);
   }
 }
 
 async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayConfig,
-  peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile,
-  setup?: SixesSetup): Promise<Result> {
+  peaks: Map<number, Float32Array>, signal: AbortSignal, report: ReplayReporter, profile: ReplayProfile): Promise<Result> {
   const worker = new Worker(new URL("./replay-worker.ts", import.meta.url), { type: "module" });
   // Control requests are sequential. Tracking replies use the first tick
   // as an ID so that out-of-order readbacks cannot cross-wire ball rows.
@@ -93,7 +89,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
   worker.onerror = e => fail(new Error(e.message || "Replay worker failed"));
   worker.onmessage = ({ data }) => {
     if (data.type === "progress") {
-      if (!signal.aborted && !(setup && data.stage === "models")) report(data.stage, data.fraction);
+      if (!signal.aborted) report(data.stage, data.fraction);
       return;
     }
     if (data.error) {
@@ -113,8 +109,7 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     });
   }
   try {
-    if (setup) report("far");
-    else report("models");
+    report("models");
     const start = performance.now();
     const first = Math.round(plan.start * 10);
     const needBall = new Set(missingBallTicks(plan, peaks).map(t => t-first));
@@ -123,16 +118,12 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     profile.provider = provider;
     profile.poseBatch = batch;
     profile.pose.workerSetupMs += performance.now() - start;
-    if (setup) {
-      await request<void>({ type: "audio", features: setup.audio }, [setup.audio.buffer]);
-    } else {
-      profile.ballProvider = config.serial || config.ballCpu ? "wasm" : needBall.size ? provider : "cached";
-      const sound = performance.now();
-      const pcm = await audio(media, plan.start, plan.end, signal, report);
-      profile.audioDecodeMs = performance.now() - sound;
-      report("audio");
-      await request<void>({ type: "audio", pcm }, [pcm.buffer]);
-    }
+    profile.ballProvider = config.serial || config.ballCpu ? "wasm" : needBall.size ? provider : "cached";
+    const sound = performance.now();
+    const pcm = await audio(media, plan.start, plan.end, signal, report);
+    profile.audioDecodeMs = performance.now() - sound;
+    report("audio");
+    await request<void>({ type: "audio", pcm }, [pcm.buffer]);
     const n = Math.ceil(config.count / (config.fps / 10));
     const rows = new Float32Array(n * 36);
     const times = Array.from({ length: n }, (_, i) => {
@@ -140,74 +131,79 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
       if (peak) rows.set(peak, i * 36);
       return (first + i) / 10;
     });
-    const before = performance.now();
-    if (!setup) report("video", 0, needBall.size ? undefined : "Tracking players");
-    const progress = reportFraction(fraction => report(setup ? "far" : "video", fraction));
-    const batchWindow = new BatchWindow(batch === 1 ? 1 : config.concurrency,
-      (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
-    if (!setup) profile.batches = batchWindow.history;
-    const pending = new Set<Promise<void>>();
-    let completed = 0;
-    let failed: { error: unknown } | undefined;
-    let frames: Uint8Array[] = [];
-    let balls: (Uint8Array | undefined)[] = [];
-    let targets: number[] = [];
-    type Batch = { detections?: Float32Array; elapsed?: number };
-    async function submit(i: number, images: Uint8Array[], small: (Uint8Array | undefined)[], indices: number[]) {
-      const transfer = [...images.map(f => f.buffer), ...small.flatMap(f => f ? [f.buffer] : [])];
-      const result = await request<Batch>({ type: "batch", i, frames: images, small, indices }, transfer, i);
-      completed += images.length;
-      batchWindow.completed(performance.now());
-      progress(completed / n);
-      if (result.detections) {
-        profile.ball.workerInferenceMs += result.elapsed!;
-        profile.ball.jobs++;
-        for (const [row, index] of indices.entries()) {
-          const values = result.detections.slice(row*36, row*36+36);
-          rows.set(values, index*36);
-          peaks.set(first + index, values);
+    async function videoPass(stage: "video" | "far") {
+      const before = performance.now();
+      report(stage, 0, stage === "video" && !needBall.size ? "Tracking players" : undefined);
+      const progress = reportFraction(fraction => report(stage, fraction));
+      const batchWindow = new BatchWindow(batch === 1 ? 1 : config.concurrency,
+        (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
+      if (stage === "video") profile.batches = batchWindow.history;
+      const pending = new Set<Promise<void>>();
+      let completed = 0;
+      let failed: { error: unknown } | undefined;
+      let frames: Uint8Array[] = [];
+      let balls: (Uint8Array | undefined)[] = [];
+      let targets: number[] = [];
+      type Batch = { detections?: Float32Array; elapsed?: number };
+      async function submit(i: number, images: Uint8Array[], small: (Uint8Array | undefined)[], indices: number[]) {
+        const transfer = [...images.map(f => f.buffer), ...small.flatMap(f => f ? [f.buffer] : [])];
+        const result = await request<Batch>({ type: "batch", i, frames: images, small, indices }, transfer, i);
+        completed += images.length;
+        batchWindow.completed(performance.now());
+        progress(completed / n);
+        if (result.detections) {
+          profile.ball.workerInferenceMs += result.elapsed!;
+          profile.ball.jobs++;
+          for (const [row, index] of indices.entries()) {
+            const values = result.detections.slice(row*36, row*36+36);
+            rows.set(values, index*36);
+            peaks.set(first + index, values);
+          }
         }
       }
-    }
-    const bounds = { start: config.sampleStart ?? plan.start, end: plan.end };
-    await sampleBgr(media, times, bounds, "pose", async (bgr, i, small) => {
-      frames.push(bgr);
-      balls.push(small);
-      if (small && i >= 2 && !peaks.has(first+i-1)) targets.push(i-1);
-      if (frames.length < batch && i + 1 < n) return;
-      if (pending.size >= batchWindow.limit) {
-        const blocked = performance.now();
-        do { await Promise.race(pending); } while (pending.size >= batchWindow.limit);
-        profile.queueWaitMs += performance.now() - blocked;
-      }
+      const bounds = { start: config.sampleStart ?? plan.start, end: plan.end };
+      await sampleBgr(media, times, bounds, "pose", async (bgr, i, small) => {
+        frames.push(bgr);
+        balls.push(small);
+        if (stage === "video" && small && i >= 2 && !peaks.has(first+i-1)) targets.push(i-1);
+        if (frames.length < batch && i + 1 < n) return;
+        if (pending.size >= batchWindow.limit) {
+          const blocked = performance.now();
+          do { await Promise.race(pending); } while (pending.size >= batchWindow.limit);
+          profile.queueWaitMs += performance.now() - blocked;
+        }
+        if (failed) throw failed.error;
+        const task = submit(i+1-frames.length, frames, balls, targets)
+          .catch(error => { failed ??= { error }; })
+          .finally(() => pending.delete(task));
+        pending.add(task);
+        profile.peakBatches = Math.max(profile.peakBatches, pending.size);
+        frames = [];
+        balls = [];
+        targets = [];
+      }, () => {}, signal, profile.pose, stage === "video" ? needBall : undefined);
+      await Promise.all(pending);
       if (failed) throw failed.error;
-      const task = submit(i+1-frames.length, frames, balls, targets)
-        .catch(error => { failed ??= { error }; })
-        .finally(() => pending.delete(task));
-      pending.add(task);
-      profile.peakBatches = Math.max(profile.peakBatches, pending.size);
-      frames = [];
-      balls = [];
-      targets = [];
-    }, () => {}, signal, profile.pose, needBall);
-    profile.ball.frames += needBall.size;
-    await Promise.all(pending);
-    if (failed) throw failed.error;
-    profile.pose.jobs += Math.ceil(n/batch) * (config.farView || config.roster?.players.length === 12 ? 3 : 2);
-    profile.pose.wallMs += performance.now() - before;
-    if (!setup) report("teams", config.roster ? "skipped" : 0);
-    const contacts = performance.now();
-    const result = await request<Result | SixesSetup>({ type: "finish", peaks: rows }, [rows.buffer]);
-    profile.trackingMs += result.timings.rosterMs;
-    if ("sixesSetup" in result) {
-      worker.terminate();
-      return predictOnce(media, plan, { ...config, teamSize: 6, ...result.sixesSetup }, peaks, signal, report, profile, result);
+      const views = stage === "far" ? (batch === 1 ? 3 : 1) : config.roster?.players.length === 12 ? 3 : 2;
+      profile.pose.jobs += Math.ceil(n/batch) * views;
+      const elapsed = performance.now() - before;
+      profile.pose.wallMs += elapsed;
+      if (stage === "far") profile.farMs = elapsed;
     }
-    profile.contactsMs = performance.now() - contacts - result.timings.rosterMs;
-    if (setup) for (const [name, ms] of Object.entries(setup.timings))
-      result.timings[name] = (result.timings[name] ?? 0) + ms;
+
+    await videoPass("video");
+    profile.ball.frames += needBall.size;
+    report("teams", config.roster ? "skipped" : 0);
+    const afterVideo = performance.now();
+    if (!config.roster) {
+      const { far } = await request<{ far: boolean }>({ type: "teams" });
+      if (far) await videoPass("far");
+    }
+    const result = await request<Result>({ type: "finish", peaks: rows }, [rows.buffer]);
+    profile.trackingMs += result.timings.rosterMs;
+    profile.contactsMs = performance.now() - afterVideo - profile.farMs - result.timings.rosterMs;
     profile.stages = result.timings;
-    profile.pose.workerInferenceMs = result.timings["wide.onnx"] + result.timings["center.onnx"];
+    profile.pose.workerInferenceMs = result.timings["wide.onnx"] + result.timings["center.onnx"] + (result.timings.farPoseMs ?? 0);
     return result;
   } finally {
     signal.removeEventListener("abort", abort);

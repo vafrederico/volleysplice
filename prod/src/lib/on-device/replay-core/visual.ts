@@ -1,9 +1,9 @@
 import type { Mat } from "@techstark/opencv-js";
 import { sampleBackground } from "./background";
-import { clip, Grid, quantile, range, rank, round, type Cv, type Detection, type Samples } from "./grid";
+import { clip, Grid, quantile, range, rank, type Cv, type Detection, type Samples } from "./grid";
 import type { FarView } from "./roster";
-import { half, overlap, decodeBatch } from "../replay-pose";
-import { normalizedHalf } from "../replay-gpu";
+import { half, overlap, decodeBatch, poseCandidates } from "../replay-pose";
+import { farGamma, normalizedHalf } from "../replay-gpu";
 
 function appearance(hsv: Uint8Array, gray: Uint8Array) {
   const result = new Float32Array(128);
@@ -117,7 +117,12 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
 }
 
 export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: Float32Array, teamSize?: number, far = false) {
-  const sixes = far || (g instanceof Grid && g.p === 12);
+  const previous = far ? g.detections[t] : undefined;
+  // A zoom often adds nothing. Skip OpenCV and the full-frame copy if
+  // every row is already complete and the score order stayed the same.
+  if (previous && (previous.length === 20 || !rows[previous.length * 56 + 4]) &&
+    previous.every((d, j) => d.crop.length && d.box.every((v, k) => rows[j * 56 + k] === v))) return;
+  const sixes = teamSize === 6 || far || (g instanceof Grid && g.p === 12);
   const size = g instanceof Grid ? g.p / 2 : teamSize;
   // The automatic roster also needs torso landmarks on the first sixes pass.
   const detailed = size === undefined || size === 2 || size === 4 || size === 6;
@@ -129,14 +134,19 @@ export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: 
     hsv = new cv.Mat();
   try {
     image.data.set(frame);
-    cv.resize(image, small, new cv.Size(256, 144), 0, 0, cv.INTER_AREA);
-    cv.cvtColor(small, gray, cv.COLOR_BGR2GRAY);
-    g.gray[t] = gray.data.slice();
+    if (!previous) {
+      cv.resize(image, small, new cv.Size(256, 144), 0, 0, cv.INTER_AREA);
+      cv.cvtColor(small, gray, cv.COLOR_BGR2GRAY);
+      g.gray[t] = gray.data.slice();
+    }
     const detections: Detection[] = (g.detections[t] = []);
     for (let j = 0; j < 20; j++) {
       const k = j * 56,
         box = rows.slice(k, k + 5);
       if (!(box[4] > 0)) break;
+      // Existing detections may move in score order when the zoom adds a player.
+      const cached = previous?.find(d => d.box.every((value, i) => value === box[i]));
+      if (cached?.crop.length) { detections.push(cached); continue; }
       const pose = rows.slice(k + 5, k + 56);
       const [x, y, r, b] = box.map(Math.trunc);
       const roi = image.roi(new cv.Rect(x, y, r - x, b - y));
@@ -146,6 +156,8 @@ export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: 
         roi.delete();
       }
       cv.resize(patch, crop, new cv.Size(16, 32), 0, 0, cv.INTER_AREA);
+      // Auto-count games only retain the full color crops once sixes is confirmed.
+      if (cached) { detections.push({ ...cached, crop: crop.data.slice() }); continue; }
       cv.cvtColor(crop, hsv, cv.COLOR_BGR2HSV);
       cv.cvtColor(crop, gray, cv.COLOR_BGR2GRAY);
       detections.push({
@@ -162,10 +174,10 @@ export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: 
   }
 }
 
-function compact(raw: Uint16Array) {
+function compact(raw: Uint16Array, limit = 180) {
   const n = raw.length / 56,
     scores = raw.subarray(4 * n, 5 * n),
-    order = rank(Float32Array.from(scores, (x) => half[x])).slice(0, 180);
+    order = rank(Float32Array.from(scores, (x) => half[x])).slice(0, limit);
   const data = new Uint32Array(1 + n / 2 + 29 * order.length);
   new Uint16Array(data.buffer, 4, n).set(scores);
   for (const id of order) {
@@ -192,7 +204,7 @@ export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: I
           1,
           256,
           cv.CV_8UC1,
-          range(256).map((i) => round(255 * (i / 255) ** 1.25)),
+          farGamma,
         );
         try {
           cv.LUT(roi, lut, roi);
@@ -217,51 +229,69 @@ export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: I
     const wide = await view(0, 180, 960, 360),
       center = await view(192, 170, 576, 252, true);
     const out = decodeBatch(compact(wide), compact(center), 1, rank);
-    if (!far) {
-      if (!(g instanceof Grid) || g.p !== 12) return out;
-      const anchors = g.anchors.filter(([t, i]) => !g.near[t][i]).map((a) => a[2]);
-      if (!anchors.length) throw Error("Sixes requires a far-side player reference.");
-      const span = Math.max(...anchors.map(a => a[2])) - Math.min(...anchors.map(a => a[0]));
-      const w = Math.min(960, Math.ceil((span + 48) / 32) * 32);
-      const x = Math.trunc(clip(quantile(anchors.flatMap(a => [a[0], a[2]])) - w / 2, 0, 960 - w));
-      const y = Math.trunc(clip(Math.max(...anchors.map(a => a[3])) + 26 - w / 2, 0, 540 - w / 2));
-      far = { x, y, w };
-    }
-    const { x, y, w } = far, h = w / 2;
-    const raw = await view(x, y, w, h, false, true),
-      count = raw.length / 56;
-    const order = rank(Float32Array.from(raw.subarray(4 * count, 5 * count), (v) => half[v]));
-    const base: Float32Array[] = range(20).map((i) => out.slice(56 * i, 56 * i + 56)),
-      extra: Float32Array[] = [];
-    for (const id of order.slice(0, 220)) {
-      const r = Float32Array.from(range(56), (j) => half[raw[j * count + id]]);
-      if (r[4] < 0.01) break;
-      const [cx, cy, rw, rh] = r;
-      if (cx - rw / 2 <= 1 || cx + rw / 2 >= 1279) continue;
-      r.set([cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2]);
-      for (let j = 0; j < 56; j += j < 4 ? 2 : j === 4 ? 1 : 3)
-        if (j !== 4) {
-          r[j] = x + (r[j] * w) / 1280;
-          r[j + 1] = y + h * 0.2 + (r[j + 1] * h) / 640;
-        }
-      if (
-        r[0] <= x + 1 ||
-        r[2] >= x + w - 1 ||
-        r[1] <= y + h * 0.2 + 1 ||
-        r[3] >= y + 0.95 * h - 1 ||
-        r[2] - r[0] < 5 ||
-        r[3] - r[1] <= 25
-      )
-        continue;
-      if (!extra.some((b) => overlap(b, r) > 0.58)) extra.push(r);
-      if (extra.length === 60) break;
-    }
-    const merged = base.concat(extra.filter((r) => r[4] >= 0.02 && !base.some((b) => overlap(b, r) >= 0.42)));
-    rank(merged.map((b) => b[4]))
-      .slice(0, 20)
-      .forEach((j, i) => out.set(merged[j], i * 56));
-    return out;
+    const crop = far ?? rosterView(g);
+    if (!crop) return out;
+    const { x, y, w } = crop;
+    const raw = await view(x, y, w, w / 2, false, true);
+    return mergeFar(out, compact(raw, 220), crop);
   } finally {
     image.delete();
   }
+}
+
+export function rosterView(g: Samples): FarView | undefined {
+  if (!(g instanceof Grid) || g.p !== 12) return;
+  const anchors = g.anchors.filter(([t, i]) => !g.near[t][i]).map((a) => a[2]);
+  if (!anchors.length) throw Error("Sixes requires a far-side player reference.");
+  const span = Math.max(...anchors.map(a => a[2])) - Math.min(...anchors.map(a => a[0]));
+  const w = Math.min(960, Math.ceil((span + 48) / 32) * 32);
+  const x = Math.trunc(clip(quantile(anchors.flatMap(a => [a[0], a[2]])) - w / 2, 0, 960 - w));
+  const y = Math.trunc(clip(Math.max(...anchors.map(a => a[3])) + 26 - w / 2, 0, 540 - w / 2));
+  return { x, y, w };
+}
+
+// The reference merge ranks all 20 slots (including empty ones) before
+// taking the best 20. Keep the padding for identical tied-score ordering.
+export function originalPoses(detections: Detection[]) {
+  const rows = new Float32Array(20 * 56);
+  detections.forEach(({ box, pose }, i) => {
+    rows.set(box, i * 56);
+    rows.set(pose, i * 56 + 5);
+  });
+  return rows;
+}
+
+export function mergeFar(out: Float32Array, data: Uint32Array, { x, y, w }: FarView) {
+  const h = w / 2;
+  const base: Float32Array[] = range(20).map((i) => out.slice(56 * i, 56 * i + 56)),
+    extra: Float32Array[] = [];
+  // Lower scores cannot suppress a higher-scoring candidate, and
+  // the final merge discards everything below .02.
+  for (const raw of poseCandidates(data, 12600, .02, 220, rank)) {
+    const r = Float32Array.from(raw, value => half[value]);
+    const [cx, cy, rw, rh] = r;
+    if (cx - rw / 2 <= 1 || cx + rw / 2 >= 1279) continue;
+    r.set([cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2]);
+    for (let j = 0; j < 56; j += j < 4 ? 2 : j === 4 ? 1 : 3)
+      if (j !== 4) {
+        r[j] = x + (r[j] * w) / 1280;
+        r[j + 1] = y + h * 0.2 + (r[j + 1] * h) / 640;
+      }
+    if (
+      r[0] <= x + 1 ||
+      r[2] >= x + w - 1 ||
+      r[1] <= y + h * 0.2 + 1 ||
+      r[3] >= y + 0.95 * h - 1 ||
+      r[2] - r[0] < 5 ||
+      r[3] - r[1] <= 25
+    )
+      continue;
+    if (!extra.some((b) => overlap(b, r) > 0.58)) extra.push(r);
+    if (extra.length === 60) break;
+  }
+  const merged = base.concat(extra.filter((r) => !base.some((b) => overlap(b, r) >= 0.42)));
+  rank(merged.map((b) => b[4]))
+    .slice(0, 20)
+    .forEach((j, i) => out.set(merged[j], i * 56));
+  return out;
 }

@@ -1,10 +1,10 @@
 import type * as Ort from "onnxruntime-web";
 import { loadCv } from "./worker-cv";
 import { Grid, Samples, rank, type Cv, type Model } from "./replay-core/grid";
-import { automaticRoster, prepareSixes, rosterSize } from "./replay-core/roster";
+import { automaticRoster, prepareSixes, rosterSize, type FarView } from "./replay-core/roster";
 import type { ReplayConfig } from "./replay-inference";
 import { contactAudio } from "./replay-core/audio";
-import { observe, serialPose } from "./replay-core/visual";
+import { mergeFar, observe, originalPoses, rosterView, serialPose } from "./replay-core/visual";
 import { recoverTracks, trackingGrid } from "./replay-core/identity";
 import { maps } from "./replay-core/maps";
 import { prepareMotion, features, team } from "./replay-core/features";
@@ -38,6 +38,11 @@ let pipeline: ReturnType<typeof posePipeline> | undefined;
 let cv: Cv;
 let samples: Samples;
 let settings: ReplayConfig;
+let farView: FarView | undefined;
+let farOnly = false;
+// Only FP32 adapters with different native half rounding need a second
+// representation of a tick after roster selection.
+const roundedPoses = new Map<number, Float32Array>();
 let audio: Float32Array;
 let ort: typeof Ort;
 const sessions = new Map<string, Ort.InferenceSession>();
@@ -87,6 +92,7 @@ async function init(
     runtime = new URL("ort/", root).href;
   settings = config;
   samples = config.roster ? new Grid({ ...config, roster: config.roster }) : new Samples(config);
+  farView = rosterView(samples);
   ort = await import(/* @vite-ignore */ runtime + "ort.all.min.mjs");
   ort.env.wasm.wasmPaths = runtime;
   ort.env.wasm.numThreads = 1;
@@ -96,7 +102,7 @@ async function init(
   fp32 = !!adapter && (config.forceFp32 || !adapter.features.has("shader-f16"));
   if (provider === "webgpu") ort.env.webgpu.adapter = adapter as unknown as typeof ort.env.webgpu.adapter;
   webgpu = provider === "webgpu";
-  const batched = provider === "webgpu" && !config.farView && config.roster?.players.length !== 12 && !config.serial;
+  const batched = provider === "webgpu" && !config.serial;
   batch = batched ? (fp32 ? 2 : batchSize) : 1;
   const [files, vision] = await Promise.all([
     Promise.all(Object.values(assets).map((asset) => verifiedAsset(base + asset.name, asset))),
@@ -130,7 +136,11 @@ async function init(
   }
   gpuOperation = batched;
   const overlap = batched && config.concurrency !== 1;
-  if (batched) pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings, overlap, batch, fp32);
+  if (batched) {
+    const packing = !fp32 ? "native" : farView ? "nearest" :
+      !config.roster && (config.teamSize === 6 || !config.teamSize) ? "both" : "native";
+    pipeline = posePipeline(ort, await ort.env.webgpu.device, sessions, timings, overlap, batch, fp32, packing);
+  }
   gpuOperation = false;
   if (needBall) {
     progress("models", (files.length + 1) / setupSteps);
@@ -149,7 +159,7 @@ async function init(
 }
 
 async function submitBall(first: number, small: (Uint8Array | undefined)[], indices: number[]) {
-  if (!ball) return { ready: Promise.resolve({}) };
+  if (!ball || farOnly) return { ready: Promise.resolve({}) };
   const start = performance.now();
   const samples = context.concat(small);
   const origin = first - context.length;
@@ -184,23 +194,37 @@ type Batch = { i: number; frames: Uint8Array[]; small: (Uint8Array | undefined)[
 // Observations are written by source tick, independent of completion order.
 let submissions = Promise.resolve();
 async function submitBatch({ i, frames, small, indices }: Batch) {
-  function observeBatch(rows: Float32Array, start: number) {
-    frames.forEach((frame, j) =>
-      observe(cv, samples, i + j, frame, rows.subarray(j * 1120, (j + 1) * 1120), settings.teamSize, !!settings.farView));
+  function observeBatch(rows: Float32Array | undefined, extra: Uint32Array | undefined, start: number) {
+    const stride = extra ? extra.length / frames.length : 0;
+    frames.forEach((frame, j) => {
+      const base = rows?.subarray(j * 1120, (j + 1) * 1120) ??
+        roundedPoses.get(i + j) ?? originalPoses(samples.detections[i + j]);
+      if (extra) mergeFar(base, extra.subarray(j * stride, (j + 1) * stride), farView!);
+      observe(cv, samples, i + j, frame, base, settings.teamSize, farOnly);
+    });
     timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
   }
   if (!pipeline) {
-    const rows = await serialPose(cv, frames[0], samples, single, settings.farView);
-    observeBatch(rows, performance.now());
+    const rows = await serialPose(cv, frames[0], samples, single, farView);
+    observeBatch(rows, undefined, performance.now());
     gpuOperation = gpuBall;
     postMessage({ i, ...await (await submitBall(i, small, indices)).ready });
     gpuOperation = false;
     return;
   }
-  const pose = await pipeline(frames);
-  const observed = pose.ready.then(([wide, center]) => {
+  const pose = await pipeline(frames, farView, farOnly);
+  const observed = pose.ready.then(([wide, center, extra]) => {
     const start = performance.now();
-    observeBatch(decodeBatch(wide, center, frames.length, rank), start);
+    const rows = wide && center ? decodeBatch(wide.rows, center.rows, frames.length, rank) : undefined;
+    if (rows && wide?.nearest && center?.nearest) {
+      const rounded = decodeBatch(wide.nearest, center.nearest, frames.length, rank);
+      for (let j = 0; j < frames.length; ++j) {
+        const offset = j * 1120;
+        const frame = rounded.subarray(offset, offset + 1120);
+        if (frame.some((v, k) => v !== rows[offset + k])) roundedPoses.set(i + j, frame);
+      }
+    }
+    observeBatch(rows, extra?.rows, start);
   });
   if (settings.concurrency === 1) await observed;
   else void observed.catch(() => {});
@@ -219,23 +243,35 @@ self.onmessage = async ({ data }) => {
       postMessage({ provider, batch, fp32 });
     } else if (data.type === "audio") {
       const start = performance.now();
-      audio = data.features ?? contactAudio(data.pcm, samples.n, reportFraction(f => progress("audio", f)));
+      audio = contactAudio(data.pcm, samples.n, reportFraction(f => progress("audio", f)));
       timings.audioFeaturesMs = performance.now() - start;
       postMessage({});
     } else if (data.type === "batch") {
       submissions = submissions.then(() => submitBatch(data)).catch(batchFailed);
+    } else if (data.type === "teams") {
+      const start = performance.now();
+      const teamSize = settings.teamSize ?? rosterSize(samples, settings.rallies);
+      settings = { ...settings, teamSize };
+      if (teamSize === 6) {
+        // Keep the same worker, model sessions and first-pass detections.
+        // With a partial lineup we can only seed identities after the zoom.
+        const setup = prepareSixes(samples, settings);
+        if ("roster" in setup) {
+          settings.roster = setup.roster;
+          samples = new Grid({ ...settings, roster: setup.roster }, samples);
+          farView = rosterView(samples);
+        } else farView = setup.farView;
+        // A changed box or joint invalidates its crop and appearance data.
+        for (const tick of roundedPoses.keys()) samples.detections[tick] = [];
+        farOnly = true;
+      } else roundedPoses.clear();
+      timings.rosterMs = performance.now() - start;
+      postMessage({ far: farOnly });
     } else {
+      roundedPoses.clear();
       const beforeRoster = performance.now();
-      const teamSize = settings.roster ? settings.roster.players.length / 2 :
-        settings.teamSize ?? rosterSize(samples, settings.rallies);
-      if (!settings.roster && !settings.farView && teamSize === 6) {
-        const sixesSetup = prepareSixes(samples, settings);
-        timings.rosterMs = performance.now() - beforeRoster;
-        postMessage({ sixesSetup, timings, audio }, { transfer: [audio.buffer] });
-        return;
-      }
-      const roster = settings.roster ?? automaticRoster(samples, { ...settings, teamSize });
-      timings.rosterMs = performance.now() - beforeRoster;
+      const roster = settings.roster ?? automaticRoster(samples, settings);
+      timings.rosterMs = (timings.rosterMs ?? 0) + performance.now() - beforeRoster;
       const grid = samples instanceof Grid ? samples : new Grid({ ...settings, roster }, samples);
       progress("identity");
       const start = performance.now(),
