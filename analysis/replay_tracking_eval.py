@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import replay_cache
+from .contact_appearance import RosterAppearance
 from .contact_identity import predict_tracks, recover_tracks
 from .contact_landmarks import track_views
 from .contact_occlusion import DEFAULT_WINDOW, window_ticks
@@ -77,6 +78,60 @@ def holdouts(anchors, boxes, valid):
                 targets.append((t, p, slots[0]))
         if targets:
             yield train, np.asarray(targets).T
+
+
+def similar_shirts(crops, near, targets):
+    """Flag held-out players with a similarly colored teammate at the same tick.
+
+    Use only the supplied boxes for this diagnostic, never the predicted IDs.
+    """
+    t, p, j = targets
+    colors = np.median(crops[t, j, 6:15, 5:11], axis=(1, 2))
+    result = np.zeros(len(t), bool)
+    for tick in np.unique(t):
+        indices = np.flatnonzero(t == tick)
+        team = near[tick, p[indices]]
+        color = colors[indices]
+        delta = color[:, None] - color[None, :]
+        close = (delta * delta).mean(-1) <= 25**2
+        teammates = (team[:, None] == team[None, :]) & (p[indices, None] != p[indices])
+        result[indices] = (teammates & close).any(1)
+    return result
+
+
+def recent_overlap(boxes, near, valid, targets):
+    """Look back 1.5 s from each held-out target using detection geometry alone.
+
+    Stop when a predecessor is ambiguous. Overlap is a crowding proxy, not a
+    label for which player was occluded.
+    """
+    result = np.zeros(targets.shape[1], bool)
+    for i, (tick, _, slot) in enumerate(targets.T):
+        for t in range(tick, max(-1, tick - 16), -1):
+            row = boxes[t]
+            box = row[slot, :4]
+            area = (box[2:] - box[:2]).prod()
+
+            def intersection(other):
+                extent = np.minimum(box[2:], other[:, 2:4]) - np.maximum(box[:2], other[:, :2])
+                return np.maximum(extent, 0).prod(1)
+
+            sizes = (row[:, 2:4] - row[:, :2]).prod(1)
+            overlap = (row[:, 4] >= .25) & (intersection(row) > .3 * np.minimum(area, sizes))
+            overlap[slot] = False
+            if overlap.any():
+                result[i] = True
+                break
+            if t == 0 or not valid[t-1] or np.any(near[t] != near[t-1]):
+                break
+            prev = boxes[t-1]
+            shared = intersection(prev)
+            union = area + (prev[:, 2:4] - prev[:, :2]).prod(1) - shared
+            match = np.flatnonzero((prev[:, 4] >= .25) & (shared > .3 * union))
+            if len(match) != 1:
+                break
+            slot = match[0]
+    return result
 
 
 def dropouts(boxes, periods, anchors, gap=10):
@@ -156,30 +211,38 @@ def inputs(data, roster, meta):
     return boxes, anchors, near, valid, periods
 
 
-def track(data, boxes, anchors, near, valid, window, release, *, filter_background=False):
+def track(data, boxes, anchors, near, valid, window, release, *, filter_background=False,
+          roster_appearance=False):
     """Match the release's displayed track, including sixes cross-view recovery."""
     mask = None if window is None else valid
     if near.shape[1] in (4, 8):
+        appearance = RosterAppearance(data["landmarks"], data["pose"], valid) if roster_appearance else None
         return predict_tracks(boxes, data["crops"], anchors, near.shape[1], near=near,
                               formation_weight=.20, motion_ticks=mask, window=window,
-                              background_ticks=valid if filter_background else None)
+                              background_ticks=valid if filter_background else None,
+                              roster_appearance=appearance)
     if release is None:
         raise ValueError("Supply the same trusted --bundle for sixes gap recovery")
     pair = track_views(boxes, data["crops"], data["pose"], anchors, near,
                        data["landmarks"], valid=valid, motion_window=window,
-                       filter_background=filter_background)
+                       filter_background=filter_background, sixes_appearance=roster_appearance)
     ids, _ = release.recover(boxes, pair, valid, near)
     return ids, recover_tracks(boxes, ids, near=near, valid_ticks=mask)
 
 
-def evaluate(data, roster, meta, *, window=DEFAULT_WINDOW, release=None, gap=10, filter_background=False):
+def evaluate(data, roster, meta, *, window=DEFAULT_WINDOW, release=None, gap=10, filter_background=False,
+             roster_appearance=False):
     boxes, anchors, near, valid, periods = inputs(data, roster, meta)
     masked, probes = dropouts(boxes, periods, anchors, gap)
     result = {}
-    for name, horizon in (("baseline", None), ("motion", window)):
+    runs = [("baseline", None), ("motion", window)]
+    if roster_appearance:
+        runs.append(("appearance", window))
+    for name, horizon in runs:
         def predict(observations, refs):
             return track(data, observations, refs, near, valid, horizon, release,
-                         filter_background=filter_background and name == "motion")
+                         filter_background=filter_background and name != "baseline",
+                         roster_appearance=name == "appearance")
 
         ids, tracks = predict(boxes, anchors)
         score = continuity(tracks, ids >= 0, periods)
@@ -191,6 +254,13 @@ def evaluate(data, roster, meta, *, window=DEFAULT_WINDOW, release=None, gap=10,
             assigned = predicted[t, p]
             score.update(targets=len(t), correct=int((assigned == slot).sum()),
                          missing=int((assigned < 0).sum()))
+            if roster_appearance:
+                targets = np.stack((t, p, slot))
+                similar = similar_shirts(data["crops"], near, targets)
+                crowded = recent_overlap(boxes, near, valid, targets)
+                for key, mask in (("similar", similar), ("crowded", crowded), ("both", similar & crowded)):
+                    score.update({key + "_targets": int(mask.sum()),
+                                  key + "_correct": int((mask & (assigned == slot)).sum())})
         result[name] = score
     return result
 
@@ -202,7 +272,9 @@ def main():
     parser.add_argument("--bundle", type=Path, help="trusted replay release (required for 6s)")
     parser.add_argument("--occlusion-window", type=float, nargs=2, default=(2.5, 2.5),
                         metavar=("BEFORE", "AFTER"), help="motion horizons in seconds")
-    parser.add_argument("--filter-background", action="store_true", help="filter scenery in the motion run")
+    parser.add_argument("--filter-background", action="store_true", help="filter scenery in motion runs")
+    parser.add_argument("--roster-appearance", "--sixes-appearance", action="store_true",
+                        help="also score the same motion run with a recording-local roster classifier")
     parser.add_argument("--gap-ticks", type=int, default=10, help="detections to hide at 10 Hz")
     args = parser.parse_args()
     if args.gap_ticks < 1:
@@ -217,7 +289,7 @@ def main():
         parser.error("Replay observation cache verification failed")
     result = evaluate(data, json.loads(args.roster.read_bytes()), json.loads(args.meta.read_bytes()),
                       window=window_ticks(args.occlusion_window), release=release, gap=args.gap_ticks,
-                      filter_background=args.filter_background)
+                      filter_background=args.filter_background, roster_appearance=args.roster_appearance)
     if args.filter_background:
         result["filter_background"] = True
     print(json.dumps(dict(result, window_seconds=args.occlusion_window, gap_ticks=args.gap_ticks)))

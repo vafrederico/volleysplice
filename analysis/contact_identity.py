@@ -11,8 +11,9 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .contact_appearance import RosterAppearance, _exact, _pool, _roster_adjustment
 from .contact_occlusion import (
-    DEFAULT_WINDOW, motion_cost, recurring_background, select_paths, stationary_background,
+    DEFAULT_WINDOW, drop_excursions, motion_cost, recurring_background, select_paths, stationary_background,
 )
 from .contact_roster import Anchor, _anchor_matches, _hist, _kernels, _smooth, _track_links, _typed_links
 
@@ -222,7 +223,8 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
                   player_count: int, *, near: np.ndarray,
                   embeddings: np.ndarray | None = None, formation_weight: float = 0.,
                   motion_ticks: np.ndarray | None = None, window=DEFAULT_WINDOW,
-                  background_ticks: np.ndarray | None = None) -> np.ndarray:
+                  background_ticks: np.ndarray | None = None,
+                  roster_appearance: RosterAppearance | None = None) -> np.ndarray:
     """Return int32 detection slots per tick and player, or -1 if unassigned.
 
     Input detections use [time, slot, xyxy + confidence] at 960x540 and
@@ -233,8 +235,13 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
     at least two references on that side. Zero disables this prior.
     Pass a boolean valid-tick mask as motion_ticks to refine 2s or 4s assignments.
     Independently pass background_ticks to reject recurring scenery on valid ticks.
+    Pass roster_appearance to learn identity differences from the lineup.
     """
     near = np.asarray(near, bool)
+    if roster_appearance is not None:
+        roster_appearance.validate(boxes)
+        if player_count not in (4, 8) or not np.all(near.sum(1) == player_count // 2):
+            raise ValueError("Single-view appearance requires two or four players per side")
     if background_ticks is not None and (background_ticks.shape != (len(boxes),)
                                          or background_ticks.dtype != bool):
         raise ValueError("Background filtering requires a boolean valid-tick mask")
@@ -273,6 +280,8 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
     plausible, sides, common = _geometry(boxes, near, refs)
     valid &= plausible
     cuts = np.any(near[1:] != near[:-1], axis=1)
+    if roster_appearance is not None:
+        cuts |= roster_appearance.valid[1:] != roster_appearance.valid[:-1]
     if motion_ticks is not None:
         cuts |= motion_ticks[1:] != motion_ticks[:-1]
         # A server waiting at the edge or a distant player can also be
@@ -294,7 +303,16 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
         weight *= .959 / .91
     appearance = _unit(_smooth(raw, links))
     cost = _gallery_cost(appearance, embeddings, refs, near, valid, filtered=filtered)
-    del appearance, raw
+    del raw
+    if roster_appearance is not None:
+        exact = _exact(refs, boxes, anchors)
+        features = _pool(roster_appearance.landmarks[:, :width], roster_appearance.pose[:, :width],
+                         valid, links)
+        adjustment = _roster_adjustment(features, appearance, exact, valid, roster_appearance.valid, near)
+        if adjustment is not None:
+            cost += adjustment
+        del features, adjustment
+    del appearance
     geometry = np.where(near[:, None], sides[..., 1:2], sides[..., :1])
     mass = _smooth(np.ones((*valid.shape, 1), np.float32), links)
     side_cost = .26 * geometry + .74 * _smooth(geometry, links) / mass
@@ -332,7 +350,8 @@ def _motion_assign(cost, boxes, links, near, valid, cuts, motion_ticks, window):
         # Roster anchors and rejected detector slots remain authoritative.
         adjustment[(cost[s] == -2.) | ~valid[s, :, None]] = 0
         proposed = _assign(cost[s] + adjustment, boxes[s], local, near[s])
-        ids[s] = select_paths(boxes[s], cost[s], initial, proposed, window)
+        selected = select_paths(boxes[s], cost[s], initial, proposed, window)
+        ids[s] = drop_excursions(boxes[s], cost[s], selected)
     return ids
 
 
@@ -396,9 +415,10 @@ def predict_tracks(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Ancho
                    player_count: int, *, near: np.ndarray, max_gap: int = 5,
                    pad: float = .05, formation_weight: float = 0.,
                    motion_ticks: np.ndarray | None = None, window=DEFAULT_WINDOW,
-                   background_ticks: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+                   background_ticks: np.ndarray | None = None,
+                   roster_appearance: RosterAppearance | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Return raw slot indices [T,P] and recovered 960x540 boxes [T,P,5]."""
     ids = track_players(boxes, crops, anchors, player_count, near=near,
                         formation_weight=formation_weight, motion_ticks=motion_ticks, window=window,
-                        background_ticks=background_ticks)
+                        background_ticks=background_ticks, roster_appearance=roster_appearance)
     return ids, recover_tracks(boxes, ids, near=near, max_gap=max_gap, pad=pad, valid_ticks=motion_ticks)

@@ -1,5 +1,7 @@
 import type { Mat } from "@techstark/opencv-js";
+import { sampleBackground } from "./background";
 import { clip, Grid, quantile, range, rank, round, type Cv, type Detection, type Samples } from "./grid";
+import type { FarView } from "./roster";
 import { half, overlap, decodeBatch } from "../replay-pose";
 import { normalizedHalf } from "../replay-gpu";
 
@@ -71,9 +73,10 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
   try {
     cv.remap(image, patch, map, empty, cv.INTER_LINEAR, cv.BORDER_REPLICATE);
     const pixels = patch.data;
+    const values = range(3).map(() => new Float32Array(64));
+    const features = new Float64Array(13);
     for (let j = 0; j < 10; j++) {
-      const values = range(3).map(() => new Float32Array(64)),
-        extra = [0, 0, 0, 0];
+      features.fill(0);
       for (let i = 0; i < 64; i++) {
         const k = (j * 64 + i) * 3,
           b = pixels[k],
@@ -83,12 +86,13 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
         values[0][i] = v / 46;
         values[1][i] = ((r - g) / (v + 60)) * 16;
         values[2][i] = ((b - g) / (v + 60)) * 15;
-        if (i >= 8) extra[0] += Math.abs(v - values[0][i - 8] * 46) / (56 * 34);
-        if (i % 8) extra[1] += Math.abs(v - values[0][i - 1] * 46) / (56 * 34);
-        extra[2] += +(v < 46) / 64;
-        extra[3] += +(v > 136) / 64;
+        if (i >= 8) features[9] += Math.abs(v - values[0][i - 8] * 46) / (56 * 34);
+        if (i % 8) features[10] += Math.abs(v - values[0][i - 1] * 46) / (56 * 34);
+        features[11] += +(v < 46) / 64;
+        features[12] += +(v > 136) / 64;
       }
-      const features = values.flatMap((v) => {
+      for (let c = 0; c < 3; c++) {
+        const v = values[c];
         let mean = 0,
           sq = 0,
           inner = 0;
@@ -97,11 +101,12 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
           sq += v[i] ** 2 / 64;
           if (i % 8 >= 2 && i % 8 < 6 && i >= 16 && i < 48) inner += v[i] / 16;
         }
-        return [mean, Math.sqrt(Math.max(0, sq - mean ** 2)) * 0.75, inner * 0.65];
-      });
-      features
-        .concat(extra)
-        .forEach((v, k) => (out[(j < 4 ? j : 2 + (j >> 1)) * 13 + k] += clip(v, -5, 7) * (j < 4 ? 1 : 0.5)));
+        features[c * 3] = mean;
+        features[c * 3 + 1] = Math.sqrt(Math.max(0, sq - mean ** 2)) * 0.75;
+        features[c * 3 + 2] = inner * 0.65;
+      }
+      const offset = (j < 4 ? j : 2 + (j >> 1)) * 13;
+      for (let k = 0; k < 13; k++) out[offset + k] += clip(features[k], -5, 7) * (j < 4 ? 1 : 0.5);
     }
     return out;
   } finally {
@@ -111,8 +116,11 @@ function landmarks(cv: Cv, image: Mat, box: Float32Array, q: Float32Array) {
   }
 }
 
-export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: Float32Array) {
-  const sixes = g instanceof Grid && g.p === 12;
+export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: Float32Array, teamSize?: number, far = false) {
+  const sixes = far || (g instanceof Grid && g.p === 12);
+  const size = g instanceof Grid ? g.p / 2 : teamSize;
+  // The automatic roster also needs torso landmarks on the first sixes pass.
+  const detailed = size === undefined || size === 2 || size === 4 || size === 6;
   const image = new cv.Mat(540, 960, cv.CV_8UC3),
     small = new cv.Mat(),
     gray = new cv.Mat(),
@@ -144,8 +152,9 @@ export function observe(cv: Cv, g: Samples, t: number, frame: Uint8Array, rows: 
         box,
         pose,
         crop: sixes ? crop.data.slice() : new Uint8Array(0),
+        background: detailed && box[4] < 0.35 ? sampleBackground(crop.data) : undefined,
         appearance: appearance(hsv.data, gray.data),
-        marks: sixes ? landmarks(cv, image, box, pose) : undefined,
+        marks: detailed ? landmarks(cv, image, box, pose) : undefined,
       });
     }
   } finally {
@@ -168,7 +177,7 @@ function compact(raw: Uint16Array) {
   return data;
 }
 type Infer = (name: string, values: Uint16Array, dims: number[]) => Promise<Uint16Array>;
-export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: Infer) {
+export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: Infer, far?: FarView) {
   const image = new cv.Mat(540, 960, cv.CV_8UC3);
   image.data.set(frame);
   async function view(x: number, y: number, w: number, h: number, center = false, extra = false) {
@@ -208,17 +217,17 @@ export async function serialPose(cv: Cv, frame: Uint8Array, g: Samples, infer: I
     const wide = await view(0, 180, 960, 360),
       center = await view(192, 170, 576, 252, true);
     const out = decodeBatch(compact(wide), compact(center), 1, rank);
-    if (!(g instanceof Grid) || g.p !== 12) return out;
-    const anchors = g.anchors.filter(([t, i]) => !g.near[t][i]).map((a) => a[2]);
-    if (!anchors.length) throw Error("Sixes requires a far-side player reference.");
-    const w = Math.min(
-        960,
-        Math.ceil((Math.max(...anchors.map((a) => a[2])) - Math.min(...anchors.map((a) => a[0])) + 48) / 32) *
-          32,
-      ),
-      h = w / 2;
-    const x = Math.trunc(clip(quantile(anchors.flatMap((a) => [a[0], a[2]])) - w / 2, 0, 960 - w)),
-      y = Math.trunc(clip(Math.max(...anchors.map((a) => a[3])) + 26 - h, 0, 540 - h));
+    if (!far) {
+      if (!(g instanceof Grid) || g.p !== 12) return out;
+      const anchors = g.anchors.filter(([t, i]) => !g.near[t][i]).map((a) => a[2]);
+      if (!anchors.length) throw Error("Sixes requires a far-side player reference.");
+      const span = Math.max(...anchors.map(a => a[2])) - Math.min(...anchors.map(a => a[0]));
+      const w = Math.min(960, Math.ceil((span + 48) / 32) * 32);
+      const x = Math.trunc(clip(quantile(anchors.flatMap(a => [a[0], a[2]])) - w / 2, 0, 960 - w));
+      const y = Math.trunc(clip(Math.max(...anchors.map(a => a[3])) + 26 - w / 2, 0, 540 - w / 2));
+      far = { x, y, w };
+    }
+    const { x, y, w } = far, h = w / 2;
     const raw = await view(x, y, w, h, false, true),
       count = raw.length / 56;
     const order = rank(Float32Array.from(raw.subarray(4 * count, 5 * count), (v) => half[v]));

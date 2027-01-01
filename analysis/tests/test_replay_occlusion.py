@@ -2,12 +2,15 @@ import unittest
 
 import numpy as np
 
+from analysis.contact_appearance import DESCRIPTOR_SHAPE, _roster_adjustment
 from analysis.contact_identity import _gallery_cost, predict_tracks, recover_tracks
-from analysis.contact_landmarks import DESCRIPTOR_SHAPE, track_views
+from analysis.contact_landmarks import track_views
 from analysis.contact_occlusion import (
-    motion_cost, recurring_background, select_paths, stationary_background, window_ticks,
+    drop_excursions, motion_cost, recurring_background, select_paths, stationary_background, window_ticks,
 )
-from analysis.replay_tracking_eval import continuity, dropouts, holdouts, inputs, recovery
+from analysis.replay_tracking_eval import (
+    continuity, dropouts, holdouts, inputs, recent_overlap, recovery, similar_shirts, track,
+)
 
 
 def detection(x, y=200, h=100):
@@ -15,6 +18,99 @@ def detection(x, y=200, h=100):
 
 
 class ReplayOcclusionTests(unittest.TestCase):
+    def test_round_trip_to_a_distant_teammate_does_not_displace_an_anchor(self):
+        boxes = np.array([[detection(x)] for x in [0, 3, 210, 218, 20, 22, 400, 401]], np.float32)
+        cost = np.zeros((8, 1, 1), np.float32)
+        ids = np.zeros((8, 1), np.int32)
+        np.testing.assert_array_equal(drop_excursions(boxes, cost, ids.copy())[:, 0],
+                                      [0, 0, -1, -1, 0, 0, 0, 0])
+        cost[2] = -2
+        np.testing.assert_array_equal(drop_excursions(boxes, cost, ids.copy()), ids)
+
+    def test_brief_glimpses_require_separate_background_votes(self):
+        boxes = np.tile(np.array([detection(200)], np.float32), (801, 1, 1))
+        boxes[..., 4] = .05
+        crops = np.full((801, 1, 32, 16, 3), 91, np.uint8)
+        valid = np.zeros((801, 1), bool)
+        cuts = np.zeros(800, bool)
+        valid[[0, 310, 320, 330, 340]] = True
+        self.assertFalse(recurring_background(boxes, crops, valid, cuts)[0, 0])
+        valid[[420, 530, 640]] = True
+        self.assertTrue(recurring_background(boxes, crops, valid, cuts)[0, 0])
+
+    def test_beach_and_fours_use_descriptors_after_a_cut(self):
+        for players in (4, 8):
+            with self.subTest(players=players):
+                # The two near teammates change places across an ignored tick.
+                # Their gallery crops are identical. Only the patches distinguish them.
+                near = np.tile(np.arange(players) < players // 2, (8, 1))
+                valid = np.ones(8, bool)
+                valid[6] = False
+                shape = (8, players + 1)  # padded detector slot
+                boxes = np.zeros((*shape, 5), np.float32)
+                marks = np.zeros((*shape, *DESCRIPTOR_SHAPE), np.float32)
+                refs = []
+                for p in range(players):
+                    boxes[:, p] = detection(150 + 85*p, h=165 if near[0, p] else 80)
+                    marks[:, p, :, p] = 2
+                    refs.extend((t, p, boxes[t, p, :4]) for t in range(6))
+                marks[7, :2] = marks[7, [1, 0]]
+                data = dict(landmarks=marks, pose=np.ones((*shape, 17, 3), np.float32),
+                            crops=np.full((*shape, 32, 16, 3), 110, np.uint8))
+
+                def predict(enabled, anchors=refs):
+                    return track(data, boxes, anchors, near, valid, (50, 50), None,
+                                 filter_background=True, roster_appearance=enabled)[0]
+
+                result = predict(True)
+                np.testing.assert_array_equal(result[7, :2], [1, 0])
+                np.testing.assert_array_equal(result[6], -1)
+                np.testing.assert_array_equal(result[:6], np.tile(np.arange(players), (6, 1)))
+                sparse = [ref for ref in refs if ref[0] < 4]
+                np.testing.assert_array_equal(predict(True, sparse), predict(False, sparse))
+                data["landmarks"] = None
+                with self.assertRaisesRegex(ValueError, "--roster-appearance"):
+                    predict(True)
+
+    def test_roster_fit_uses_lower_body_cues_and_falls_back_by_side(self):
+        # Identical shirts. The near teammates have distinct lower-body patches.
+        # The far side has too few valid observations for one teammate.
+        n = 8
+        shape = (n, 4)
+        features = np.zeros((*shape, *DESCRIPTOR_SHAPE), np.float32)
+        features[:, 0, 5:] = 1
+        features[:, 1, 5:] = -1
+        features[6, :2] = features[6, [1, 0]]
+        hist = np.ones((*shape, 128), np.float32)
+        near = np.tile([True, True, False, False], (n, 1))
+        active = np.ones(shape, bool)
+        valid = np.ones(n, bool)
+        valid[4] = False
+        refs = np.array([(t, p, p) for t in range(6) for p in range(4) if (t, p) != (5, 3)])
+        cost = _roster_adjustment(features, hist, refs, active, valid, near)
+        self.assertLess(cost[6, 0, 1], cost[6, 0, 0])
+        self.assertLess(cost[6, 1, 0], cost[6, 1, 1])
+        np.testing.assert_array_equal(cost[:, :, 2:], 0)
+        np.testing.assert_array_equal(cost[4], 0)
+        features[4] = 100
+        np.testing.assert_array_equal(cost, _roster_adjustment(features, hist, refs, active, valid, near))
+        self.assertIsNone(_roster_adjustment(features, hist, refs, active, ~valid, near))
+
+    def test_diagnostics_use_same_team_and_stop_at_invalid_history(self):
+        boxes = np.tile(np.array([detection(100), detection(300), detection(500)], np.float32),
+                        (4, 1, 1))
+        # Overlap at the first tick, but only one plausible predecessor.
+        boxes[0, 1] = detection(126)
+        near = np.tile([True, True, False], (4, 1))
+        crops = np.full((4, 3, 32, 16, 3), 100, np.uint8)
+        crops[3, 1] = 120
+        targets = np.array([[3, 3, 3], [0, 1, 2], [0, 1, 2]])
+        np.testing.assert_array_equal(similar_shirts(crops, near, targets), [True, True, False])
+        valid = np.ones(4, bool)
+        self.assertTrue(recent_overlap(boxes, near, valid, targets)[0])
+        valid[1] = False
+        self.assertFalse(recent_overlap(boxes, near, valid, targets).any())
+
     def test_background_requires_distant_matching_pixels_in_one_period(self):
         boxes = np.tile(np.array([detection(100), detection(300), detection(500),
                                   detection(700)], np.float32), (1201, 1, 1))
@@ -102,6 +198,13 @@ class ReplayOcclusionTests(unittest.TestCase):
                 self.assertEqual(len(set(row[row >= 0])), (row >= 0).sum())
         with self.assertRaisesRegex(ValueError, "six players"):
             track_views(boxes, crops, pose, anchors, ~np.ones_like(near), marks, motion_window=(50, 25))
+        with self.assertRaisesRegex(ValueError, "six players"):
+            track_views(boxes, crops, pose, anchors, ~np.ones_like(near), marks, sixes_appearance=True)
+
+        # With sparse examples both views must keep exactly the prior result.
+        fallback = track_views(boxes, crops, pose, anchors, near, marks, valid=valid,
+                               motion_window=(25, 50), sixes_appearance=True)
+        np.testing.assert_array_equal(fallback, (first, second))
 
     def test_three_second_dropout_includes_exactly_thirty_missing_ticks(self):
         boxes = np.tile(np.array([[detection(100)]], np.float32), (32, 1, 1))

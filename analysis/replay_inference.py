@@ -98,14 +98,53 @@ def _paths(data, workers):
         segment.unlink()
 
 
+def _visible_setters(rows, stream, players, ids, tracks, step):
+    """Break a close setter vote only with three measured teammate poses."""
+    result = list(rows)
+    ticks = [round(row["frame"] / step) for row in rows]
+    near, valid = stream["near"], stream["valid"]
+    for j, (row, t) in enumerate(zip(rows, ticks)):
+        if row["action"] != "set" or not 0 < t < len(ids) - 1:
+            continue
+        window = slice(t - 1, t + 2)
+        if not valid[window].all() or np.any(near[window] != near[t]):
+            continue
+        i = players.index(row["actor"])
+        if np.any(ids[window, i] >= 0):
+            continue
+        votes = stream["p"][window, 0].astype(float)
+        first, k = np.argsort(-votes[1], kind="stable")[:2]
+        if first != i or votes[1, k] < .4 or near[t, i] != near[t, k] or np.any(ids[window, k] < 0):
+            continue
+        if any(rows[a]["actor"] == players[k] and abs(ticks[a] - t) <= 26
+               for a in (j - 1, j + 1) if 0 <= a < len(rows)):
+            continue
+        if (votes[:, k] - votes[:, i]).sum() <= 0:
+            continue
+        box = tracks[t, k, :4]
+        result[j] = dict(row, actor=players[k], actorScore=float(votes[1, k]),
+                         alternative=players[i], alternativeScore=float(votes[1, i]),
+                         boxFrame=t * step, interpolated=False, bbox960=box.tolist(),
+                         center960=((box[:2] + box[2:]) * .5).tolist())
+    return result
+
+
 @contextmanager
 def _release_hooks(release, peaks, times, paths=None, measurements=None, *, motion_window=None, valid=None,
-                   filter_background=False):
+                   filter_background=False, sixes_appearance=False, appearance_marks=None):
     # The selected offline release imports detect inside the pass decoder.
     # Scope its overrides to one invocation of this single-recording CLI.
     import passmix.runtime as passes
 
     hooks = [(passes, "detect", partial(_requested, peaks))]
+    if motion_window is not None and hasattr(passes, "finish"):
+        finish = passes.finish
+
+        def finish_contacts(rows, stream, players, boxes, pose, views, tracks, **options):
+            events = finish(rows, stream, players, boxes, pose, views, tracks, **options)
+            return _visible_setters(events, stream, players, views[0][0], tracks, options["fps"] // 10)
+
+        hooks.append((passes, "finish", finish_contacts))
     if motion_window is not None and hasattr(release, "recover_tracks"):
         # The paired sixes branch interpolates after borrowing from the other view.
         hooks.append((release, "recover_tracks", partial(release.recover_tracks, valid_ticks=valid)))
@@ -116,6 +155,10 @@ def _release_hooks(release, peaks, times, paths=None, measurements=None, *, moti
             fn = partial(fn, motion_window=motion_window)
         if filter_background and name in ("track_features", "track_views"):
             fn = partial(fn, filter_background=True)
+        if sixes_appearance and name == "track_views":
+            fn = partial(fn, sixes_appearance=True)
+        if appearance_marks is not None and name == "track_features":
+            fn = partial(fn, appearance_marks=appearance_marks)
         if paths is not None and name == "track_features":
             fn = partial(fn, trajectories=paths)
         if measurements is not None and name in ("features", "track_features"):
@@ -173,7 +216,7 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
     ticks, players = near.shape
     root = release.ROOT
     marks = None
-    if players == 12:
+    if players == 12 or getattr(args, "roster_appearance", False):
         marks = np.empty((ticks, 20, *release.DESCRIPTOR_SHAPE), np.float32)
     extra = {}
     with ThreadPoolExecutor(2) as pool:
@@ -181,7 +224,7 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
         if cuda is not None:
             far = None
             frames = nullcontext()
-            if marks is not None:
+            if players == 12:
                 from .replay_cuda import sixes_frames
 
                 mode = getattr(args, "sixes_pass", "batch")
@@ -210,7 +253,7 @@ def _observe(release, args, cap, count, step, anchors, near, times, cuda):
                                range(ticks), ticks, fps=step * 10, threads=2)
             models = (pose_model(root / "wide.onnx", 2, workers=args.workers),
                       pose_model(root / "center.onnx", 2, workers=args.workers), 2)
-            detector = (release.SixesDetector(*models, anchors, near) if marks is not None
+            detector = (release.SixesDetector(*models, anchors, near) if players == 12
                         else pose.DualPoseDetector(*models))
             arrays = _timed(times, "visual", _visual, cap, detector, count, step,
                             landmarks=marks, workers=args.workers)
@@ -288,6 +331,14 @@ def _predict(release, args, cuda):
             raise ValueError("Expected a 960x540 replay proxy at constant 30 or 60 fps")
         step = fps // 10
         players, anchors, near, valid = _roster(roster, count, step)
+        roster_appearance = getattr(args, "roster_appearance", False)
+        if getattr(args, "sixes_appearance", False):
+            if len(players) != 12:
+                raise ValueError("Sixes appearance requires six players per side")
+            roster_appearance = True
+        if roster_appearance and (len(players) not in (4, 8, 12)
+                                  or not np.all(near.sum(1) == len(players) // 2)):
+            raise ValueError("--roster-appearance requires two, four or six players per side")
         fours_occlusion = getattr(args, "fours_occlusion", False)
         if fours_occlusion and (len(players) != 8 or not np.all(near.sum(1) == 4)):
             raise ValueError("--fours-occlusion requires four players per side")
@@ -307,12 +358,18 @@ def _predict(release, args, cuda):
         data = _observations(release, args, cap, count, step, anchors, near, times, roster, cuda)
     finally:
         cap.release()
+    if roster_appearance and data.get("landmarks") is None:
+        raise ValueError("Roster appearance requires pose-aligned descriptors")
+    # The release sends landmarks only to the paired tracker. Forward them
+    # explicitly to the single tracker without enabling the sixes far detector.
+    single_marks = data.pop("landmarks") if roster_appearance and len(players) != 12 else None
     peaks = data.pop("peaks")
     measurements = data.pop("measurements", None)
     filter_background = getattr(args, "filter_background", False)
     with _paths(data, args.workers) as paths, _release_hooks(
             release, peaks, times, paths, measurements, motion_window=window, valid=valid,
-            filter_background=filter_background):
+            filter_background=filter_background, sixes_appearance=roster_appearance and len(players) == 12,
+            appearance_marks=single_marks):
         events, ids, tracks = _timed(
             times, "contacts", release.predict_cached, players=players, fps=fps,
             anchors=anchors, near=near, valid=valid, roster=roster, **data,
@@ -328,6 +385,10 @@ def _predict(release, args, cuda):
     report = dict(ticks=len(valid), contacts=len(events), seconds=times, reused="visual" not in times)
     if filter_background:
         report["filter_background"] = True
+    if roster_appearance:
+        report["roster_appearance"] = True
+        if len(players) == 12:
+            report["sixes_appearance"] = True
     if fours_occlusion:
         report["fours_occlusion"] = True
     if window is not None:
@@ -360,6 +421,8 @@ def main(argv=None):
     parser.add_argument("--cache", type=Path, help="private directory for verified input observations")
     parser.add_argument("--filter-background", action="store_true",
                         help="reject recurring scenery during player identification, with or without motion")
+    parser.add_argument("--roster-appearance", "--sixes-appearance", action="store_true",
+                        help="learn appearance differences from this recording's lineup examples")
     motion = parser.add_mutually_exclusive_group()
     motion.add_argument("--fours-occlusion", action="store_true",
                         help="four-a-side shortcut for --occlusion-window 2.5 2.5")

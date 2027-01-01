@@ -15,10 +15,13 @@ import { referenceVideo, compareIdentities, compareReplay } from "./replay-parit
 
 const env = process.env;
 const depths = env.WEB_BENCH_REPLAY_DEPTHS?.split(",");
+const teamSize = env.WEB_BENCH_REPLAY_TEAM_SIZE ? Number(env.WEB_BENCH_REPLAY_TEAM_SIZE) : undefined;
 if (depths) {
   assert(env.WEB_BENCH_INPUT && !env.WEB_BENCH_REPLAY_KEY, "Use a local video for the tracking sweep.");
-  assert(depths[0] === "1" && depths.every(d => ["1","2","3","4","6","8","auto"].includes(d)),
-    "Start with depth 1, then select from 2,3,4,6,8,auto.");
+  assert(teamSize === undefined || [2, 3, 4, 6].includes(teamSize), "Select 2, 3, 4 or 6 players per team.");
+  assert((depths[0] === "1" || env.WEB_BENCH_REPLAY_DEPTHS === "auto") &&
+    depths.every(d => ["1","2","3","4","6","8","auto"].includes(d)),
+    "Use auto alone or start with depth 1, then select from 2,3,4,6,8,auto.");
 }
 const validation = env.WEB_BENCH_REPLAY_KEY
   ? await referenceVideo(env.WEB_BENCH_REPLAY_KEY, env.VOLLEYCUT_REPLAY_LEDGER, env.WEB_BENCH_REPLAY_AUTOMATIC === "1") : null;
@@ -88,7 +91,7 @@ try {
       const result = await page.evaluate(async config => {
         const { benchmarkReplay } = await import("/bench.js");
         return benchmarkReplay(document.querySelector("input").files[0], config);
-      }, { concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true,
+      }, { teamSize, concurrency: depth === "auto" ? undefined : Number(depth), verifyFeatures: true,
         forceFp32: env.WEB_BENCH_REPLAY_FP32 === "1", start: options.start, end: options.end,
         serveStarts: env.WEB_BENCH_REPLAY_SERVES && JSON.parse(env.WEB_BENCH_REPLAY_SERVES) });
       assert.equal(result.profile.provider, "webgpu");
@@ -113,7 +116,7 @@ try {
     const { events, profile, comparison: ball, tracks, identity } = await page.evaluate(async config => {
       const { benchmarkReplay } = await import("/bench.js");
       return benchmarkReplay(document.querySelector("input").files[0], config);
-    }, { ...config, forceFp32: env.WEB_BENCH_REPLAY_FP32 === "1", serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
+    }, { ...config, rallies, forceFp32: env.WEB_BENCH_REPLAY_FP32 === "1", serial: env.WEB_BENCH_REPLAY_SERIAL === "1", compareBall: env.WEB_BENCH_REPLAY_COMPARE_BALL === "1" });
     const automatic = identity && compareIdentities(validation.tracks, rallies, identity.players, identity.boxes);
     const aligned = automatic ? events.map(([f,p,a]) => [f, automatic.mapping[p] ?? "unknown", a]) : events;
     console.log(JSON.stringify({ browser: browser.version(), profile, ball, tracks, automatic,

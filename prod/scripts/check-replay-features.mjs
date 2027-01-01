@@ -13,6 +13,7 @@ import sys
 import numpy as np
 import cv2
 from analysis.contact_identity import _appearance
+from analysis.contact_landmarks import describe_frame
 from analysis.contact_attribution import features
 rng=np.random.default_rng(1234)
 n=64;p=4
@@ -34,7 +35,11 @@ scene,x=features(gray,box,pose,audio,ids,np.ones(n,bool))
 patch = rng.integers(0, 256, (80, 40, 3), dtype=np.uint8)
 crop = cv2.resize(patch, (16, 32), interpolation=cv2.INTER_AREA)
 appearance = _appearance(crop[None, None], np.ones((1, 1), bool))
-for tensor in (gray,box,pose,audio,patch,appearance,scene,x):
+image = np.zeros((540,960,3), np.uint8)
+image[:80,:40] = patch
+joints = np.array([[[18 + i % 2 * 4, 8 + i * 4, .9] for i in range(17)]], np.float32)
+marks = describe_frame(image, np.array([[0, 0, 40, 80, .9]], np.float32), joints)
+for tensor in (gray,box,pose,audio,patch,joints,appearance,marks,scene,x):
     sys.stdout.buffer.write(tensor.tobytes())
 `], { cwd: fileURLToPath(new URL("../../", import.meta.url)), maxBuffer: 4 * 1024 ** 2 });
 let offset = 0;
@@ -64,9 +69,11 @@ const frame = new Uint8Array(960 * 540 * 3);
 for (let y = 0; y < 80; y++) frame.set(take(40 * 3, Uint8Array), y * 960 * 3);
 const poses = new Float32Array(20 * 56);
 poses.set([0, 0, 40, 80, .9]);
+poses.set(take(51), 5);
 observe(cv, sample, 0, frame, poses);
 input.appearance = sample.detections[0][0].appearance;
-for (const [name, width, rows] of [["appearance", 128, 1], ["scene", 88, g.n], ["x", 199, g.n * g.p]]) {
+input.marks = sample.detections[0][0].marks;
+for (const [name, width, rows] of [["appearance", 128, 1], ["marks", 91, 1], ["scene", 88, g.n], ["x", 199, g.n * g.p]]) {
   const expected = take(rows * width);
   const actual = input[name];
   assert.equal(actual.length, expected.length);

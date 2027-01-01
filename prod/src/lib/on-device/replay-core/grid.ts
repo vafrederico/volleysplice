@@ -82,6 +82,7 @@ export type Detection = {
   box: Float32Array;
   pose: Float32Array;
   crop: Uint8Array;
+  background?: Uint8Array;
   appearance: Float32Array;
   marks?: Float32Array;
 };

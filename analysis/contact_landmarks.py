@@ -11,13 +11,12 @@ import cv2
 import numpy as np
 from scipy.special import softmax
 
+from .contact_appearance import DESCRIPTOR_SHAPE, _batches, _exact, _pool, _roster_adjustment
 from .contact_identity import (
     _appearance, _assign, _filter_background, _formation_cost, _gallery_cost, _geometry, _motion_assign, _unit,
 )
 from .contact_occlusion import stationary_background
 from .contact_roster import _anchor_matches, _smooth, _track_links
-
-DESCRIPTOR_SHAPE = (7, 13)
 
 # Width and height as fractions of box height, with paired left and right
 # patches for the shorts, knees and shoes.
@@ -92,12 +91,6 @@ def extract(frames, boxes, pose, *, out=None):
     return out
 
 
-def _batches(valid, size):
-    t, j = np.nonzero(valid)
-    for i in range(0, len(t), size):
-        yield t[i:i + size], j[i:i + size]
-
-
 def _stripes(crops):
     """Six narrow horizontal stripes retain even small differences in shirt hue."""
     # Vectorize over stripes and crops while summing each stripe's 30
@@ -153,20 +146,6 @@ def _stripe_cost(boxes, crops, valid, refs, players):
     return np.minimum(cost, .8)
 
 
-def _pool(marks, pose, valid, links):
-    """Less certain joints contribute less to the running appearance template."""
-    q = pose[..., 2]
-    shoulder, hip = q[..., 5:7].mean(-1), q[..., 11:13].mean(-1)
-    quality = np.stack([q[..., :5].max(-1), shoulder, shoulder, hip, hip,
-                        q[..., 13:15].mean(-1), q[..., 15:17].mean(-1)], -1)
-    weight = (.15 + quality) * valid[..., None]
-    mass = _smooth(weight, links)
-    weighted = (marks * weight[..., None]).reshape(*valid.shape, -1)
-    out = _smooth(weighted, links).reshape(marks.shape)
-    out /= np.maximum(.01, mass[..., None])
-    return out
-
-
 def _part_costs(features, valid, refs, players):
     """Score two views of each template, emphasizing legs or torso respectively."""
     t, j, p = refs.T
@@ -188,21 +167,6 @@ def _part_costs(features, valid, refs, players):
         cost *= .28 / max(typical, 1e-5)
         np.minimum(cost, 1, out=cost)
     return costs
-
-
-def _exact(refs, boxes, anchors):
-    """Keep only high-overlap, same-tick matches for fine appearance templates."""
-    lookup = {(t, p): rect for t, p, rect in anchors}
-    keep = []
-    for t, j, p in refs:
-        if (t, p) not in lookup:
-            continue
-        a, b = np.asarray(lookup[t, p]), boxes[t, j, :4]
-        overlap = np.maximum(0, np.minimum(a[2:], b[2:]) - np.maximum(a[:2], b[:2])).prod()
-        union = (a[2:] - a[:2]).prod() + (b[2:] - b[:2]).prod() - overlap
-        if overlap / max(1, union) > .39:
-            keep.append((t, j, p))
-    return np.asarray(keep, dtype=np.intp).reshape(-1, 3)
 
 
 def _normalize(x):
@@ -289,7 +253,7 @@ def combine(p_leg, p_torso, maps):
 
 
 def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, valid=None,
-                motion_window=None, filter_background=False):
+                motion_window=None, filter_background=False, sixes_appearance=False):
     """Return leg- and torso-weighted [T,P] slot indices. Missing slots are -1.
 
     Inputs share a 10 Hz grid. Anchors are (tick, player index, xyxy) on the
@@ -298,6 +262,7 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     With templates=True, return a third item to pass to combine(). Optional
     valid[T] excludes ignored ticks from fitting the appearance templates.
     motion_window gives past and future horizons in ticks for both sixes views.
+    sixes_appearance adds a recording-local roster classifier to both views.
     """
     near = np.asarray(near, bool)
     if (boxes.ndim != 3 or boxes.shape[-1] != 5
@@ -307,6 +272,8 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
             or near.ndim != 2 or len(near) != len(boxes) or not 2 <= near.shape[1] <= 12):
         raise ValueError("Invalid detection, crop, pose, descriptor or side schedule shape")
     players = near.shape[1]
+    if sixes_appearance and (players != 12 or not np.all(near.sum(1) == 6)):
+        raise ValueError("Sixes appearance requires six players per side")
     if motion_window is not None and (players != 12 or not np.all(near.sum(1) == 6)):
         raise ValueError("Paired motion refinement requires six players per side")
     timeline = np.ones(len(boxes), bool) if valid is None else np.asarray(valid)
@@ -340,8 +307,9 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     t, j, p = np.asarray(refs).T
     visible &= plausible
     cuts = np.any(near[1:] != near[:-1], axis=1)
-    if motion_window is not None:
+    if motion_window is not None or sixes_appearance:
         cuts |= timeline[1:] != timeline[:-1]
+    if motion_window is not None:
         common += .18 * stationary_background(boxes, visible, cuts)
     filtered = None
     if filter_background:
@@ -353,8 +321,11 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     links[3][:-1][cuts] = 0
     for weight in links[2:]:
         weight *= .959 / .91
-    gallery = _gallery_cost(_unit(_smooth(raw, links)), None, refs, near, visible, filtered=filtered)
+    appearance = _unit(_smooth(raw, links))
     del raw
+    gallery = _gallery_cost(appearance, None, refs, near, visible, filtered=filtered)
+    if not sixes_appearance:
+        del appearance
     geometry = np.where(near[:, None], sides[..., 1:2], sides[..., :1])
     mass = _smooth(np.ones((*visible.shape, 1), np.float32), links)
     base = .26 * geometry + .74 * _smooth(geometry, links) / mass
@@ -363,8 +334,12 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
     pins[t, j, p] = 1
     base -= np.minimum(_smooth(pins, links), 1) * .38
     layout = _formation_cost(boxes, near, refs)
+    adjustment = None
     if len(exact):
         features = _pool(marks[:, :width], pose[:, :width], visible, links)
+        if sixes_appearance:
+            adjustment = _roster_adjustment(features, appearance, exact, visible, timeline, near)
+            del appearance
         legs, torso = _part_costs(features, visible, exact, players)
         if not templates:
             del features
@@ -375,6 +350,8 @@ def track_views(boxes, crops, pose, anchors, near, marks, *, templates=False, va
         legs = torso = stripes = gallery
 
     def assign(cost):
+        if adjustment is not None:
+            cost += adjustment
         cost[~visible] = 3.
         cost[t, j, p] = -2.
         if motion_window is not None:

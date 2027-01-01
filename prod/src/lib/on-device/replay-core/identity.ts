@@ -1,4 +1,5 @@
 import { clip, dot, F, Grid, quantile, range, type Ids } from "./grid";
+import { filterBackground } from "./background";
 
 // Shortest augmenting paths for rectangular player/detection costs. Traverse
 // unused columns in reverse and prefer free columns on ties, as in SciPy.
@@ -114,7 +115,8 @@ export function smooth(values: Float32Array, dim: number, links: Links) {
       }
   return out;
 }
-export function trackingGrid(g: Grid, unfiltered = false) {
+export function trackingGrid(g: Grid, mode: "final" | "coarse" | "seed" = "final") {
+  const unfiltered = mode === "coarse";
   const { p, n, near, detections } = g;
   const refs = matchAnchors(g),
     width = Math.max(...detections.map((d) => d.length)),
@@ -172,6 +174,8 @@ export function trackingGrid(g: Grid, unfiltered = false) {
         geometry[k * p + i] = clip((0.15 + (near[t][i] ? -relative : relative)) * 0.56, 0, 0.59);
       raw.set(appearance, k * 128);
     });
+  const filtered = mode === "final" && [4, 8, 12].includes(p)
+    ? filterBackground(g, width, valid, common, examples) : undefined;
   for (const { k, i } of examples) {
     valid[k] = 1;
     pins[k * p + i] = 1;
@@ -183,7 +187,7 @@ export function trackingGrid(g: Grid, unfiltered = false) {
   const links = { prev, next, past, future };
   const matrix = range(width).map(() => range(width));
   for (let t = 1; t < n; t++) {
-    if (!unfiltered && near[t].some((v, i) => v !== near[t - 1][i])) continue;
+    if (!unfiltered && (g.valid[t] !== g.valid[t - 1] || near[t].some((v, i) => v !== near[t - 1][i]))) continue;
     for (let i = 0; i < width; i++)
       for (let j = 0; j < width; j++) {
         const a = (t - 1) * width + i,
@@ -258,12 +262,13 @@ export function trackingGrid(g: Grid, unfiltered = false) {
           for (let k = t * width; k < (t + 1) * width; k++)
             if (valid[k]) {
               const a = appearance.subarray(k * 128, k * 128 + 128);
-              let d = 3;
-              for (const r of gallery)
-                d = Math.min(
-                  d,
-                  Math.sqrt(Math.max(0, 1 - F(dot(a, r.v)))) + (both && s !== r.side ? 0.075 : 0),
-                );
+              let d = 3, second = 3;
+              for (const r of gallery) {
+                const value = Math.sqrt(Math.max(0, 1 - F(dot(a, r.v)))) + (both && s !== r.side ? 0.075 : 0);
+                second = Math.min(second, Math.max(d, value));
+                d = Math.min(d, value);
+              }
+              if (filtered?.[t] && gallery.length > 1) d += 0.1 * (second - d);
               const j = k * p + i,
                 formation = positions.length < 2 ? 0 : 0.67 * (0.68 * dy(k) + 0.32 * dh(k)) + 0.33 * dx(k);
               const prior =
@@ -299,6 +304,11 @@ export function identify(
       scale = lastX.slice().fill(1);
     const vote = new Int32Array(p).fill(-1);
     for (let t = step < 0 ? n - 1 : 0; t >= 0 && t < n; t += step) {
+      if (!g.valid[t]) {
+        age.fill(10);
+        vote.fill(-1);
+        continue;
+      }
       for (let i = 0; i < p; i++) {
         age[i]++;
         if (near[t - step] && near[t][i] !== near[t - step][i]) age[i] = 10;
@@ -344,6 +354,10 @@ export function recoverTracks(g: Grid, ids: Ids) {
   for (let i = 0; i < p; i++) {
     let last = -10;
     for (let t = 0; t < n; t++) {
+      if (!g.valid[t]) {
+        last = -10;
+        continue;
+      }
       if (t && near[t][i] !== near[t - 1][i]) last = -10;
       const b = g.detections[t][ids[t][i]]?.box;
       if (!b) continue;

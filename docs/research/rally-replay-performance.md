@@ -298,6 +298,109 @@ matches. Withholding references or removing detections cannot create
 matches in that case. These checks show a specific equipment correction,
 with no measured gain in general occlusion recovery.
 
+#### Distinguishing teammates by appearance
+
+Add `--roster-appearance` to Replay inference for doubles, fours or sixes.
+The single tracker for doubles and fours uses the same recording-local
+classifier as the leg and torso views in sixes. The extra far-court
+detector stays exclusive to sixes. The earlier `--sixes-appearance` CLI
+spelling remains an alias. The comparison uses
+`--occlusion-window 5 5 --filter-background` in both runs.
+
+Generate the observations with appearance enabled. Doubles and fours
+need a separate cache entry containing body-part descriptors. Sixes
+always records them. Point the diagnostic at that specific cache file
+and use the same bundle, roster and metadata.
+
+~~~sh
+for gap in 10 30; do
+  python -m analysis.replay_tracking_eval --observations "$OBSERVATIONS" \
+    --roster "$ROSTER" --meta "$REPLAY_META" --bundle "$BUNDLE" \
+    --occlusion-window 5 5 --filter-background --roster-appearance --gap-ticks "$gap"
+done
+~~~
+
+Compare the `motion` and `appearance` entries. The classifier fits a
+regularized kernel ridge model to the supplied lineup examples using
+pose-aligned patches and clothing histograms pooled over visual links.
+It uses only same-tick reference matches outside ignored intervals, with
+at most 32 per player. An entire side keeps its original matching costs if
+any teammate has fewer than five usable examples. Predictions never become
+training labels. The release still handles gaps, contacts and template fusion.
+
+##### Sixes
+
+This was an exploratory comparison on the three Lab sixes recordings.
+One recording was used to choose the appearance weights. An initial run
+without the minimum example count increased jumps from 117 to 146 on a
+second recording. Adding the minimum brought that count to 115 but lost
+one correct withheld assignment relative to the previous tracker. The
+final results include both development recordings.
+
+| Diagnostic | Filtered 5 s each way | With appearance |
+| --- | ---: | ---: |
+| Correct withheld lineup boxes | 387 / 454 | 406 / 454 |
+| Similar shirt and recent overlap | 127 / 149 | 133 / 149 |
+| Same player after a simulated 1 s gap | 336 / 375 | 347 / 375 |
+| Same player after a simulated 3 s gap | 118 / 141 | 120 / 141 |
+| Large jumps | 572 / 121,301 | 488 / 121,133 |
+| Distant returns | 385 / 4,036 | 274 / 3,981 |
+| Visible player ticks | 87.26% | 87.07% |
+| Measured player ticks | 82.91% | 82.59% |
+
+Similar shirts have median center-torso colors within 25 levels RMS across
+BGR channels for two teammates at the same withheld tick. Recent overlap
+means another detection covers more than 30% of the smaller box at that
+tick or during the preceding 1.5 seconds along an unambiguous chain of
+overlapping detections. These are proxies for crowding and color similarity.
+The overlapping player need not be the similarly dressed teammate.
+
+There were 914 versus 904 in-rally contact predictions. Of 897 matched
+within 200 ms, 86 disagreed on the player and two on the action. These
+differences require review before promotion. Both runs reused the same
+verified 10 Hz CUDA observations. Cached inference including output took
+31.82 versus 34.04 seconds total, including 19.30 versus 21.01 seconds in
+the paired tracker. These are single-run timings excluding observation
+generation and cache loading. The serial and compiled paths produced
+identical events, tracks and ball peaks on the sparse-roster recording.
+
+##### Fours and beach doubles
+
+The same classifier and thresholds were applied to 23 fours and eight
+beach recordings. Each comparison used the filtered 5 s motion window
+in both directions. All eight beach rosters and 22 fours rosters had
+enough examples on both sides. One sparse fours roster fell back to the
+original costs on both sides and is included in the totals.
+
+| Diagnostic | Fours filtered | Fours appearance | Beach filtered | Beach appearance |
+| --- | ---: | ---: | ---: | ---: |
+| Correct withheld lineup boxes | 2,217 / 2,313 | 2,261 / 2,313 | 1,093 / 1,095 | 1,094 / 1,095 |
+| Similar shirt and recent overlap | 617 / 642 | 628 / 642 | 49 / 49 | 49 / 49 |
+| Same player after a simulated 1 s gap | 2,735 / 2,833 | 2,772 / 2,833 | 1,009 / 1,034 | 1,020 / 1,034 |
+| Same player after a simulated 3 s gap | 1,225 / 1,271 | 1,249 / 1,271 | 385 / 394 | 390 / 394 |
+| Large jumps | 620 / 641,073 | 414 / 639,293 | 69 / 128,389 | 76 / 128,457 |
+| Distant returns | 458 / 13,931 | 289 / 13,537 | 17 / 1,801 | 15 / 1,759 |
+| Visible player ticks | 89.56% | 89.30% | 92.65% | 92.69% |
+| Measured player ticks | 86.30% | 86.11% | 90.33% | 90.45% |
+
+Fours had fewer large jumps on 19 recordings, more on three and the
+same count on one. Beach had fewer on three, more on four and the same
+count on one. In fours, 188 of 4,916 in-rally contacts matched within
+200 ms changed player and four changed action. On beach, one of 1,646
+matched contacts changed both. These are disagreements for review.
+The withheld examples score identity directly, while simulated gaps
+test consistency and large jumps can include genuine movement.
+
+The comparison reused verified 10 Hz CUDA detections, poses, motion,
+audio and ball observations. Body-part descriptors were extracted from
+the same proxy frames and pose slots. A fresh CUDA beach run took
+36.68 s including model setup and cache creation, with 24.08 s in
+visual inference and 2.92 s in tracking and feature assembly. It
+reproduced the cached events, tracks and ball peaks exactly. Serial and
+compiled tracking also produced identical outputs on one recording
+of each format. Batch timings overlapped other work, so they do not
+isolate the classifier's runtime cost.
+
 ### Runtime dependencies
 
 The CPU path uses the bundle's NumPy, SciPy, OpenCV, ONNX Runtime and
@@ -395,7 +498,7 @@ and viewer packaging outside this measurement.
 
 Add `--cache "$PRIVATE_CACHE"` on both runs to store observations on the first
 run and reuse them on the second. The four-player benchmark used roughly
-17 KiB per tick. More detections and sixes landmark descriptors increase
+17 KiB per tick. More detections and pose-aligned descriptors increase
 that size. The cache contains sensitive
 video-derived data including player crops. Use a private local directory.
 It is safe to discard these files when finished.

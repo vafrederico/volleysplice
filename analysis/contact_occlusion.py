@@ -74,12 +74,16 @@ def recurring_background(boxes, crops, valid, cuts):
                  & (np.abs(left.astype(np.int16) - right).mean(axes) < pixel_limit))
         return (a[match], i[match]), (b[match], k[match])
 
-    # Sample every ten seconds from 30 to 330 seconds away. A brief wait
-    # between serves is insufficient. Count at most one vote per other tick.
-    for lag in range(300, min(len(boxes), 3301), 100):
+    # Brief glimpses between occlusions need finer sampling. Keep votes
+    # at least ten seconds apart in each direction, as in the web tracker.
+    next_lag = np.zeros((2, *weak.shape), np.int32)
+    for lag in range(300, min(len(boxes), 3301), 10):
         earlier, later = matches(lag, .08, 12)
-        hits[earlier] += 1
-        hits[later] += 1
+        for allowed, index in zip(next_lag, (earlier, later)):
+            count = allowed[index] <= lag
+            selected = index[0][count], index[1][count]
+            hits[selected] += 1
+            allowed[selected] = lag + 100
     fixed = hits >= 4
     if not fixed.any():
         return fixed
@@ -205,3 +209,33 @@ def select_paths(boxes, cost, initial, proposed, window=DEFAULT_WINDOW):
         if prefix[stop] < prefix[start]:
             result[start:stop] = proposed[start:stop]
     return result
+
+
+def drop_excursions(boxes, cost, ids):
+    """Remove short out-and-back jumps within one uninterrupted court period.
+
+    Both assignment passes can attach the same distant teammate to a missing
+    player. Abstain between the two jumps and let track recovery interpolate.
+    """
+    for player, slots in enumerate(ids.T):
+        ticks = np.flatnonzero(slots >= 0)
+        b = boxes[ticks, slots[ticks]]
+        center = .5 * (b[:, :2] + b[:, 2:4])
+        height = b[:, 3] - b[:, 1]
+        delta = np.diff(center, axis=0)
+        jumps = np.flatnonzero((delta * delta).sum(1) >= (.5 * (height[:-1] + height[1:])) ** 2)
+        skip = -1
+        for a, b in zip(jumps, jumps[1:]):
+            if a < skip or ticks[a + 1] - ticks[a] > 2 or b - a > 10:
+                continue
+            start, stop = ticks[a + 1], ticks[b + 1]
+            if stop - start != b - a:  # Only a continuous run of detections.
+                continue
+            distance = np.linalg.norm(center[b + 1] - center[a])
+            if distance > .35 * (height[b + 1] + height[a]):
+                continue
+            if np.any(cost[start:stop, :, player] == -2):
+                continue
+            slots[start:stop] = -1
+            skip = b + 1
+    return ids

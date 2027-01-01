@@ -1,5 +1,7 @@
 import { Grid, clip, dot, norm, quantile, range, softmax, sum, type Ids } from "./grid";
 import { trackingGrid, identify, smooth, type Tracking } from "./identity";
+import { refine } from "./occlusion";
+import { rosterAdjustment } from "./appearance";
 import { overlap } from "../replay-pose";
 import type { View } from "./finish";
 
@@ -35,16 +37,14 @@ function stripes(crop: Uint8Array) {
   }
   return out;
 }
-function descriptors(g: Grid, tr: Tracking) {
+function pooledMarks(g: Grid, tr: Tracking) {
   const { links, valid, width } = tr,
     n = valid.length;
   const raw = new Float32Array(n * 91),
-    weights = new Float32Array(n * 7),
-    color = new Float32Array(n * 60);
+    weights = new Float32Array(n * 7);
   g.detections.forEach((frame, t) =>
-    frame.forEach(({ pose, marks, crop }, j) => {
+    frame.forEach(({ pose, marks }, j) => {
       const k = t * width + j;
-      color.set(stripes(crop), k * 60);
       if (!valid[k]) return;
       const q = (i: number) => pose[i * 3 + 2],
         pair = (i: number) => (q(i) + q(i + 1)) / 2;
@@ -64,7 +64,15 @@ function descriptors(g: Grid, tr: Tracking) {
   const mass = smooth(weights, 7, links),
     features = smooth(raw, 91, links);
   for (let k = 0; k < features.length; k++) features[k] /= Math.max(0.01, mass[Math.floor(k / 13)]);
-  const coarse = trackingGrid(g, true),
+  return features;
+}
+function descriptors(g: Grid, tr: Tracking) {
+  const n = tr.valid.length;
+  const color = new Float32Array(n * 60);
+  g.detections.forEach((frame, t) =>
+    frame.forEach(({ crop }, j) => color.set(stripes(crop), (t * tr.width + j) * 60)),
+  );
+  const coarse = trackingGrid(g, "coarse"),
     scale = smooth(new Float32Array(n).fill(1), 1, coarse.links),
     pooled = smooth(color, 60, coarse.links);
   const factor = [0.55, 1.6, 1.6, 0.9, 0.6, 0.4].flatMap((w) =>
@@ -72,7 +80,7 @@ function descriptors(g: Grid, tr: Tracking) {
   );
   for (let k = 0; k < pooled.length; k++)
     pooled[k] = clip((pooled[k] * factor[k % 60]) / scale[Math.floor(k / 60)], -5, 8);
-  return { features, pooled, coarse: coarse.appearance };
+  return { pooled, coarse: coarse.appearance };
 }
 function borrow(g: Grid, views: Ids[]) {
   return views.map((ids, v) => {
@@ -190,18 +198,31 @@ function projections(g: Grid, tr: Tracking, features: Float32Array, ids: Ids[]) 
     ),
   );
 }
-export function sixViews(g: Grid, tr: Tracking): View[] {
-  const { width, examples, galleryCost, layout, base, valid } = tr,
-    p = g.p;
-  const exact = examples.filter(({ k, t, i }) => {
+function exactExamples(g: Grid, tr: Tracking) {
+  return tr.examples.filter(({ k, t, i }) => {
     const anchor = g.anchors.find(([a, b]) => a === t && b === i);
-    return anchor && overlap(Float32Array.from(anchor[2]), g.detections[t][k % width].box) > 0.39;
+    return anchor && overlap(Float32Array.from(anchor[2]), g.detections[t][k % tr.width].box) > 0.39;
   });
+}
+
+export function playerViews(g: Grid, tr: Tracking): View[] {
+  if (g.p === 12) return sixViews(g, tr);
+  if (g.p !== 4 && g.p !== 8) return [{ ids: identify(g, tr, tr.cost) }];
+  const adjustment = rosterAdjustment(g, tr, exactExamples(g, tr), () => pooledMarks(g, tr));
+  const cost = adjustment ? tr.cost.map((v, j) => v === -2 ? v : v + adjustment[j]) : tr.cost;
+  return [{ ids: refine(g, tr, cost) }];
+}
+
+function sixViews(g: Grid, tr: Tracking): View[] {
+  const { examples, galleryCost, layout, base, valid } = tr, p = g.p;
+  const exact = exactExamples(g, tr);
   const costs = [galleryCost.slice(), galleryCost.slice(), galleryCost.slice()];
-  let marks: Float32Array | undefined;
+  let marks: Float32Array | undefined, adjustment: Float32Array | undefined;
   if (exact.length) {
-    const { features, pooled, coarse } = descriptors(g, tr);
+    const { pooled, coarse } = descriptors(g, tr);
+    const features = pooledMarks(g, tr);
     marks = features;
+    adjustment = rosterAdjustment(g, tr, exact, () => features);
     const weights = [
       [1.3, 1, 1, 0.8, 1, 1.4, 1.3],
       [0.5, 2.6, 2.6, 0.7, 0.8, 0.4, 0.3],
@@ -229,13 +250,16 @@ export function sixViews(g: Grid, tr: Tracking): View[] {
               ),
             ),
           );
-          const dist = range(7).map((j) =>
-            Math.min(6, distance(features, k * 91 + j * 13, r * 91 + j * 13, 13)),
-          );
-          for (let a = 0; a < 2; a++) {
-            const value = sum(weights[a].map((v, j) => v * dist[j]));
-            costs[a][key] = Math.min(costs[a][key], value);
+          // This runs for every detection/reference pair. Accumulate both
+          // views together without allocating temporary arrays per pair.
+          let legs = 0, torso = 0;
+          for (let j = 0; j < 7; j++) {
+            const d = Math.min(6, distance(features, k * 91 + j * 13, r * 91 + j * 13, 13));
+            legs += weights[0][j] * d;
+            torso += weights[1][j] * d;
           }
+          costs[0][key] = Math.min(costs[0][key], legs);
+          costs[1][key] = Math.min(costs[1][key], torso);
           costs[2][key] = Math.min(0.8, 0.055 * rgb[key] + 0.264 * hue[key]);
         }
       }
@@ -257,10 +281,11 @@ export function sixViews(g: Grid, tr: Tracking): View[] {
           (view ? 0.35 : 0.55) * galleryCost[j] +
           (view ? 0.08 : 0.16) * layout[j] +
           (view ? 0.35 : 0.45) * costs[view][j] +
-          (view ? 0.3 : 0) * costs[2][j],
+          (view ? 0.3 : 0) * costs[2][j] +
+          (adjustment?.[j] ?? 0),
     );
     for (const { k, i } of examples) cost[k * p + i] = -2;
-    return identify(g, tr, cost);
+    return refine(g, tr, cost);
   });
   const projection = marks && projections(g, tr, marks, raw);
   return borrow(g, raw).map((ids, i) => ({ ids, projection: projection?.[i] }));

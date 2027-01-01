@@ -23,6 +23,29 @@ from analysis.replay_features import FeatureBlocks
 
 
 class ReplayInferenceTests(unittest.TestCase):
+    def test_missing_setter_needs_close_measured_teammate_and_usable_window(self):
+        stream = dict(p=np.array([[[.3, .7, 0, 0]], [[.54, .46, 0, 0]], [[.4, .6, 0, 0]]]),
+                      valid=np.ones(3, bool), near=np.tile([True, True, False, False], (3, 1)))
+        ids = np.tile([-1, 0, 1, 2], (3, 1))
+        tracks = np.zeros((3, 4, 5), np.float32)
+        tracks[1, 1] = [20, 30, 60, 130, .9]
+        rows = [dict(action="set", frame=3, actor="A")]
+
+        def pick():
+            return replay._visible_setters(rows, stream, list("ABCD"), ids, tracks, 3)[0]
+
+        self.assertEqual(pick()["actor"], "B")
+        self.assertEqual(pick()["center960"], [40, 80])
+        self.assertEqual(pick()["alternative"], "A")
+        rows.append(dict(action="attack", frame=6, actor="B"))
+        self.assertEqual(pick(), rows[0])
+        rows.pop()
+        ids[0, 0] = 3
+        self.assertEqual(pick(), rows[0])
+        ids[0, 0] = -1
+        stream["valid"][0] = False
+        self.assertEqual(pick(), rows[0])
+
     def test_pose_warmup_overlaps_distinct_sessions_without_graph_capture(self):
         barrier = Barrier(2, timeout=5)
         wide, center = Mock(), Mock()
@@ -379,6 +402,12 @@ class ReplayInferenceTests(unittest.TestCase):
               patch.object(replay_cache, "_digest", side_effect=str)):
             initial = fingerprint(4, [1, 2, 3, 4])
             self.assertEqual(initial, fingerprint(8, [2, 3, 4, 5]))
+            sixes = fingerprint(12, [1, 2, 3, 4])
+            args.roster_appearance = True
+            self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
+            self.assertEqual(fingerprint(4, [1, 2, 3, 4]), fingerprint(8, [2, 3, 4, 5]))
+            self.assertEqual(sixes, fingerprint(12, [1, 2, 3, 4]))
+            args.roster_appearance = False
             self.assertNotEqual(fingerprint(12, [1, 2, 3, 4]), fingerprint(12, [2, 3, 4, 5]))
             args.device = "cuda"
             self.assertNotEqual(initial, fingerprint(4, [1, 2, 3, 4]))
@@ -603,6 +632,50 @@ class ReplayInferenceTests(unittest.TestCase):
         single.assert_called_once_with(filter_background=True)
         views.assert_called_once_with(filter_background=True)
         self.assertIs(release.track_features, single)
+        self.assertIs(release.track_views, views)
+
+    def test_single_view_descriptors_do_not_enable_the_sixes_detector(self):
+        release = SimpleNamespace(ROOT=Path("bundle"), DESCRIPTOR_SHAPE=(7, 13))
+        args = SimpleNamespace(audio=None, video=Path("proxy"), workers=1, roster_appearance=True)
+        runner = Mock()
+        runner.visual.return_value = _visual_arrays(2), None
+        with (patch.object(replay, "_audio", return_value=None),
+              patch.object(replay.devices, "cuda_operation", return_value=nullcontext()),
+              patch.object(replay, "_far_detector") as far):
+            for players in (4, 8):
+                data = replay._observe(release, args, None, 6, 3, [], np.ones((2, players), bool),
+                                       {}, runner)
+                self.assertEqual(data["landmarks"].shape, (2, 20, 7, 13))
+                self.assertIs(runner.visual.call_args.kwargs["marks"], data["landmarks"])
+                self.assertIsNone(runner.visual.call_args.kwargs["far"])
+            far.assert_not_called()
+
+    def test_appearance_marks_only_reach_the_single_tracker(self):
+        release = Mock()
+        runtime = SimpleNamespace(detect=Mock())
+        views, single = release.track_views, release.track_features
+        marks = np.empty((2, 20, 7, 13), np.float32)
+        with patch.dict(sys.modules, {"passmix": SimpleNamespace(runtime=runtime),
+                                      "passmix.runtime": runtime}):
+            with replay._release_hooks(release, None, {}, appearance_marks=marks):
+                release.track_features()
+                release.track_views()
+        single.assert_called_once_with(appearance_marks=marks)
+        views.assert_called_once_with()
+        self.assertIs(release.track_features, single)
+
+    def test_sixes_appearance_only_changes_the_paired_tracker(self):
+        release = Mock()
+        runtime = SimpleNamespace(detect=Mock())
+        views, single = release.track_views, release.track_features
+        with patch.dict(sys.modules, {"passmix": SimpleNamespace(runtime=runtime),
+                                      "passmix.runtime": runtime}):
+            with replay._release_hooks(release, None, {}, motion_window=(50, 50),
+                                       filter_background=True, sixes_appearance=True):
+                release.track_features()
+                release.track_views()
+        single.assert_called_once_with(motion_window=(50, 50), filter_background=True)
+        views.assert_called_once_with(motion_window=(50, 50), filter_background=True, sixes_appearance=True)
         self.assertIs(release.track_views, views)
 
     def test_motion_window_reaches_both_decoders_only_inside_release_hooks(self):

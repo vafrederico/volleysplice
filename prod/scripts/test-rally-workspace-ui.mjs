@@ -640,11 +640,23 @@ try {
   await act(async () => document.querySelector('.rd-rally-focus-rail .da-markers button[data-action="attack"]').click());
   assert.match(tracePath().getAttribute("d"), /L260,270$/);
   assert.ok(button("Replay set by Ari"));
+  // A saved result stays usable until the user changes a setting and reruns.
+  assert.equal(button("Update player tracking", tracePanel), undefined);
+  assert.equal(button("Update match insights", tracePanel), undefined);
+  const teamSize = tracePanel.querySelector(".da-filters select");
+  assert.equal(teamSize.value, "0");
+  await choose(teamSize, "2");
+  assert.equal(button("Update match insights", tracePanel).disabled, false);
+  await choose(teamSize, "0");
+  assert.equal(button("Update match insights", tracePanel), undefined);
+  const setterSelector = '.da-actions select[aria-label="Player for Set at 0:12.0"]';
+  const setterName = panel => panel.querySelector(setterSelector).parentElement.querySelector("b").textContent;
+  assert.equal(setterName(tracePanel), "Ari");
   const restoredPanel = await openAnalysis(checked, "restoredPanel", { ...review, projectInstanceId: instanceId });
   for (let i = 0; i < 20 && !restoredPanel.querySelector(".da-actions"); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
-  assert.ok(button("Update player tracking", restoredPanel).disabled);
-  assert.match(restoredPanel.querySelector(".da-actions").textContent, /SetAri/);
+  assert.equal(button("Update player tracking", restoredPanel), undefined);
+  assert.equal(setterName(restoredPanel), "Ari");
   assert.match(restoredPanel.querySelector(".da-stats").textContent, /Ari/);
   assert.ok(document.querySelectorAll('.da-markers button[aria-label*="Ari"]').length >= 1);
   const stats = restoredPanel.querySelector(".da-stats");
@@ -700,7 +712,6 @@ try {
   await act(async () => set.click());
   assert.equal(set.getAttribute("aria-current"), "true");
   await click("Set pairs", stats);
-  const setterSelector = '.da-actions select[aria-label="Player for Set at 0:12.0"]';
   const setter = restoredPanel.querySelector(setterSelector);
   const row = setter.closest(".da-action-row");
   assert.equal(row.querySelector(".da-action-undo"), null);
@@ -723,9 +734,22 @@ try {
   assert.match(stats.querySelector('[data-pairs="1"] button').getAttribute("aria-label"), /Setter C → Attacker B/);
   await assign("D");
   assert.match(row.querySelector(".da-action-undo").title, /restore Ari/);
+  const actionSelector = 'select[aria-label="Action at 0:12.0"]';
+  const action = row.querySelector(actionSelector);
+  assert.deepEqual([...action.options].map(o => o.textContent), ["Set", "Pass", "Attack", "Free ball", "No contact"]);
+  await choose(action, "pass");
+  assert.equal(stats.querySelector('[data-pairs="1"]'), null);
+  assert.equal(row.querySelector(".da-action-player select").value, "D");
+  await choose(action, "none");
+  assert.equal(row.dataset.dismissed, "true");
+  assert.equal(row.querySelector(".da-action-player"), null);
   const reopened = await openAnalysis(checked, "corrected", { ...review, projectInstanceId: instanceId });
-  for (let i = 0; i < 20 && !reopened.querySelector(setterSelector); i++)
+  for (let i = 0; i < 20 && !reopened.querySelector(actionSelector); i++)
     await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+  const savedAction = reopened.querySelector(actionSelector);
+  assert.equal(savedAction.value, "none");
+  await act(async () => savedAction.closest(".da-action-row").querySelector('[aria-label^="Undo action change"]').click());
+  assert.equal(savedAction.value, "set");
   const savedSetter = reopened.querySelector(setterSelector);
   assert.equal(savedSetter.value, "D");
   const noManagementButtons = panel => {
@@ -745,7 +769,7 @@ try {
   assert.equal(rallyCard.querySelector("summary").textContent, "Match Insights BETA");
   await act(async () => rallyCard.querySelector("summary").click());
   noManagementButtons(rallyCard);
-  assert.match(rallyCard.querySelector(".da-actions").textContent, /SetAri/);
+  assert.equal(setterName(rallyCard), "Ari");
   assert.match(rallyCard.querySelector(".da-stats").textContent, /Ari/);
   // All checked hides the timeline even when a clip is still selected.
   if (!document.querySelector(".rw-complete")) await click("All checked");
