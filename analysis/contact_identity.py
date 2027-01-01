@@ -11,6 +11,10 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .contact_appearance import RosterAppearance, _exact, _pool, _roster_adjustment
+from .contact_occlusion import (
+    DEFAULT_WINDOW, drop_excursions, motion_cost, recurring_background, select_paths, stationary_background,
+)
 from .contact_roster import Anchor, _anchor_matches, _hist, _kernels, _smooth, _track_links, _typed_links
 
 
@@ -89,7 +93,17 @@ def _geometry(boxes, near, refs):
     return plausible, penalty, common
 
 
-def _gallery_cost(appearance, embeddings, refs, near, valid):
+def _filter_background(boxes, crops, valid, cuts, ticks, refs):
+    """Remove scenery before appearance pooling, preserving matched roster boxes."""
+    boundaries = cuts | (ticks[1:] != ticks[:-1])
+    remove = recurring_background(boxes, crops, valid & ticks[:, None], boundaries)
+    t, j, _ = np.asarray(refs).T
+    remove[t, j] = False
+    valid &= ~remove
+    return remove.any(1) if remove.any() else None
+
+
+def _gallery_cost(appearance, embeddings, refs, near, valid, *, filtered=None):
     """Keep several views per identity, discounting examples from the opposite end."""
     t, j, p = np.asarray(refs).T
     gallery = appearance[t, j]
@@ -113,7 +127,15 @@ def _gallery_cost(appearance, embeddings, refs, near, valid):
             dist = np.where(usable & available, .55 * dist + .45 * visual, dist)
         dist += .075 * ((near[a[:, None], p] != side) & has_other_side)
         for player, mask in members.items():
-            cost[a, b, player] = dist[:, mask].min(1)
+            views = dist[:, mask]
+            best = views.min(1)
+            if filtered is not None and views.shape[1] > 1:
+                # Removing a false competitor can reshuffle lookalike teammates.
+                # At those ticks, ask a second reference to corroborate the best.
+                check = filtered[a]
+                second = np.partition(views[check], 1, axis=1)[:, 1]
+                best[check] += .1 * (second - best[check])
+            cost[a, b, player] = best
     return cost
 
 
@@ -199,7 +221,10 @@ def _formation_cost(boxes, near, refs):
 
 def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor],
                   player_count: int, *, near: np.ndarray,
-                  embeddings: np.ndarray | None = None, formation_weight: float = 0.) -> np.ndarray:
+                  embeddings: np.ndarray | None = None, formation_weight: float = 0.,
+                  motion_ticks: np.ndarray | None = None, window=DEFAULT_WINDOW,
+                  background_ticks: np.ndarray | None = None,
+                  roster_appearance: RosterAppearance | None = None) -> np.ndarray:
     """Return int32 detection slots per tick and player, or -1 if unassigned.
 
     Input detections use [time, slot, xyxy + confidence] at 960x540 and
@@ -208,8 +233,21 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
     per-detection embedding vectors should encode visual appearance only.
     A positive formation_weight favors typical positions when a player has
     at least two references on that side. Zero disables this prior.
+    Pass a boolean valid-tick mask as motion_ticks to refine 2s or 4s assignments.
+    Independently pass background_ticks to reject recurring scenery on valid ticks.
+    Pass roster_appearance to learn identity differences from the lineup.
     """
     near = np.asarray(near, bool)
+    if roster_appearance is not None:
+        roster_appearance.validate(boxes)
+        if player_count not in (4, 8) or not np.all(near.sum(1) == player_count // 2):
+            raise ValueError("Single-view appearance requires two or four players per side")
+    if background_ticks is not None and (background_ticks.shape != (len(boxes),)
+                                         or background_ticks.dtype != bool):
+        raise ValueError("Background filtering requires a boolean valid-tick mask")
+    if motion_ticks is not None and (player_count not in (4, 8) or motion_ticks.shape != (len(boxes),)
+                                     or motion_ticks.dtype != bool):
+        raise ValueError("Motion refinement requires four or eight players and a valid-tick mask")
     if not np.isfinite(formation_weight) or formation_weight < 0:
         raise ValueError("Expected a finite nonnegative formation weight")
     if (boxes.ndim != 3 or boxes.shape[-1] != 5 or player_count < 0
@@ -241,21 +279,40 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
         return empty
     plausible, sides, common = _geometry(boxes, near, refs)
     valid &= plausible
+    cuts = np.any(near[1:] != near[:-1], axis=1)
+    if roster_appearance is not None:
+        cuts |= roster_appearance.valid[1:] != roster_appearance.valid[:-1]
+    if motion_ticks is not None:
+        cuts |= motion_ticks[1:] != motion_ticks[:-1]
+        # A server waiting at the edge or a distant player can also be
+        # stationary. Leave the detection available to strong identity evidence.
+        common += .18 * stationary_background(boxes, valid, cuts)
+    filtered = None
+    if background_ticks is not None:
+        filtered = _filter_background(boxes, crops, valid, cuts, background_ticks, refs)
     t, j, p = np.asarray(refs).T
     valid[t, j] = True
     raw = _appearance(crops, valid)
     links = _track_links(boxes, valid, raw)
     # A side change can coincide with a camera cut. Never pass an anchor
     # constraint into the next period via the player in the old location.
-    cuts = np.any(near[1:] != near[:-1], axis=1)
     links[2][1:][cuts] = 0
     links[3][:-1][cuts] = 0
     # Pool longer over reliable links than over fast or uncertain movement.
     for weight in links[2:]:
         weight *= .959 / .91
     appearance = _unit(_smooth(raw, links))
-    cost = _gallery_cost(appearance, embeddings, refs, near, valid)
-    del appearance, raw
+    cost = _gallery_cost(appearance, embeddings, refs, near, valid, filtered=filtered)
+    del raw
+    if roster_appearance is not None:
+        exact = _exact(refs, boxes, anchors)
+        features = _pool(roster_appearance.landmarks[:, :width], roster_appearance.pose[:, :width],
+                         valid, links)
+        adjustment = _roster_adjustment(features, appearance, exact, valid, roster_appearance.valid, near)
+        if adjustment is not None:
+            cost += adjustment
+        del features, adjustment
+    del appearance
     geometry = np.where(near[:, None], sides[..., 1:2], sides[..., :1])
     mass = _smooth(np.ones((*valid.shape, 1), np.float32), links)
     side_cost = .26 * geometry + .74 * _smooth(geometry, links) / mass
@@ -272,16 +329,41 @@ def track_players(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor
         cost -= pin_bonus
     cost[~valid] = 3.
     cost[t, j, p] = -2.
-    return _assign(cost, boxes, links, near)
+    if motion_ticks is None:
+        return _assign(cost, boxes, links, near)
+    return _motion_assign(cost, boxes, links, near, valid, cuts, motion_ticks, window)
+
+
+def _motion_assign(cost, boxes, links, near, valid, cuts, motion_ticks, window):
+    """Refine one appearance view without changing its anchors or admissible slots."""
+    # Split both passes at exclusions so even the short-range assignment
+    # state cannot carry an identity from one side of an ignored span to the other.
+    ids = np.full(near.shape, -1, np.int32)
+    bounds = np.r_[0, np.flatnonzero(cuts) + 1, len(boxes)]
+    for lo, hi in zip(bounds, bounds[1:]):
+        if not motion_ticks[lo]:
+            continue
+        s = slice(lo, hi)
+        local = tuple(link[s] for link in links)
+        initial = _assign(cost[s], boxes[s], local, near[s])
+        adjustment = motion_cost(boxes[s], initial, window)
+        # Roster anchors and rejected detector slots remain authoritative.
+        adjustment[(cost[s] == -2.) | ~valid[s, :, None]] = 0
+        proposed = _assign(cost[s] + adjustment, boxes[s], local, near[s])
+        selected = select_paths(boxes[s], cost[s], initial, proposed, window)
+        ids[s] = drop_excursions(boxes[s], cost[s], selected)
+    return ids
 
 
 def recover_tracks(boxes: np.ndarray, ids: np.ndarray, *, near: np.ndarray,
-                   max_gap: int = 5, pad: float = .05) -> np.ndarray:
+                   max_gap: int = 5, pad: float = .05,
+                   valid_ticks: np.ndarray | None = None) -> np.ndarray:
     """Return per-player xyxy + score, interpolating short bounded gaps only.
 
     The original ids remain the authority for measured slots, poses and crops.
     ids == -1 and output score > 0 denotes interpolation. Zero rows are missing.
     max_gap is in 10 Hz ticks and pad is the fractional expansion on each edge.
+    Excluded ticks cannot be interpolation endpoints or part of a bridge.
     """
     near = np.asarray(near, bool)
     if (boxes.ndim != 3 or boxes.shape[-1] != 5 or ids.ndim != 2
@@ -291,6 +373,10 @@ def recover_tracks(boxes: np.ndarray, ids: np.ndarray, *, near: np.ndarray,
             or not isinstance(max_gap, (int, np.integer)) or max_gap < 0
             or not np.isfinite(pad) or pad < 0):
         raise ValueError("Invalid track shapes, detection index or gap recovery settings")
+    if valid_ticks is not None:
+        if valid_ticks.shape != (len(ids),) or valid_ticks.dtype != bool:
+            raise ValueError("Expected a boolean tick mask")
+        ids = np.where(valid_ticks[:, None], ids, -1)
     tracks = np.zeros((*ids.shape, 5), np.float32)
     rows, players = np.nonzero(ids >= 0)
     tracks[rows, players] = boxes[rows, ids[rows, players]]
@@ -305,7 +391,10 @@ def recover_tracks(boxes: np.ndarray, ids: np.ndarray, *, near: np.ndarray,
         h, k = a[:, 3] - a[:, 1], b[:, 3] - b[:, 1]
         shift = .5 * np.linalg.norm(a[:, :2] + a[:, 2:4] - b[:, :2] - b[:, 2:4], axis=1)
         # Reject side changes and implausible jumps in scale or position.
-        period = np.cumsum(np.r_[False, near[1:, p] != near[:-1, p]])
+        cuts = near[1:, p] != near[:-1, p]
+        if valid_ticks is not None:
+            cuts |= valid_ticks[1:] != valid_ticks[:-1]
+        period = np.cumsum(np.r_[False, cuts])
         plausible = period[left] == period[right]
         plausible &= np.maximum(h, k) < 2.1 * np.minimum(h, k)
         plausible &= shift < (.4 + .19 * (right-left)) * .5 * (h+k)
@@ -324,8 +413,12 @@ def recover_tracks(boxes: np.ndarray, ids: np.ndarray, *, near: np.ndarray,
 
 def predict_tracks(boxes: np.ndarray, crops: np.ndarray, anchors: Sequence[Anchor],
                    player_count: int, *, near: np.ndarray, max_gap: int = 5,
-                   pad: float = .05, formation_weight: float = 0.) -> tuple[np.ndarray, np.ndarray]:
+                   pad: float = .05, formation_weight: float = 0.,
+                   motion_ticks: np.ndarray | None = None, window=DEFAULT_WINDOW,
+                   background_ticks: np.ndarray | None = None,
+                   roster_appearance: RosterAppearance | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Return raw slot indices [T,P] and recovered 960x540 boxes [T,P,5]."""
     ids = track_players(boxes, crops, anchors, player_count, near=near,
-                        formation_weight=formation_weight)
-    return ids, recover_tracks(boxes, ids, near=near, max_gap=max_gap, pad=pad)
+                        formation_weight=formation_weight, motion_ticks=motion_ticks, window=window,
+                        background_ticks=background_ticks, roster_appearance=roster_appearance)
+    return ids, recover_tracks(boxes, ids, near=near, max_gap=max_gap, pad=pad, valid_ticks=motion_ticks)

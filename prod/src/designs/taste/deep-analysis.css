@@ -93,7 +93,7 @@
 .da-action-row > span { margin-left: auto; color: var(--td-muted); }
 .da-action-row .da-action-seek { display: flex; gap: 6px; padding: 0; white-space: nowrap; }
 .da-action-seek::after { content: ""; position: absolute; inset: 0; }
-.da-panel .da-action-player, .da-action-row .da-action-undo {
+.da-panel .da-action-choice, .da-action-row .da-action-undo {
   position: relative;
   gap: 3px;
   border-radius: 4px;
@@ -101,13 +101,15 @@
   padding: 0 4px;
 }
 .da-action-player b { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.da-action-player svg { flex: none; color: var(--td-muted); }
-.da-panel .da-action-player select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.da-action-player:focus-within { outline: 2px solid var(--td-ink); }
+.da-panel .da-action-type { flex: none; white-space: nowrap; }
+.da-action-row[data-dismissed] { color: var(--td-muted); }
+.da-action-choice svg { flex: none; color: var(--td-muted); }
+.da-panel .da-action-choice select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.da-action-choice:focus-within { outline: 2px solid var(--td-ink); }
 .da-action-row .da-action-undo { display: grid; place-items: center; width: 28px; flex: none; }
 .da-scroll td:not([data-pairs]) button:hover, .da-action-row:hover { background: var(--td-panel-2); }
 .da-action-row[aria-current] { background: color-mix(in srgb, var(--td-accent) 24%, var(--td-panel)); }
-.da-action-player:hover, .da-action-undo:hover { background: var(--td-panel); }
+.da-action-choice:hover, .da-action-undo:hover { background: var(--td-panel); }
 .da-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
 /* Match the SVG's centered viewBox, keeping type and markers in screen pixels. */
 .da-detail-layer { container-type: size; display: grid; place-items: center; }

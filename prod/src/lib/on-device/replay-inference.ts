@@ -8,9 +8,10 @@ import { sampleBgr, trackingRoot } from "./tracking-samples";
 import { detectorProfile, type ReplayProfile } from "./replay-profile";
 import { reportFraction, type ReplayReporter } from "./replay-progress";
 import { missingBallTicks, type Action, type Roster, type ReplayPlan, type SourceClock } from "./replay";
+import type { FarView, prepareSixes } from "./replay-core/roster";
 
 type Result = { hashes?: string[]; tracks: Float32Array; events: [number, string, Action][]; timings: Record<string, number>; roster: Roster };
-type SixesSetup = { sixesRoster: Roster; timings: Record<string, number>; audio: Float32Array };
+type SixesSetup = { sixesSetup: ReturnType<typeof prepareSixes>; timings: Record<string, number>; audio: Float32Array };
 
 async function audio(media: OpenedMedia, start: number, end: number, signal: AbortSignal, report: ReplayReporter) {
   const pcm = new Float32Array(Math.ceil((end - start) * 16000));
@@ -41,6 +42,9 @@ class GpuError extends Error {
   constructor(message: string, readonly fp32: boolean) { super(message); }
 }
 export type ReplayConfig = { roster?: Roster; count: number; fps: number; switches: number[]; teamSize?: number;
+  /** Kept rallies in match-local frames, with an exclusive end. */
+  rallies?: [number, number][];
+  farView?: FarView;
   sources?: SourceClock[];
   // Also used for a retry if an adapter advertises FP16 but fails to run it.
   forceFp32?: boolean;
@@ -189,15 +193,15 @@ async function predictOnce(media: OpenedMedia, plan: ReplayPlan, config: ReplayC
     profile.ball.frames += needBall.size;
     await Promise.all(pending);
     if (failed) throw failed.error;
-    profile.pose.jobs += Math.ceil(n/batch) * (config.roster?.players.length === 12 ? 3 : 2);
+    profile.pose.jobs += Math.ceil(n/batch) * (config.farView || config.roster?.players.length === 12 ? 3 : 2);
     profile.pose.wallMs += performance.now() - before;
     if (!setup) report("teams", config.roster ? "skipped" : 0);
     const contacts = performance.now();
     const result = await request<Result | SixesSetup>({ type: "finish", peaks: rows }, [rows.buffer]);
     profile.trackingMs += result.timings.rosterMs;
-    if ("sixesRoster" in result) {
+    if ("sixesSetup" in result) {
       worker.terminate();
-      return predictOnce(media, plan, { ...config, roster: result.sixesRoster }, peaks, signal, report, profile, result);
+      return predictOnce(media, plan, { ...config, teamSize: 6, ...result.sixesSetup }, peaks, signal, report, profile, result);
     }
     profile.contactsMs = performance.now() - contacts - result.timings.rosterMs;
     if (setup) for (const [name, ms] of Object.entries(setup.timings))

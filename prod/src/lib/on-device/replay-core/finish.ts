@@ -273,6 +273,21 @@ export function retime(g: Grid, d: Scores, events: Event[], views: View[]) {
   return rows.filter((r) => !removed.has(r));
 }
 
+// Resolve only close calls where the predicted setter is missing throughout
+// the contact. Require a measured teammate who wins the surrounding vote.
+export function visibleSetter(g: Grid, d: Scores, events: Event[], j: number, ids: Ids) {
+  const e = events[j], { t, i } = e;
+  if (!g.segments.some(([lo, hi]) => lo < t && t + 1 < hi)) return e;
+  const ticks = [t - 1, t, t + 1];
+  if (ticks.some(u => ids[u][i] >= 0)) return e;
+  const scores = d.p[t][0];
+  if (best(scores) !== i) return e;
+  const k = best(scores.map((v, a) => a === i ? -1 : v));
+  if (scores[k] < .4 || g.near[t][i] !== g.near[t][k] || ticks.some(u => ids[u][k] < 0)) return e;
+  if ([events[j - 1], events[j + 1]].some(r => r?.i === k && Math.abs(r.t - t) <= 26)) return e;
+  return sum(ticks.map(u => d.p[u][0][k] - d.p[u][0][i])) > 0 ? { ...e, i: k } : e;
+}
+
 export function passes(
   g: Grid,
   d: Scores,
@@ -283,6 +298,7 @@ export function passes(
   roles: number[],
 ) {
   return events.map((e, j) => {
+    if (e.a === "set" && [4, 8, 12].includes(g.p)) return visibleSetter(g, d, events, j, ids);
     if (e.a !== "pass") return e;
     const { t, i } = e,
       side = g.near[t],

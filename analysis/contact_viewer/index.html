@@ -13,9 +13,26 @@
   <div id="library">
     <select id="videoGroup" aria-label="Video group" title="Filter videos by group" hidden></select>
     <select id="source" aria-label="Video"></select>
+    <button id="disputes" hidden aria-pressed="false" title="Show changed players, changed actions and contacts detected by only one version">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 4h16M5 10h10M8 16h4"/></svg>
+      Disagreements only <span id="disputeCount"></span>
+    </button>
   </div>
+  <button id="compare" aria-pressed="false" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M10 3v14"/></svg>Compare</button>
   <button id="help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" data-icon="keys"></button>
 </header>
+<div id="comparison" hidden>
+  <label>A <select id="versionA" aria-label="Version A"></select></label>
+  <div id="review">
+    <select id="difference" aria-label="Tracking differences"></select>
+    <button id="earlier" title="Previous difference" data-icon="left"></button>
+    <span id="finding" role="status"></span>
+    <button id="later" title="Next difference" data-icon="right"></button>
+    <button id="reviewPlay" title="Replay difference with one second of lead-in" data-icon="replay">Replay</button>
+  </div>
+  <label>B <select id="versionB" aria-label="Version B"></select></label>
+</div>
+<div id="panes">
 <main>
   <section id="stage" aria-label="Video playback">
     <div id="screen">
@@ -27,6 +44,7 @@
         <g id="ring"><circle r="16" stroke="#111" stroke-width="5"/><circle r="16" stroke="#f6ff55" stroke-width="3"/></g>
       </svg>
       <div id="loading" role="status" hidden>Loading replay…</div>
+      <div id="trackStatus" role="status" hidden></div>
       <div id="error" role="alert" hidden></div>
     </div>
     <div id="scrub"><div id="segments"></div><input id="time" aria-label="Video position" type="range" min="0" step="1"></div>
@@ -37,7 +55,8 @@
       <div id="clock"><span id="now"></span> <span id="duration"></span></div>
       <select id="rate" aria-label="Playback speed" title="Playback speed (S)"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
       <select id="outline" aria-label="Player boxes" title="Player boxes · V switches view · B shows or hides">
-        <option value="rally">Rally boxes</option>
+        <option value="rally" data-tracks>Rally boxes</option>
+        <option value="always" data-tracks>Always on</option>
         <option value="contact">Contact only</option>
         <option value="off">Boxes off</option>
       </select>
@@ -85,6 +104,17 @@
     <section id="latest">
       <div class="line"><h2>Last action</h2><button id="replay" title="Replay from one second before contact (R)" data-icon="replay">Replay</button></div>
       <div id="detail" aria-live="polite"></div>
+    </section>
+    <section id="roster" aria-label="Player names">
+      <button id="editNames" aria-expanded="false" aria-controls="namePanel">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="6" r="3"/><path d="M1.5 17v-1a5.5 5.5 0 0 1 8-5M11 14l6-6 2 2-6 6-3 1z"/></svg>
+        Name players <span id="nameCount"></span>
+      </button>
+      <div id="namePanel" hidden>
+        <p id="nameNote"></p>
+        <div id="nameFields"></div>
+        <button id="namesDone">Done</button>
+      </div>
     </section>
     <section id="stats" aria-label="Game statistics">
       <h2><button id="toggleStats" aria-expanded="false" aria-controls="statsPanel" aria-keyshortcuts="G" title="Game statistics (G)">
@@ -157,13 +187,24 @@
     </section>
   </aside>
 </main>
+<div id="peer" hidden></div>
+</div>
+<dialog id="comparisonPicker" aria-labelledby="pickerTitle">
+  <div class="line">
+    <h2 id="pickerTitle">Choose a video to compare</h2>
+    <button id="closePicker" title="Cancel comparison" data-icon="close"></button>
+  </div>
+  <p>This video has no second tracking version. These videos have at least two.</p>
+  <select id="pairChoices" aria-label="Videos with comparison versions"></select>
+</dialog>
 <dialog id="guide">
   <div class="line"><h2>Rally replay</h2><button id="close" title="Close (Escape)" data-icon="close"></button></div>
   <p>These are model predictions. Pass includes reception and defense. Attack includes dumps. Player letters are local to each video.</p>
+  <p>Click a box label or choose Name players to edit the roster. Names are saved in this browser for each video and version. Clear a name to return to the letter alone.</p>
   <p>Colors identify actions throughout the replay. Each map column is a rally. Brighter cells mean more actions. Click a cell repeatedly to visit each matching contact. Action list filters only affect the list.</p>
   <p>Statistics cover the full video, including outside actions. Select a count to seek two seconds before the contact. Select it again to cycle through matching plays. In Set pairs, rows show setters and columns show attackers. A pair counts when the next action in the same group is an attack. Playback starts two seconds before the set.</p>
   <p>Game shows the first half above the second. Click a rally to zoom in, or drag anywhere to seek. In Rally, click a player marker to jump to their contact.</p>
-  <p>Rally boxes follow tracked players through the rally and its padding. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden. Contact only shows the player making each touch.</p>
+  <p>Rally boxes follow players through each rally and its padding. Always on also shows available tracks between rallies. Contact only shows the player making each touch. Action colors highlight contacts. Dashed borders mark short gaps filled by the tracker. Missing tracks are hidden.</p>
   <p>The ball ring follows estimated positions at 10 Hz with a short trail. A dashed ring bridges a brief missed detection. The ring disappears when the detector loses the ball.</p>
   <p>Set traces show ball paths up to the playhead. Teal marks the near side and gold the far side at the time of the set. Filter by side, setter or attacker. Select a coral attack dot to jump to two seconds before its set. No attack includes sets followed by a free ball or no recorded attack. Gaps mean the ball was lost.</p>
   <p>The last attack earns a point if the attacker’s team serves next. An attack error requires the attack to be the final touch of the rally and the opponents to serve next. Kill and error rates divide each count by all attacks. Select a count to replay those attacks.</p>
@@ -171,6 +212,8 @@
   <p>Serve effectiveness counts both types of aces and free balls the serving team plays on the first return, divided by all serves. A free ball counts regardless of who wins. Without a known next serve, aces and errors stay uncredited. Select a count to replay the serves.</p>
   <p>After an opposing attack, a pass counts as a dig if the passing team sets or attacks, or if the opponents play the ball again in the same rally. This includes attacks deflected by a teammate’s block. After a serve, a receive still requires a set or attack by the passing team. An unsuccessful pass counts as an error only if the opponents serve next.</p>
   <p id="model"></p>
+  <p id="compareHelp" hidden>Compare uses one video clock. Each side has its own actions, timeline and overlays. A jump means a box moved more than half a player height between samples on just one side. Missing boxes and position differences are also review cues. Check the footage to judge identity.</p>
+  <p id="disputeHelp" hidden>Disagreements only matches contacts within 0.1 seconds. It shows changes in player letter or action, plus contacts found by only one version. “No contact” marks the side without a prediction. Use the arrows to review each difference. Statistics still cover the full video.</p>
   <p>Rally windows include predictions up to one second beyond the recorded edges. A dotted column marks actions farther outside.</p>
   <dl>
     <dt>Space</dt><dd>Play / pause</dd><dt>← →</dt><dd>Previous / next action</dd>

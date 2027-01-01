@@ -26,7 +26,7 @@ export async function referenceVideo(key, ledger, automatic = false) {
   if (meta.modelSha256 && meta.modelSha256 !== replay.modelSha256) throw new Error("Wrong reference release.");
   const roster = JSON.parse(await readFile(path("-roster"), "utf8"));
   const rows = (await readFile(path("-actions"), "utf8")).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  // The worker receives only the switch times a reviewer would supply. Keep
+  // The worker receives reviewed rally ranges and court switch times. Keep
   // the reference IDs, team size, anchor boxes and predictions in Node.
   const config = { count: meta.frames, fps: meta.fps, switches: roster.sides.slice(1).map(([frame]) => frame) };
   if (!automatic) config.roster = roster;

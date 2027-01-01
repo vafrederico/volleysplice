@@ -53,6 +53,9 @@ def observation_key(args, root, roster, *, cuda_ops=None):
     identity = [_runtime(args.device), [_digest(path) for path in files],
                 roster if len(roster["players"]) == 12 else None,
                 getattr(args, "sixes_pass", "batch")]
+    # Sixes already captures descriptors whether or not the classifier runs.
+    if len(roster["players"]) != 12 and getattr(args, "roster_appearance", False):
+        identity.append("pose-aligned-descriptors")
     return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 

@@ -82,6 +82,7 @@ test("sets reuse tracking, matches start fresh at the file cut and keep separate
   assert.deepEqual(calls.map(c => [c.grid.start, c.grid.end, c.config.fps, c.config.switches, c.cached]),
     [[0, 20, 60, [660], [1, 198]], [20, 30, 30, [180], [201]]]);
   assert.deepEqual(calls.map(c => c.config.sources.map(s => s.fps)), [[60, 30], [25]]);
+  assert.deepEqual(calls.map(c => c.config.rallies), [[[60, 480], [660, 1080]], [[30, 240]]]);
   assert.deepEqual(progress.map(p => [p.index, p.total, p.duration]), [[1, 2, 20], [2, 2, 10]]);
   assert.deepEqual([...data.peaks.keys()], [1, 198, 2, 201, 202]);
   assert.equal(cache.has(2), false);
@@ -111,6 +112,7 @@ test("manual match reset without a side change splits tracking and accepts separ
   assert.deepEqual(data.matches.map(m => [m.start, m.end, m.players.length]), [[0, 15, 6], [15, 30, 4]]);
   assert.deepEqual(calls.map(c => c.config.sources.map(s => s.fps)), [[60, 30], [30, 25]]);
   assert.deepEqual(calls.map(c => c.config.switches), [[], [330]]);
+  assert.deepEqual(calls.map(c => c.config.rallies), [[[60, 480], [660, 900]], [[0, 90], [180, 390]]]);
   assert.equal(applyReview(plan, data).groups.length, 4);
 });
 

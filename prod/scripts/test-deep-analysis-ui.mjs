@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestServer } from "./ui-test-server.mjs";
-import { boxesAt, applyReview, modelData, missingBallTicks, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
+import { boxesAt, applyReview, modelData, missingBallTicks, reviewActions, withPlayerOverrides } from "../src/lib/on-device/replay.ts";
 import { ballPeaks } from "../src/lib/on-device/replay-ball.ts";
 import { decodeBatch } from "../src/lib/on-device/replay-pose.ts";
 import { placeMarkers } from "../src/designs/taste/replay-markers.ts";
@@ -166,11 +166,30 @@ test("player boxes can follow the full game, kept play or the corrected contact 
   assert.deepEqual(visible(2.4, "contact"), []);
   const pass = game.groups[0].events.find(e => e.a === "pass");
   assert.deepEqual(visible(2, "contact", withPlayerOverrides(game, { [pass.id]: "B" })), ["B"]);
+  assert.deepEqual(visible(2, "contact", reviewActions(game, { [pass.id]: "none" }).game), []);
   assert.deepEqual(visible(19, "always"), []);
   game.tracks[51 * 20] = 270;
   assert.ok(Math.abs(boxesAt(game, 5.05, "always")[0].left - 260) < .001);
   game.tracks[90 * 20] = 350;
   assert.equal(boxesAt(game, 8.94, "always")[0].left, 250);
+});
+
+test("action edits rebuild statistics without mutating the original stream", () => {
+  const plan = reviewedPlan(review());
+  const initial = fixture(plan, new Map(), [[300,"C","pass"], [315,"D","block"], [330,"C","attack"]]);
+  const [, pass, block, attack] = initial.groups[1].events;
+  const edits = { [pass.id]: "set", [block.id]: "none" };
+  const corrected = reviewActions(withPlayerOverrides(initial, { [pass.id]: "A" }), edits);
+  const summary = summarize(corrected.game);
+  assert.equal(summary.statSets[0].event.p, "A");
+  assert.equal(summary.statSets[0].attack, attack);
+  assert.equal(summary.events.includes(block), false);
+  assert.equal(corrected.rows[1][2].dismissed, true);
+  assert.equal(corrected.rows[1][2].original, block);
+  assert.equal(pass.a, "pass");
+  assert.deepEqual(reviewActions(initial).game.groups, initial.groups);
+  assert.equal(reviewActions(initial, { [pass.id]: "freeball" }).game.groups[1].events[1].a, "freeball");
+  assert.equal(reviewActions(initial, { [pass.id]: "invalid" }).game.groups[1].events[1].a, "pass");
 });
 
 test("action corrections follow the source contact and respect reviewed serving sides after switches", () => {

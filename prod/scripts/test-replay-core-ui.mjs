@@ -5,19 +5,23 @@ import { compareIdentities } from "./replay-parity.mjs";
 
 const server = await createTestServer();
 const load = (name) => server.ssrLoadModule("/src/lib/on-device/replay-core/" + name + ".ts");
-const { assign, recoverTracks } = await load("identity");
-const { automaticRoster } = await load("roster");
+const { assign, recoverTracks, trackingGrid } = await load("identity");
+const { playerViews } = await load("templates");
+const { motionCost, selectPaths, dropExcursions } = await load("occlusion");
+const { filterBackground, sampleBackground } = await load("background");
+const { rosterAdjustment } = await load("appearance");
+const { automaticRoster, farView, prepareSixes, rosterSize } = await load("roster");
 const { trajectories } = await load("trajectory");
 const { Samples, Grid, range, round } = await load("grid");
 const { contactAudio } = await load("audio");
 const { sequence } = await load("sequence");
-const { retime } = await load("finish");
+const { retime, visibleSetter } = await load("finish");
 const { team } = await load("features");
 const { sixes } = await load("rotation");
 await server.close();
 
-function observations(size, n = 70) {
-  const samples = new Samples({ count: n * 3, fps: 30 });
+function observations(size, n = 70, fps = 30) {
+  const samples = new Samples({ count: n * fps / 10, fps });
   samples.detections = range(n).map(t => range(size * 2).map(i => {
     const near = (i < size) !== (t >= n / 2);
     const left = 150 + i % size * 100;
@@ -55,6 +59,80 @@ test("a manual count still uses Replay poses and refuses missing lineup evidence
   const samples = observations(4);
   for (const frame of samples.detections.slice(10)) frame.splice(6);
   assert.equal(automaticRoster(samples, options).players.length, 8);
+});
+
+test("a walk across the net before play cannot seed the teams, even at higher confidence", () => {
+  const samples = observations(4, 70, 60);
+  for (const frame of samples.detections.slice(0, 10)) {
+    [frame[1].appearance, frame[5].appearance] = [frame[5].appearance, frame[1].appearance];
+    for (const d of frame) d.box[4] = .99;
+  }
+  const options = { count: 420, fps: 60, switches: [210], teamSize: 4 };
+  const seed = rallies => automaticRoster(samples, { ...options, rallies }).anchors[0][0];
+  assert.equal(seed([]), 0);
+  assert.equal(seed([[60, 150], [252, 360]]), 60);
+  assert.equal(seed([[210, 216]]), 210);
+  // No complete in-play group, even with relaxed support.
+  for (const frame of samples.detections.slice(10, 25)) frame.pop();
+  assert.equal(seed([[60, 150]]), 0);
+});
+
+test("independent lineups overrule a crossed pair during a rally and respect side switches", () => {
+  const samples = observations(2, 100);
+  const options = { count: 300, fps: 30, switches: [150], teamSize: 2,
+    rallies: [[0, 30], [90, 120], [165, 210], [240, 285]] };
+  for (const frame of samples.detections.slice(0, 10)) {
+    [frame[0].appearance, frame[2].appearance] = [frame[2].appearance, frame[0].appearance];
+    for (const d of frame) d.box[4] = .99;
+  }
+  assert.equal(automaticRoster(samples, options).anchors[0][0], 90);
+  // A clean view between points can win when both teams corroborate it.
+  for (const d of samples.detections[42]) d.box[4] = 1;
+  assert.equal(automaticRoster(samples, options).anchors[0][0], 126);
+});
+
+test("partial lineups locate the extra sixes view before a complete roster exists", () => {
+  const rallies = [[0, 120], [150, 270], [300, 420]];
+  const samples = observations(6, 300);
+  const options = { count: 900, fps: 30, switches: [450], rallies };
+  assert.deepEqual(prepareSixes(samples, options), { roster: automaticRoster(samples, options) });
+  for (const frame of samples.detections) {
+    frame.pop();
+    frame[9].box[4] = .12;
+    frame[10].box[4] = .12;
+  }
+  assert.equal(rosterSize(samples, rallies), 6);
+  const crop = farView(samples, rallies);
+  assert.deepEqual(prepareSixes(samples, options), { farView: crop });
+  assert.equal(crop.w % 32, 0);
+  assert.ok(crop.x >= 0 && crop.y >= 0 && crop.x + crop.w <= 960 && crop.y + crop.w / 2 <= 540);
+  for (const frame of samples.detections.slice(150)) frame.length = 0;
+  assert.deepEqual(farView(samples, rallies), crop);
+  assert.throws(() => farView(observations(2), []), /far court/);
+});
+
+test("weak detections on a single crowded point cannot trigger a sixes pass", () => {
+  const samples = observations(4, 300);
+  for (const frame of samples.detections.slice(0, 40)) {
+    for (const { box } of observations(2, 2).detections[0]) {
+      box[4] = .1;
+      frame.push({ box });
+    }
+  }
+  assert.equal(rosterSize(samples, [[0, 120], [150, 270], [300, 420]]), 4);
+});
+
+test("moderate but persistent poses can complete a lineup during kept rallies", () => {
+  const rallies = [[0, 120], [150, 270], [300, 420]];
+  const samples = observations(4, 300);
+  for (const frame of samples.detections) {
+    frame[6].box[4] = .28;
+    frame[7].box[4] = .24;
+  }
+  const roster = automaticRoster(samples, { count: 900, fps: 30, switches: [450], rallies });
+  assert.equal(roster.players.length, 8);
+  assert.equal(roster.anchors[0][0], 0);
+  assert.equal(rosterSize(observations(3, 300), rallies), 3);
 });
 
 test("occluded fours need repeated clear lineups to override a typical count of six", () => {
@@ -108,6 +186,188 @@ function stream(g) {
     p: range(g.n).map(() => [0, 1].map(() => range(g.p).map((i) => +(i === 0)))),
   };
 }
+
+// Mirrors the lookalike and cut fixtures in analysis/tests/test_replay_occlusion.py.
+function lookalikes(p, references = 6) {
+  const g = grid(8, p, [], [[18, 21]]);
+  g.anchors.length = 0;
+  g.detections = range(g.n).map(t => range(p).map(i => {
+    const x = 95 + 65 * i;
+    const box = Float32Array.of(x, 200, x + 40, i < p / 2 ? 365 : 280, .95);
+    if (t < references) g.anchors.push([t, i, [...box.slice(0, 4)]]);
+    const marks = new Float32Array(91);
+    for (let j = 0; j < 7; j++) marks[j * 13 + (t === 7 && i < 2 ? 1 - i : i)] = 2;
+    const appearance = new Float32Array(128);
+    appearance[0] = 1;
+    return { box, marks, appearance, crop: new Uint8Array(1536).fill(110), pose: new Float32Array(51).fill(1) };
+  }));
+  return g;
+}
+
+test("identical shirts after a cut use the roster patches in beach, fours and both sixes views", () => {
+  for (const p of [4, 8, 12]) {
+    const g = lookalikes(p);
+    const views = playerViews(g, trackingGrid(g));
+    assert.equal(views.length, p === 12 ? 2 : 1);
+    for (const { ids } of views) {
+      for (let t = 0; t < 6; t++) assert.deepEqual([...ids[t]], range(p));
+      assert.ok(ids[6].every(i => i === -1));
+      assert.deepEqual([...ids[7].slice(0, 2)], [1, 0]);
+      assert.equal(new Set(ids[7]).size, p);
+      assert.ok(recoverTracks(g, ids).slice(6 * p * 5, 7 * p * 5).every(v => v === 0));
+    }
+  }
+});
+
+test("one sparse player disables the appearance adjustment for just that side", () => {
+  const g = lookalikes(4, 5), tr = trackingGrid(g);
+  const refs = tr.examples.filter(({ t, i }) => t !== 4 || i !== 3);
+  const marks = Float32Array.from(g.detections.flatMap(row => row.flatMap(d => [...d.marks])));
+  const adjusted = rosterAdjustment(g, tr, refs, () => marks);
+  assert.ok(adjusted[7 * 16 + 1] < adjusted[7 * 16]);
+  assert.ok(adjusted.every((v, j) => j % 4 < 2 || v === 0));
+  assert.ok(adjusted.slice(6 * 16, 7 * 16).every(v => v === 0));
+  assert.equal(rosterAdjustment(g, tr, refs.filter(r => r.t < 4), () => assert.fail()), undefined);
+});
+
+test("shirt evidence rejects a confident histogram mismatch without relabeling a teammate", () => {
+  const samples = observations(2, 120);
+  for (const [t, frame] of samples.detections.entries())
+    frame.forEach((d, i) => {
+      d.pose = new Float32Array(51).fill(1);
+      d.marks = new Float32Array(91);
+      // The original seed is at tick zero. After the cut the same box
+      // histogram recurs on a shirt that matches the other teammate.
+      d.marks[16] = d.marks[29] = t >= 60 && i === 0 ? 1 : i;
+    });
+  const roster = automaticRoster(samples, { count: 360, fps: 30, teamSize: 2, switches: [180] });
+  assert.ok(roster.anchors.some(([f, id]) => f >= 180 && id === "B"));
+  assert.ok(roster.anchors.some(([f, id]) => f < 180 && id === "A"));
+  assert.ok(!roster.anchors.some(([f, id]) => f >= 180 && id === "A"));
+});
+
+test("brief glimpses of scenery count only when separated in time", () => {
+  const g = grid(801);
+  const weak = { box: Float32Array.of(100, 200, 140, 300, .05), background: new Uint8Array(384).fill(91) };
+  g.detections = range(g.n).map(() => []);
+  for (const t of [0, 310, 320, 330, 340]) g.detections[t] = [weak];
+  const run = () => filterBackground(g, 1, new Uint8Array(g.n).fill(1), new Float32Array(g.n), []);
+  assert.equal(run()[0], 0);
+  for (const t of [420, 530, 640]) g.detections[t] = [weak];
+  assert.equal(run()[0], 1);
+});
+
+test("recurring weak scenery is removed before pooling, with protected anchors and bounded jitter", () => {
+  const g = grid(1201);
+  const crop = v => sampleBackground(new Uint8Array(1536).fill(v));
+  assert.equal(crop(0), undefined);
+  const weak = v => ({ box: Float32Array.of(100, 200, 140, 300, .18), background: crop(v) });
+  g.detections = range(g.n).map(() => []);
+  for (let t = 0; t <= 1200; t += 300) g.detections[t] = [weak(125), weak(t === 600 ? 225 : 125)];
+  for (let t = 601; t <= 603; t++) g.detections[t] = [weak(145)];
+  const valid = new Uint8Array(g.n * 2).fill(1);
+  const run = () => filterBackground(g, 2, valid, new Float32Array(valid.length), [{ k: 0 }]);
+  const filtered = run();
+  assert.equal(valid[0], 1);
+  assert.deepEqual([...valid.slice(1200, 1202)], [0, 1]);
+  assert.deepEqual([...filtered.slice(600, 604)], [1, 1, 1, 0]);
+  valid.fill(1);
+  g.segments = [[0, 600], [600, 1201]];
+  assert.ok(run().every(v => v === 0));
+});
+
+test("standing still penalizes weak and clipped boxes but keeps clear players available", () => {
+  const g = grid(61);
+  g.detections = range(g.n).map(() => [10, 200, 920].map((x, i) =>
+    ({ box: Float32Array.of(x, 200, x + 40, 300, i === 0 ? .38 : .95) })));
+  const valid = new Uint8Array(g.n * 3).fill(1), common = new Float32Array(valid.length);
+  filterBackground(g, 3, valid, common, []);
+  assert.deepEqual(common.slice(90, 93), Float32Array.of(.18, 0, .18));
+  assert.ok(valid.every(v => v === 1));
+});
+
+test("a brief round trip to a distant teammate is dropped without moving anchors or crossing cuts", () => {
+  const g = grid(8);
+  const tr = { width: 1, x: [0, 3, 210, 218, 20, 22, 400, 401], y: range(8),
+    h: range(8).fill(100), examples: [] };
+  const run = () => dropExcursions(g, tr, range(8).map(() => Int32Array.of(0, -1, -1, -1))).map(r => r[0]);
+  assert.deepEqual(run(), [0, 0, -1, -1, 0, 0, 0, 0]);
+  tr.examples.push({ i: 0, t: 2 });
+  assert.deepEqual(run(), range(8).fill(0));
+  tr.examples.length = 0;
+  g.segments = [[0, 3], [3, 8]];
+  assert.deepEqual(run(), range(8).fill(0));
+});
+
+test("a missing setter loses a close call only to a measured teammate winning the local vote", () => {
+  const g = grid(3);
+  const d = { p: [[ [.3, .7, 0, 0] ], [ [.54, .46, 0, 0] ], [ [.4, .6, 0, 0] ]] };
+  const ids = range(3).map(() => Int32Array.of(-1, 0, 1, 2));
+  const events = [{ t: 1, a: "set", i: 0 }];
+  const pick = () => visibleSetter(g, d, events, 0, ids).i;
+  assert.equal(pick(), 1);
+  events.push({ t: 2, a: "attack", i: 1 });
+  assert.equal(pick(), 0);
+  events.pop();
+  ids[0][0] = 3;
+  assert.equal(pick(), 0);
+  ids[0][0] = -1;
+  d.p[1][0] = [.7, .3, 0, 0];
+  assert.equal(pick(), 0);
+  d.p[1][0] = [.54, .46, 0, 0];
+  g.segments = [[0, 1], [1, 3]];
+  assert.equal(pick(), 0);
+});
+
+function motionFixture(g, x) {
+  const count = 2 * g.n;
+  g.detections = range(g.n).map(t => range(2).map(j => {
+    const left = x(t, j);
+    return { box: Float32Array.of(left, 200, left + 40, 300, .95) };
+  }));
+  return { width: 2, x: Float32Array.from(g.detections.flat(), d => d.box[0] + 20),
+    y: new Float32Array(count).fill(250), h: new Float32Array(count).fill(100),
+    valid: new Uint8Array(count).fill(1) };
+}
+
+test("motion decays through five seconds in both directions and stops at a cut", () => {
+  for (const reverse of [false, true]) {
+    const g = grid(54, 2);
+    const tick = t => reverse ? 53 - t : t;
+    const tr = motionFixture(g, (t, j) => tick(t) < 3 ? 100 + 12 * tick(t) : j ? 205 : 124);
+    const ids = range(g.n).map(t => Int32Array.of(tick(t) < 3 ? 0 : -1, -1));
+    const cost = new Float32Array(g.n * 4);
+    cost[tick(4) * 4] = -2;
+    const scores = motionCost(g, tr, cost, ids);
+    assert.equal(scores[tick(4) * 4], -2);
+    assert.ok(scores[tick(15) * 4 + 2] < scores[tick(15) * 4]);
+    assert.ok(scores[tick(52) * 4 + 2] < 0);
+    assert.equal(scores[tick(53) * 4 + 2], 0);
+    g.segments = [[0, 27], [27, 54]];
+    assert.equal(motionCost(g, tr, cost, ids)[tick(30) * 4 + 2], 0);
+  }
+});
+
+test("overlapping bodies cannot replace the last clear approach velocities", () => {
+  const g = grid(12, 2);
+  const tr = motionFixture(g, (t, j) => {
+    if (t < 3) return j ? 220 - t * 15 : 100 + t * 15;
+    return t === 11 ? [215, 106][j] : 157 + j;
+  });
+  const ids = range(12).map(t => t === 11 ? Int32Array.of(-1, -1) : Int32Array.of(0, 1));
+  const scores = motionCost(g, tr, new Float32Array(48), ids).slice(-4);
+  assert.ok(scores[0] < scores[2]);
+  assert.ok(scores[3] < scores[1]);
+});
+
+test("path selection accepts repairs and rejects new swaps as complete assignments", () => {
+  const g = grid(12, 2);
+  const tr = motionFixture(g, (_, j) => j ? 400 : 100);
+  const cost = new Float32Array(48).fill(.3);
+  const sane = range(12).map(() => Int32Array.of(0, 1));
+  const swap = (a, b) => sane.map((row, t) => t >= a && t < b ? Int32Array.of(1, 0) : row);
+  assert.deepEqual(selectPaths(g, tr, cost, swap(3, 6), swap(8, 10)), sane);
+});
 
 test("zero-support turns retain projected geometry at both boundaries", () => {
   const g = grid(20, 1);

@@ -29,6 +29,380 @@ python -m analysis.replay_inference --device cuda \
   --bundle "$BUNDLE" --video "$PROXY" --roster "$ROSTER" --output "$GPU_OUT"
 ~~~
 
+### Two-, four- and six-a-side occlusion experiments
+
+Use `--occlusion-window BEFORE AFTER` to try motion refinement in Lab.
+Specify two positive times in seconds on the 0.1 s grid. For example,
+`--occlusion-window 2.5 5` uses up to 2.5 s of past motion and 5 s of
+future motion. The four-a-side shortcut `--fours-occlusion` uses 2.5 s
+in both directions. The default decoder and the web
+Match Insights worker retain their existing behavior. The viewer reads
+saved tracks, so changing this option only affects newly generated results.
+
+Run both variants with the same device, release, proxy, audio, roster and
+observation cache. Use an empty private cache directory for each recording
+so the diagnostic command can identify its one observation file. Set
+`REPLAY_META` to the corresponding Lab metadata with `frames`, `fps` and
+`rallies` in source frames. For separate audio, add the same `--audio`
+argument to both inference commands.
+
+~~~sh
+python -m analysis.replay_inference --device "$DEVICE" --bundle "$BUNDLE" \
+  --video "$PROXY" --roster "$ROSTER" --cache "$CACHE" --output "$BASELINE"
+python -m analysis.replay_inference --device "$DEVICE" --bundle "$BUNDLE" \
+  --video "$PROXY" --roster "$ROSTER" --cache "$CACHE" --output "$MOTION" --occlusion-window 2.5 5
+python -m analysis.replay_tracking_eval --observations "$CACHE"/*.npz \
+  --roster "$ROSTER" --meta "$REPLAY_META" --bundle "$BUNDLE" --occlusion-window 2.5 5
+~~~
+
+The experimental tracker first penalizes recurring low-confidence or
+edge-clipped detections at nearly fixed positions and sizes. It checks
+at one-second intervals up to six seconds on either side, requiring six
+matches within the same uninterrupted period. Roster anchors take precedence.
+This helps prevent a box from locking onto a spectator or equipment.
+
+Use `--filter-background` to test a separate change to player identification.
+It works alone or with `--occlusion-window` in Replay inference. The tracking
+diagnostic applies this flag only to the motion run and keeps its reference
+unchanged. Existing results and runs without the flag keep the old matcher.
+
+The filter checks detections below 0.35 confidence before linking player
+crops. At least four other samples must have nearly identical box edges
+and pixels at the same location. The search checks every ten seconds from
+30 to 330 seconds in each direction, stopping at side changes and ignored
+spans. This longer search recognizes fixed scenery and never supplies
+positions for motion prediction. A confirmed match may also cover two
+adjacent ticks with tighter edge agreement as someone passes in front.
+Empty crops cannot vote. Matched roster boxes always remain eligible.
+On ticks where scenery was removed, the best and second-best available
+roster views contribute 90% and 10% of each player's appearance cost.
+With one view the matcher uses that view alone.
+
+Check the filtered and unfiltered runs on the same recording. In particular,
+review changed contacts, visible coverage and distant returns alongside
+large jumps. Removing a false box can expose a gap, and a real player
+repeatedly waiting in the same place can resemble scenery.
+
+The first assignment supplies provisional positions. Each direction estimates
+velocity from three clear, consecutive observations. Heavily overlapping or
+low-confidence boxes cannot update this estimate. The tracker limits changes
+in velocity, damps extrapolation and widens the search area until the
+corresponding horizon. Longer horizons also slow the decay of each direction's
+weight. It then solves the one-to-one assignment again. For each
+interval where the assignments differ, it compares appearance and movement
+costs, including movement across gaps up to the longer horizon. The tracker resets at court switches
+and ignored spans. The original five-missing-tick display interpolation limit
+still applies. Estimated positions never become pose or contact observations.
+
+For sixes, the release computes two assignments, one emphasizing legs and
+the other torso appearance. Each receives the same refinement independently,
+before the existing template fusion and cross-view gap repair. The diagnostic
+uses the trusted release's gap repair and evaluates the displayed primary
+track. Template maps affect contact scores only. Keep the same far-court
+pose pass for both runs. A sixes observation cache is roster-specific.
+
+The diagnostic reports counts for pooling across recordings.
+
+* **Jumps** count consecutive visible box centers moving over half their mean
+  box height in 0.1 seconds. **Swaps** count pairs of measured jumps ending
+  within a quarter height of each other's previous centers. **Distant returns**
+  use measured endpoints 2–25 ticks apart and allow a further quarter height
+  per missing tick. Compare visible and measured coverage alongside them.
+  These symptoms are scored inside inclusive Lab rally ranges, excluding ignored
+  time and transitions across rallies or side changes.
+* **Recovery** tests one-second artificial detector gaps on the same footage.
+  In each three-second rally block, the first twelve ticks must contain a
+  continuous, unambiguous path. Among eligible paths, hide the ten interior
+  detections of the player with the largest displacement relative to height.
+  Count same, changed and unassigned endpoint identities. The test favors
+  trackable players and cannot reproduce a merged detection. For a longer
+  challenge use `--gap-ticks 30` to hide 3 s on paths spanning 32 samples,
+  with one candidate per five-second block. Compare each length against
+  its own baseline because the eligible paths differ.
+* **Identity** holds out every third lineup time in three folds, across the
+  roster's valid times. Score an anchor only when another reference for that
+  player remains and exactly one detection overlaps the box at IoU above 0.5.
+  A missing assignment counts against accuracy. These sparse checks do not
+  provide frame-by-frame ground truth during occlusions.
+
+#### Paired results on the Lab four-a-side library
+
+This exploratory run covered 23 recordings (7.04 hours, 873 rallies).
+Both decoders used the supplied Lab rosters, the same selected Replay
+release, and identical verified 10 Hz CUDA observations from 960×540 proxies.
+Two proxies lacked audio and used matching silence in both passes. Replaying
+the baseline from cache reproduced the original events, tracks and ball
+peaks on all recordings. The diagnostic tracks matched the experimental
+decoder's saved output. On one full recording, the serial and compiled
+assignments also produced identical measured masks and boxes in both modes.
+
+| Pooled diagnostic | Default | Motion |
+| --- | ---: | ---: |
+| Large jumps | 1,075 / 640,307 | 702 / 640,966 |
+| Distant returns | 651 / 13,613 | 490 / 13,806 |
+| Reciprocal jumps (pairs) | 13 | 10 |
+| Visible player ticks | 89.47% | 89.54% |
+| Measured player ticks | 86.35% | 86.32% |
+| Same ID across an artificial gap | 2,718 / 2,833 | 2,732 / 2,833 |
+| Different ID across an artificial gap | 97 | 86 |
+| Unassigned gap endpoint | 18 | 15 |
+| Correct withheld lineup boxes | 2,217 / 2,313 | 2,216 / 2,313 |
+
+Large jumps fell by 34.7% overall, with fewer in 22 recordings and a tie
+in one. Excluding four recordings inspected during development left 706
+versus 497 jumps across 19 recordings. This was an exploratory comparison
+on the same library. It cannot establish the rate of identity switches
+during real occlusions. Of 4,926 rally contacts matched within 200 ms
+between the decoders, 47 changed player and none changed action. The
+baseline is only a reference for how often predictions changed.
+
+On one 8,685-tick recording, three alternating verified runs per mode with
+the same warm CUDA observation cache took a median 2.54 s for the default
+and 2.85 s for motion, including reading and writing the results. The
+tracking and feature stage took 1.21 s and 1.50 s respectively. A separate
+full motion run from the video took 41.41 s including model setup and cache
+creation. These are single-recording timings on an RTX 3080.
+
+For a visual check, sample one disagreement per eligible recording with
+NumPy's default generator (seed 725, ascending video index, randomize
+candidate order after each draw). Start after three consecutive matching
+measurements with no significant box overlap. Look for an overlap or a
+missing measurement followed within 0.2–1.5 seconds by two measured
+choices more than 0.4 baseline box heights apart. Keep the first such
+disagreement per starting tick and player. Of 112 candidates in 21 videos,
+the 21 sampled comparisons yielded 12 clear continuations favoring motion,
+two favoring the default and seven inconclusive or invalid starting tracks.
+This visual check used masked variant names and measures only disagreements.
+
+In Rally Replay, enable full-rally player boxes and compare the two groups.
+On `video-39`, rally 13 at 7:14.5, H keeps the original player through a
+crossing with motion enabled. On `video-45`, rally 43 at 18:17.2, the
+default follows G's dive and motion moves to the standing teammate.
+Keep the refinement opt-in pending more labeled crossings and dives.
+
+#### Window comparison on both formats
+
+This exploratory sweep used the same 23 fours recordings and all three
+available sixes recordings (121 rallies, 60.5 minutes). The baseline was
+the unmodified release pipeline on the same inputs. Each window reused
+the verified Replay observation cache for that video and backend. For
+sixes, CUDA ran the main FP16 models and the regular CPU batch pass
+supplied the far view. Assignment used the compiled CPU kernels at 10 Hz.
+The sweep reused appearance costs within each set of observations and
+roster anchors. It recomputed those costs after masking detections and
+for each held-out lineup fold. No network weights or rally boundaries
+changed. The same recordings informed the comparison and recommendations.
+
+**Six per side**
+
+| Past / future (s) | Jumps | Distant returns | Visible | Measured | 1 s same ID / 375 | 3 s same ID / 141 | Lineup correct / 454 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 911 | 579 | 86.74% | 82.89% | 331 | 117 | 386 |
+| 1 / 1 | 669 | 490 | 86.76% | 82.73% | 334 | 118 | 387 |
+| 2.5 / 2.5 | 600 | 404 | 86.92% | 82.75% | 333 | 118 | 386 |
+| 5 / 5 | 572 | 385 | 87.26% | 82.91% | 336 | 118 | 387 |
+| 8 / 8 | 580 | 399 | 87.38% | 83.04% | 336 | 118 | 389 |
+| 5 / 2.5 | 575 | 402 | 87.10% | 82.83% | 335 | 118 | 386 |
+| 2.5 / 5 | 599 | 394 | 87.11% | 82.85% | 336 | 118 | 388 |
+| 8 / 2.5 | 587 | 409 | 87.21% | 82.90% | 334 | 118 | 388 |
+| 2.5 / 8 | 597 | 402 | 87.24% | 82.92% | 337 | 118 | 389 |
+
+Five seconds on each side produced the fewest jumps and distant returns.
+Jumps fell on all three recordings (423 to 270, 323 to 185, 165 to 117).
+With 2.5 s before and 8 s after, the tracker recovered one more one-second
+gap and got two more withheld identities right than with 5 s on each side.
+All motion windows recovered just one additional three-second gap over
+the baseline. One recording already had perfect baseline recovery at both
+gap lengths. These counts provide limited evidence for choosing a horizon
+on identity accuracy alone.
+
+For the 5 s window, 909 contacts matched the baseline within 200 ms.
+Of these, 49 changed player and two changed action. The 2.5 / 8 s
+window changed 66 players and two actions among 911 matched contacts.
+Without contact labels, the direction of these changes is unknown.
+
+A separate visual check compared the original 2.5 / 2.5 s refinement to
+the baseline using the disagreement criteria above. Sample seven cases
+without replacement per game (reset seed 725 for each game, then shuffle
+the order of the two candidates independently). Among 21 samples, motion
+appeared to follow the original player in 10, the baseline in four, and
+seven were unclear. These are qualitative judgments on selected cases.
+For a fix, compare rally 5 of `video-11` at 1:56.3. For a regression,
+compare rally 15 of `video-02` at 8:11.5, where the track leaves the
+jumping player at the net. Both cases persist at 5 s in each direction.
+
+**Four per side**
+
+| Past / future (s) | Jumps | Distant returns | Visible | Measured | 1 s same ID / 2,833 | 3 s same ID / 1,271 | Lineup correct / 2,313 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 1,075 | 651 | 89.47% | 86.35% | 2,718 | 1,222 | 2,217 |
+| 1 / 1 | 789 | 561 | 89.49% | 86.31% | 2,722 | 1,222 | 2,216 |
+| 2.5 / 2.5 | 702 | 490 | 89.54% | 86.32% | 2,732 | 1,222 | 2,216 |
+| 5 / 5 | 655 | 460 | 89.58% | 86.33% | 2,735 | 1,225 | 2,217 |
+| 8 / 8 | 658 | 443 | 89.65% | 86.36% | 2,734 | 1,226 | 2,217 |
+| 5 / 2.5 | 675 | 475 | 89.56% | 86.32% | 2,733 | 1,222 | 2,216 |
+| 2.5 / 5 | 686 | 472 | 89.58% | 86.33% | 2,734 | 1,225 | 2,217 |
+| 8 / 2.5 | 665 | 470 | 89.60% | 86.34% | 2,733 | 1,225 | 2,217 |
+| 2.5 / 8 | 680 | 469 | 89.59% | 86.34% | 2,734 | 1,225 | 2,217 |
+
+Five seconds each way produced the fewest jumps on the pooled footage,
+39.1% below the default. Relative to 2.5 s each way, jumps fell on 13
+recordings, tied on seven and increased on three. Eight seconds each way
+had fewer distant returns and one more recovery on three-second gaps.
+The wider windows made little difference on withheld lineup boxes.
+
+**Verification and timing**
+
+On all three sixes recordings, decoding the original observations again
+reproduced the baseline events, tracks and ball peaks. The displayed
+boxes and measured masks matched the window sweep for each sixes variant
+included in Lab. On one full game, serial and compiled tracking matched
+on slot IDs and boxes for the baseline, 2.5 / 2.5 s and 8 / 2.5 s settings.
+The independent diagnostic CLI also matched the sweep on another full
+game with 2.5 / 8 s and one-second gaps.
+
+The fresh sixes runs took 565–1,495 s per video including the CPU far view,
+which dominated visual processing. On the 8,341-tick game, the cached
+decoder took 7.9 s for the baseline and 8.6 s with 5 s either way, using
+observations already in memory. Concurrent jobs and different video
+lengths make these workload timings unsuitable for ranking windows.
+
+#### Background filter with five seconds of motion in each direction
+
+This paired Lab check used 34 recordings (1,323 rallies) after excluding
+two beach recordings with unsuitable camera angles. It reused each recording's
+verified 10 Hz CUDA observations, roster, side schedule and rally ranges.
+All three columns use the same detections. The no-motion control uses the
+unrefined tracker on those inputs, including for beach where some archived
+reference boxes differ slightly from the replayed control.
+
+| Large jumps | No motion refinement | 5 s each way | 5 s each way with filter |
+| --- | ---: | ---: | ---: |
+| Fours (23 recordings) | 1,075 | 655 | 620 |
+| Sixes (3) | 911 | 572 | 572 |
+| Beach (8) | 102 | 69 | 69 |
+| Pooled | 2,088 | 1,296 | 1,261 |
+
+The entire incremental reduction came from the one recording used to develop
+the filter. Its jumps fell from 87 to 52. The other 33 recordings retained
+identical boxes and measurement masks. Across all recordings, visible coverage
+went from 89.681% to 89.668%, distant returns from 862 to 860 and reciprocal
+jumps stayed at 15. All 7,495 in-rally contacts matched within 200 ms with
+the same actions. Three player assignments changed.
+
+Both five-second runs matched 3,697 of 3,862 withheld lineup boxes and
+recovered the same identity across 4,080 of 4,242 one-second gaps and
+1,728 of 1,806 three-second gaps. The diagnostic reused control scores
+where even the full set of weak detections without cuts had no recurring
+matches. Withholding references or removing detections cannot create
+matches in that case. These checks show a specific equipment correction,
+with no measured gain in general occlusion recovery.
+
+#### Distinguishing teammates by appearance
+
+Add `--roster-appearance` to Replay inference for doubles, fours or sixes.
+The single tracker for doubles and fours uses the same recording-local
+classifier as the leg and torso views in sixes. The extra far-court
+detector stays exclusive to sixes. The earlier `--sixes-appearance` CLI
+spelling remains an alias. The comparison uses
+`--occlusion-window 5 5 --filter-background` in both runs.
+
+Generate the observations with appearance enabled. Doubles and fours
+need a separate cache entry containing body-part descriptors. Sixes
+always records them. Point the diagnostic at that specific cache file
+and use the same bundle, roster and metadata.
+
+~~~sh
+for gap in 10 30; do
+  python -m analysis.replay_tracking_eval --observations "$OBSERVATIONS" \
+    --roster "$ROSTER" --meta "$REPLAY_META" --bundle "$BUNDLE" \
+    --occlusion-window 5 5 --filter-background --roster-appearance --gap-ticks "$gap"
+done
+~~~
+
+Compare the `motion` and `appearance` entries. The classifier fits a
+regularized kernel ridge model to the supplied lineup examples using
+pose-aligned patches and clothing histograms pooled over visual links.
+It uses only same-tick reference matches outside ignored intervals, with
+at most 32 per player. An entire side keeps its original matching costs if
+any teammate has fewer than five usable examples. Predictions never become
+training labels. The release still handles gaps, contacts and template fusion.
+
+##### Sixes
+
+This was an exploratory comparison on the three Lab sixes recordings.
+One recording was used to choose the appearance weights. An initial run
+without the minimum example count increased jumps from 117 to 146 on a
+second recording. Adding the minimum brought that count to 115 but lost
+one correct withheld assignment relative to the previous tracker. The
+final results include both development recordings.
+
+| Diagnostic | Filtered 5 s each way | With appearance |
+| --- | ---: | ---: |
+| Correct withheld lineup boxes | 387 / 454 | 406 / 454 |
+| Similar shirt and recent overlap | 127 / 149 | 133 / 149 |
+| Same player after a simulated 1 s gap | 336 / 375 | 347 / 375 |
+| Same player after a simulated 3 s gap | 118 / 141 | 120 / 141 |
+| Large jumps | 572 / 121,301 | 488 / 121,133 |
+| Distant returns | 385 / 4,036 | 274 / 3,981 |
+| Visible player ticks | 87.26% | 87.07% |
+| Measured player ticks | 82.91% | 82.59% |
+
+Similar shirts have median center-torso colors within 25 levels RMS across
+BGR channels for two teammates at the same withheld tick. Recent overlap
+means another detection covers more than 30% of the smaller box at that
+tick or during the preceding 1.5 seconds along an unambiguous chain of
+overlapping detections. These are proxies for crowding and color similarity.
+The overlapping player need not be the similarly dressed teammate.
+
+There were 914 versus 904 in-rally contact predictions. Of 897 matched
+within 200 ms, 86 disagreed on the player and two on the action. These
+differences require review before promotion. Both runs reused the same
+verified 10 Hz CUDA observations. Cached inference including output took
+31.82 versus 34.04 seconds total, including 19.30 versus 21.01 seconds in
+the paired tracker. These are single-run timings excluding observation
+generation and cache loading. The serial and compiled paths produced
+identical events, tracks and ball peaks on the sparse-roster recording.
+
+##### Fours and beach doubles
+
+The same classifier and thresholds were applied to 23 fours and eight
+beach recordings. Each comparison used the filtered 5 s motion window
+in both directions. All eight beach rosters and 22 fours rosters had
+enough examples on both sides. One sparse fours roster fell back to the
+original costs on both sides and is included in the totals.
+
+| Diagnostic | Fours filtered | Fours appearance | Beach filtered | Beach appearance |
+| --- | ---: | ---: | ---: | ---: |
+| Correct withheld lineup boxes | 2,217 / 2,313 | 2,261 / 2,313 | 1,093 / 1,095 | 1,094 / 1,095 |
+| Similar shirt and recent overlap | 617 / 642 | 628 / 642 | 49 / 49 | 49 / 49 |
+| Same player after a simulated 1 s gap | 2,735 / 2,833 | 2,772 / 2,833 | 1,009 / 1,034 | 1,020 / 1,034 |
+| Same player after a simulated 3 s gap | 1,225 / 1,271 | 1,249 / 1,271 | 385 / 394 | 390 / 394 |
+| Large jumps | 620 / 641,073 | 414 / 639,293 | 69 / 128,389 | 76 / 128,457 |
+| Distant returns | 458 / 13,931 | 289 / 13,537 | 17 / 1,801 | 15 / 1,759 |
+| Visible player ticks | 89.56% | 89.30% | 92.65% | 92.69% |
+| Measured player ticks | 86.30% | 86.11% | 90.33% | 90.45% |
+
+Fours had fewer large jumps on 19 recordings, more on three and the
+same count on one. Beach had fewer on three, more on four and the same
+count on one. In fours, 188 of 4,916 in-rally contacts matched within
+200 ms changed player and four changed action. On beach, one of 1,646
+matched contacts changed both. These are disagreements for review.
+The withheld examples score identity directly, while simulated gaps
+test consistency and large jumps can include genuine movement.
+
+The comparison reused verified 10 Hz CUDA detections, poses, motion,
+audio and ball observations. Body-part descriptors were extracted from
+the same proxy frames and pose slots. A fresh CUDA beach run took
+36.68 s including model setup and cache creation, with 24.08 s in
+visual inference and 2.92 s in tracking and feature assembly. It
+reproduced the cached events, tracks and ball peaks exactly. Serial and
+compiled tracking also produced identical outputs on one recording
+of each format. Batch timings overlapped other work, so they do not
+isolate the classifier's runtime cost.
+
+### Runtime dependencies
+
 The CPU path uses the bundle's NumPy, SciPy, OpenCV, ONNX Runtime and
 FFmpeg dependencies. For the measured CPU optimization install the optional
 `onnx` package on x86-64. The runner uses a temporary directory to inspect
@@ -124,7 +498,7 @@ and viewer packaging outside this measurement.
 
 Add `--cache "$PRIVATE_CACHE"` on both runs to store observations on the first
 run and reuse them on the second. The four-player benchmark used roughly
-17 KiB per tick. More detections and sixes landmark descriptors increase
+17 KiB per tick. More detections and pose-aligned descriptors increase
 that size. The cache contains sensitive
 video-derived data including player crops. Use a private local directory.
 It is safe to discard these files when finished.

@@ -1,17 +1,17 @@
 import type * as Ort from "onnxruntime-web";
 import { loadCv } from "./worker-cv";
 import { Grid, Samples, rank, type Cv, type Model } from "./replay-core/grid";
-import { automaticRoster } from "./replay-core/roster";
+import { automaticRoster, prepareSixes, rosterSize } from "./replay-core/roster";
 import type { ReplayConfig } from "./replay-inference";
 import { contactAudio } from "./replay-core/audio";
 import { observe, serialPose } from "./replay-core/visual";
-import { identify, recoverTracks, trackingGrid } from "./replay-core/identity";
+import { recoverTracks, trackingGrid } from "./replay-core/identity";
 import { maps } from "./replay-core/maps";
 import { prepareMotion, features, team } from "./replay-core/features";
 import { verifyEvents } from "./replay-core/verify";
 import { bodyMotion, receiveRoles } from "./replay-core/body";
 import { sixes } from "./replay-core/rotation";
-import { sixViews } from "./replay-core/templates";
+import { playerViews } from "./replay-core/templates";
 import { passes, retime } from "./replay-core/finish";
 import { ballPeaks } from "./replay-ball";
 import { decodeBatch, half } from "./replay-pose";
@@ -96,7 +96,7 @@ async function init(
   fp32 = !!adapter && (config.forceFp32 || !adapter.features.has("shader-f16"));
   if (provider === "webgpu") ort.env.webgpu.adapter = adapter as unknown as typeof ort.env.webgpu.adapter;
   webgpu = provider === "webgpu";
-  const batched = provider === "webgpu" && config.roster?.players.length !== 12 && !config.serial;
+  const batched = provider === "webgpu" && !config.farView && config.roster?.players.length !== 12 && !config.serial;
   batch = batched ? (fp32 ? 2 : batchSize) : 1;
   const [files, vision] = await Promise.all([
     Promise.all(Object.values(assets).map((asset) => verifiedAsset(base + asset.name, asset))),
@@ -185,11 +185,12 @@ type Batch = { i: number; frames: Uint8Array[]; small: (Uint8Array | undefined)[
 let submissions = Promise.resolve();
 async function submitBatch({ i, frames, small, indices }: Batch) {
   function observeBatch(rows: Float32Array, start: number) {
-    frames.forEach((frame, j) => observe(cv, samples, i + j, frame, rows.subarray(j * 1120, (j + 1) * 1120)));
+    frames.forEach((frame, j) =>
+      observe(cv, samples, i + j, frame, rows.subarray(j * 1120, (j + 1) * 1120), settings.teamSize, !!settings.farView));
     timings.postprocessMs = (timings.postprocessMs ?? 0) + performance.now() - start;
   }
   if (!pipeline) {
-    const rows = await serialPose(cv, frames[0], samples, single);
+    const rows = await serialPose(cv, frames[0], samples, single, settings.farView);
     observeBatch(rows, performance.now());
     gpuOperation = gpuBall;
     postMessage({ i, ...await (await submitBall(i, small, indices)).ready });
@@ -225,20 +226,22 @@ self.onmessage = async ({ data }) => {
       submissions = submissions.then(() => submitBatch(data)).catch(batchFailed);
     } else {
       const beforeRoster = performance.now();
-      const roster = settings.roster ?? automaticRoster(samples, settings);
-      timings.rosterMs = performance.now() - beforeRoster;
-      // Replay's third (far court) view needs real anchor geometry up front.
-      if (!settings.roster && roster.players.length === 12) {
-        postMessage({ sixesRoster: roster, timings, audio }, { transfer: [audio.buffer] });
+      const teamSize = settings.roster ? settings.roster.players.length / 2 :
+        settings.teamSize ?? rosterSize(samples, settings.rallies);
+      if (!settings.roster && !settings.farView && teamSize === 6) {
+        const sixesSetup = prepareSixes(samples, settings);
+        timings.rosterMs = performance.now() - beforeRoster;
+        postMessage({ sixesSetup, timings, audio }, { transfer: [audio.buffer] });
         return;
       }
+      const roster = settings.roster ?? automaticRoster(samples, { ...settings, teamSize });
+      timings.rosterMs = performance.now() - beforeRoster;
       const grid = samples instanceof Grid ? samples : new Grid({ ...settings, roster }, samples);
       progress("identity");
       const start = performance.now(),
         tracking = trackingGrid(grid);
       progress("identity", 1 / 3);
-      const views =
-        grid.p === 12 ? sixViews(grid, tracking) : [{ ids: identify(grid, tracking, tracking.cost) }];
+      const views = playerViews(grid, tracking);
       progress("identity", 2 / 3);
       const ids = views[0].ids,
         tracks = recoverTracks(grid, ids);

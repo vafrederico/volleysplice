@@ -1,7 +1,8 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ReadyDesignReview } from "../useDesignReview";
 import type { Prototype } from "./index";
-import { applyReview, playersAt, playerSide, withPlayerOverrides, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
+import { applyReview, editableActions, playersAt, playerSide, reviewActions, withPlayerOverrides,
+  type ActionEdit, type ActionRow, type BoxVisibility, type Contact, type ReplayData } from "@/lib/on-device/replay";
 import { readReplay, updateReplay } from "@/lib/project-store";
 import { trackingVersion } from "@/lib/on-device/tracking-cache";
 import { actionLabel, clock, hasPendingReview, playerName, reviewedPlan, statisticsScopes, summarize, type Names } from "./replay-model";
@@ -16,7 +17,7 @@ import { ReplayStats } from "./ReplayStats";
 import { playerDirectory } from "./replay-names";
 import "./deep-analysis.css";
 
-type Overrides = { runId: string; players: Record<string, string> };
+type Overrides = { runId: string; players: Record<string, string>; actions?: Record<string, ActionEdit> };
 const defaults = { boxes: true, ball: true, traces: false, boxVisibility: "play" as BoxVisibility,
   wholeGameTraces: false, side: "", setter: "", attacker: "" };
 
@@ -84,8 +85,12 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
   // Previously saved results have no run ID. New runs can reuse the same
   // settings while producing different contact indices.
   const runId = saved?.runId ?? saved?.key;
-  const game = useMemo(() => reviewed && summarize(overrides && overrides.runId === runId
-    ? withPlayerOverrides(reviewed, overrides.players) : reviewed), [reviewed, overrides, runId]);
+  const corrected = useMemo(() => {
+    if (!reviewed) return;
+    const edits = overrides?.runId === runId ? overrides : undefined;
+    return reviewActions(edits ? withPlayerOverrides(reviewed, edits.players) : reviewed, edits?.actions);
+  }, [reviewed, overrides, runId]);
+  const game = useMemo(() => corrected && summarize(corrected.game), [corrected]);
   const directory = useMemo(() => playerDirectory(game, scopes, names), [game, scopes, names]);
   const identities = useMemo(() => directory.identities(), [directory]);
   // A rename can split or combine previously selected trace filters.
@@ -97,19 +102,25 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     });
   }, [identities]);
 
-  const correctPlayer = useCallback((event: Contact, player: string) => {
+  const correct = useCallback((change: (current: Overrides) => Overrides) => {
     if (!runId) return;
-    const original = event.originalPlayer ?? event.p;
-    const edit = (previous?: Overrides): Overrides => {
-      const players = previous?.runId === runId ? { ...previous.players } : {};
-      if (player === original) delete players[event.id];
-      else players[event.id] = player;
-      return { runId, players };
-    };
+    const edit = (previous?: Overrides) => change(previous?.runId === runId ? previous : { runId, players: {} });
     setOverrides(edit);
     if (instance) void updateReplay<Overrides>(instance, "actionPlayers", edit)
-      .catch(() => setError("Player corrections could not be saved on this device."));
+      .catch(() => setError("Contact corrections could not be saved on this device."));
   }, [instance, runId]);
+  const correctPlayer = useCallback((event: Contact, player: string) => correct(previous => {
+    const players = { ...previous.players };
+    if (player === (event.originalPlayer ?? event.p)) delete players[event.id];
+    else players[event.id] = player;
+    return { ...previous, players };
+  }), [correct]);
+  const correctAction = useCallback((event: Contact, action?: ActionEdit) => correct(previous => {
+    const actions = { ...previous.actions };
+    if (!action || action === event.a) delete actions[event.id];
+    else actions[event.id] = action;
+    return { ...previous, actions };
+  }), [correct]);
 
   function run() {
     if (!plan || !file || busy || loading) return;
@@ -121,9 +132,8 @@ function useAnalysis(state: Prototype, review: ReadyDesignReview) {
     if (instance) void updateReplay<Names>(instance, "names", previous => ({ ...previous, [id]: value }))
       .catch(() => setError("Player names could not be saved on this device."));
   }
-  return { plan, game, size, setSize, sizes, setSizes, timingKey, names, rename, correctPlayer, options, setOptions, error: error || entry?.error, busy, run, loading,
+  return { plan, game, rows: corrected?.rows, size, setSize, sizes, setSizes, timingKey, names, rename, correctPlayer, correctAction, options, setOptions, error: error || entry?.error, busy, run, loading,
     directory, identities, scopes, scope, setScope, pendingReview: !plan && hasPendingReview(state),
-    legacyRoster: !!game && !game.matches && !saved?.data.inference?.rosterSource,
     connected: !!file, stale: !!saved && !game, cancel: () => jobs.cancel(jobId),
     seek: (event: Contact, lead = 0) => {
       state.setFinalPreview(false);
@@ -140,33 +150,61 @@ export function AnalysisProvider({ state, review, children }: { state: Prototype
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
-const ActionPlayer = memo(function ActionPlayer({ event, players, sides, names, correctPlayer }: {
+function UndoChange({ label, undo }: { label: string; undo: () => void }) {
+  return <button type="button" className="da-action-undo" title={label} aria-label={label} onClick={undo}>
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 2 2 6l4 4M2 6h8a4 4 0 0 1 0 8H8" />
+    </svg>
+  </button>;
+}
+
+function DropdownArrow() {
+  return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+    <path d="m3 6 5 5 5-5" />
+  </svg>;
+}
+
+const ActionType = memo(function ActionType({ original, event, dismissed, correctAction }:
+  ActionRow & Pick<Analysis, "correctAction">) {
+  const changed = dismissed || original.a !== event.a;
+  const label = dismissed ? "No contact" : actionLabel[event.a];
+  const time = clock(event.f);
+  return <>
+    <label className="da-action-choice da-action-type">
+      <span aria-hidden="true">{label}</span><DropdownArrow />
+      <select aria-label={"Action at " + time} value={dismissed ? "none" : event.a}
+        onChange={e => correctAction(original, editableActions.find(a => a === e.target.value))}>
+        {(original.a === "serve" || original.a === "block") &&
+          <option value={original.a}>{actionLabel[original.a]} (original)</option>}
+        {editableActions.map(a => <option key={a} value={a}>{a === "none" ? "No contact" : actionLabel[a]}</option>)}
+      </select>
+    </label>
+    {changed && <UndoChange label={"Undo action change at " + time + " — restore " + actionLabel[original.a]}
+      undo={() => correctAction(original)} />}
+  </>;
+});
+
+const ActionPlayer = memo(function ActionPlayer({ event, serve, players, sides, names, correctPlayer }: {
   event: Contact;
+  serve: boolean;
 } & Pick<ReplayData, "players" | "sides"> & Pick<Analysis, "names" | "correctPlayer">) {
   const original = event.originalPlayer ?? event.p;
   const action = actionLabel[event.a] + " at " + clock(event.f);
   const restore = "Undo player change for " + action + " — restore " + playerName(names, original);
   return <>
-    <label className="da-action-player">
+    <label className="da-action-choice da-action-player">
       <b aria-hidden="true">{playerName(names, event.p)}</b>
-      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-        <path d="m3 6 5 5 5-5" />
-      </svg>
+      <DropdownArrow />
       <select aria-label={"Player for " + action} value={event.p} onChange={e => correctPlayer(event, e.target.value)}>
         {original.startsWith("?") && <option value={original}>Unknown</option>}
         {players.map(p => <option key={p} value={p}
-          disabled={event.a === "serve" && playerSide(sides, p, event.f) !== event.side}>
+          disabled={serve && playerSide(sides, p, event.f) !== event.side}>
           {playerName(names, p)}{playerName(names, p) !== p && " (" + p + ")"}
         </option>)}
       </select>
     </label>
-    {event.originalPlayer && <button type="button" className="da-action-undo" title={restore} aria-label={restore}
-      onClick={() => correctPlayer(event, original)}>
-      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M6 2 2 6l4 4M2 6h8a4 4 0 0 1 0 8H8" />
-      </svg>
-    </button>}
+    {event.originalPlayer && <UndoChange label={restore} undo={() => correctPlayer(event, original)} />}
   </>;
 });
 
@@ -186,16 +224,20 @@ function Actions({ analysis, seek }: { analysis: Analysis; seek: Analysis["seek"
   return <section aria-label="Actions">
     <strong>Actions · {events.length}</strong>
     <div ref={list} className="da-actions">
-      {!events.length && <p>No contacts detected in the kept rallies.</p>}
+      {!analysis.rows!.some(rows => rows.length) && <p>No contacts detected in the kept rallies.</p>}
       {game!.groups.map((group, i) => <div key={i}>
         <small>Rally {i + 1} · {clock(group.start)}{group.replayed && " · Replay"}</small>
-        {group.events.map(e => <div className="da-action-row" key={e.id} aria-current={events[active] === e || undefined}
-          data-side={e.side}>
-          <button type="button" className="da-action-seek" onClick={() => seek(e)}>
-            <time>{clock(e.f)}</time><span>{actionLabel[e.a]}</span>
+        {analysis.rows![i].map(({ original, event: e, dismissed }) => <div className="da-action-row" key={e.id}
+          aria-current={events[active] === e || undefined} data-side={e.side} data-dismissed={dismissed || undefined}>
+          <button type="button" className="da-action-seek" onClick={() => seek(e)} aria-label={"Seek to " + clock(e.f)}>
+            <time>{clock(e.f)}</time>
           </button>
-          <ActionPlayer event={e} names={directory.at(e.f).names} players={playersAt(game!, e.f)} sides={game!.sides} correctPlayer={analysis.correctPlayer} />
-          <span>{e.side}</span>
+          <ActionType original={original} event={e} dismissed={dismissed} correctAction={analysis.correctAction} />
+          {!dismissed && <>
+            <ActionPlayer event={e} serve={original.a === "serve"} names={directory.at(e.f).names}
+              players={playersAt(game!, e.f)} sides={game!.sides} correctPlayer={analysis.correctPlayer} />
+            <span>{e.side}</span>
+          </>}
         </div>)}
       </div>)}
     </div>
@@ -338,13 +380,6 @@ export function MatchInsights({ onSeek }: { onSeek?: () => void }) {
         </label>)}
       </div>}
       {loading ? <p role="status">Checking for saved insights…</p> : game ? <>
-        {analysis.legacyRoster && <>
-          <p role="status">{connected
-            ? "Saved with older tracking. Updating resets action corrections and may change player letters. Check your saved names afterward."
-            : "Reconnect the source video to update player tracking."}</p>
-          {connected && estimate}
-          <button type="button" disabled={!connected} onClick={run}>Update player tracking</button>
-        </>}
         {game.matches ? <p>{game.matches.map(m => "Match " + m.number + " · " + m.players.length / 2 + " per team").join(" / ")}</p> :
         <p>{analysis.size ? "Selected" : "Detected"} {game.players.length / 2} players per team ({game.players.length} total).
           {connected && " Change Players per team above to correct the count."}</p>}

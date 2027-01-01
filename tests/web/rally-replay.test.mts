@@ -4,9 +4,82 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attackOutcomes, courtSide, passOutcomes, passStats, percentage, serveOutcomes, serveStats } from "../../analysis/contact_viewer/court.mjs";
+import { attackOutcomes, courtSide, eventDisagreements, passOutcomes, passStats, percentage, readRoster, rosterKey, serveOutcomes, serveStats, trackingDifferences } from "../../analysis/contact_viewer/court.mjs";
 import { replayResponse } from "../../lib/server/rally-replay.mjs";
 
+test("event comparisons distinguish changed players, changed actions and one-sided contacts", () => {
+  const event = (f: number, p: string, a = "pass", number = 1) => ({f, p, a, group: {number}});
+  const a = [event(10,"A"), event(20,"B"), event(30,"C"), event(40,"D"), event(50,"E"), event(60,"F")];
+  const b = [event(11,"A"), event(23,"C"), event(30,"D","set"), event(44,"E"), event(50,"F","pass",2)];
+  assert.deepEqual(eventDisagreements(a,b,30), [
+    {frame: 23, a: a[1], b: b[1]},
+    {frame: 30, a: a[2], b: b[2]},
+    {frame: 40, a: a[3], b: null},
+    {frame: 44, a: null, b: b[3]},
+    {frame: 50, a: a[4], b: null},
+    {frame: 50, a: null, b: b[4]},
+    {frame: 60, a: a[5], b: null},
+  ]);
+  assert.equal(eventDisagreements(a,b,60).length,6);
+  assert.deepEqual(eventDisagreements(a,[],30), a.map(e=>({frame:e.f,a:e,b:null})));
+  assert.deepEqual(eventDisagreements([],b,30), b.map(e=>({frame:e.f,a:null,b:e})));
+});
+
+test("contact matching uses each prediction once and resolves simultaneous blocks by player", () => {
+  const block = (f: number, p: string) => ({f, p, a: "block", group: {number: 1}});
+  const a = [block(5,"A"), block(5,"B"), block(12,"D"), block(14,"E")];
+  const b = [block(5,"B"), block(5,"C"), block(14,"E")];
+  assert.deepEqual(eventDisagreements(a,b,30), [
+    {frame: 5, a: a[0], b: b[1]},
+    {frame: 12, a: a[2], b: null},
+  ]);
+  assert.deepEqual(eventDisagreements(a,a,30), []);
+});
+
+test("player names belong to one video and tracking version, independent of display order", () => {
+  const clip = {id: "video-01", groupId: "cuts-original", name: "First", frames: 90, comparisonKey: 1};
+  const moved = {...clip, name: "New label", comparisonKey: 3};
+  assert.equal(rosterKey(clip), rosterKey(moved));
+  assert.notEqual(rosterKey(clip), rosterKey({...clip, groupId: "cuts-other"}));
+  assert.notEqual(rosterKey(clip), rosterKey({...clip, id: "video-02"}));
+  assert.notEqual(rosterKey(clip), rosterKey({...clip, model: "new"}));
+});
+
+test("saved names tolerate invalid storage and only label players in the current roster", () => {
+  const players = ["A", "B", "C", "D"];
+  assert.equal(readRoster(null, players).size, 0);
+  assert.equal(readRoster("broken", players).size, 0);
+  const raw = JSON.stringify({A: "  Alice  ", B: " ", C: false, D: "x".repeat(40), E: "Unknown"});
+  assert.deepEqual([...readRoster(raw, players)], [["A", "Alice"], ["D", "x".repeat(32)]]);
+});
+
+test("comparison groups consecutive differences by player and ignores cuts and gaps", () => {
+  const box = (x: number) => [x, 0, x + 4, 20];
+  const game = (xs: (number | null)[], reversed = false) => ({
+    fps: 30, frames: 30, rallies: [[0, 12], [18, 27]],
+    tracks: {
+      players: reversed ? ["B", "A"] : ["A", "B"], step: 3,
+      samples: xs.map(x => {
+        const row = [x === null ? null : box(x), box(40)];
+        return reversed ? row.reverse() : row;
+      }),
+    },
+  });
+  const a = game([0, 10, 30, 30, 30, 0, 0, null, null, 60]);
+  const b = game([0, 10, 10, 10, 10, 90, 10, 10, 10, 10], true);
+  assert.deepEqual(trackingDifferences(a, b), [
+    {frame: 6, player: "A", kind: "jumpA"},
+    {frame: 9, player: "A", kind: "position"},
+    {frame: 21, player: "A", kind: "missingA"},
+    {frame: 27, player: "A", kind: "position"},
+  ]);
+  assert.deepEqual(trackingDifferences(b, a).map(d => d.kind), ["jumpB", "position", "missingB", "position"]);
+  assert.deepEqual(trackingDifferences(a, a), []);
+  for (const replacement of [{fps: 60}, {frames: 29}, {rallies: [[0, 29]]},
+    {tracks: {...b.tracks, players: ["A", "C"]}}, {tracks: {...b.tracks, step: 6}}]) {
+    assert.throws(() => trackingDifferences(a, {...b, ...replacement}), /Incompatible/);
+  }
+});
 const sides = [[0, ["A", "C"]], [100, ["B", "D"]]];
 
 test("traces follow the setter across court changes, including the switch frame", () => {
@@ -280,6 +353,16 @@ test("Cut games use a separate, confined catalog with on-demand checked predicti
   const clip = "cuts-test/video-01";
   assert.equal(entries[3].name, item.name);
   assert.equal(entries[3].dataUrl, "/editor-lab/replay/" + clip + "/data");
+  await save([group, {...group, id: "cuts-variant"},
+    {...group, id: "cuts-unrelated", videos: [{...item, media: "other.mp4"}]}]);
+  const paired = await (await get()).text();
+  const clips = JSON.parse(paired.match(/id="data"[^>]*>(.*?)<\/script>/s)![1]);
+  assert.equal(clips[0].comparisonKey, undefined);
+  assert.equal(typeof clips[3].comparisonKey, "number");
+  assert.equal(clips[3].comparisonKey, clips[4].comparisonKey);
+  assert.notEqual(clips[3].comparisonKey, clips[5].comparisonKey);
+  assert.doesNotMatch(paired, /movie\.mp4|other\.mp4/);
+  await save();
   const stream = await get(clip);
   assert.equal(stream.status, 206);
   assert.equal(await stream.text(), "bcd");
@@ -290,6 +373,49 @@ test("Cut games use a separate, confined catalog with on-demand checked predicti
   assert.deepEqual(data.sides, item.sides);
   assert.equal(data.src, undefined);
   assert.equal(data.automaticRoster, true);
+  assert.equal(data.tracksUrl, undefined);
+  assert.equal((await get(clip + "/tracks")).status, 404);
+  const samples = {"0": [[12, 20, 30, 40]]};
+  const extra = {file: "extra.json", sha256: sha(JSON.stringify(samples)), sourceSha256: item.sha256};
+  const saveTracks = () => writeFile(sources, JSON.stringify({schemaVersion: 1, groups: [group], fullTracks: {
+    [clip]: extra, "release/video-01": {...extra, sourceSha256: sha(json)},
+    "release/video-09": {...extra, sourceSha256: sha(json)},
+  }}));
+  await writeFile(path.join(catalog, extra.file), JSON.stringify(samples));
+  await saveTracks();
+  const extended = await (await get()).text();
+  assert.match(extended, /release\/video-01\/tracks/);
+  assert.doesNotMatch(extended, /extra\.json/);
+  assert.equal((await (await get(clip + "/data")).json()).tracksUrl, "/editor-lab/replay/" + clip + "/tracks");
+  assert.deepEqual(await (await get(clip + "/tracks")).json(), samples);
+  assert.deepEqual(await (await get("release/video-01/tracks")).json(), samples);
+  assert.equal((await get("release/video-09/tracks")).status, 404);
+  const previous = process.env.VOLLEYCUT_REPLAY_EXCLUDE;
+  try {
+    process.env.VOLLEYCUT_REPLAY_EXCLUDE = "video-01, video-03";
+    const filtered = await (await get()).text();
+    assert.doesNotMatch(filtered, /video-01|video-03/);
+    assert.match(filtered, /release\/video-02/);
+    for (const asset of ["release/video-01", "release/video-01/tracks", clip, clip + "/data", clip + "/tracks"]) {
+      assert.equal((await get(asset)).status, 404);
+    }
+    process.env.VOLLEYCUT_REPLAY_EXCLUDE = "bad-index";
+    assert.equal((await get()).status, 503);
+  } finally {
+    if (previous === undefined) delete process.env.VOLLEYCUT_REPLAY_EXCLUDE;
+    else process.env.VOLLEYCUT_REPLAY_EXCLUDE = previous;
+  }
+  extra.sourceSha256 = sha("old version");
+  await saveTracks();
+  assert.equal((await get(clip + "/tracks")).status, 404);
+  await writeFile(path.join(catalog, extra.file), "{}");
+  assert.equal((await get("release/video-01/tracks")).status, 503);
+  const invalid = JSON.stringify({metadata: "unrelated"});
+  await writeFile(path.join(catalog, extra.file), invalid);
+  extra.sha256 = sha(invalid);
+  await saveTracks();
+  assert.equal((await get("release/video-01/tracks")).status, 503);
+  await save();
   for (const asset of ["cuts-test/video-02", clip + "/metadata", "release/video-01/data", "cuts-unknown/video-01/data"]) {
     assert.equal((await get(asset)).status, 404);
   }

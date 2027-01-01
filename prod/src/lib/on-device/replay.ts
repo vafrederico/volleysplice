@@ -13,9 +13,12 @@ export type MatchStart = { start: number; number: number; switches: number[]; so
 export type ReplayPlan = AnalysisWindow & { rallies: ReviewedRally[]; switches: number[]; matches?: MatchStart[] };
 export type SourceClock = AnalysisWindow & { fps: number; first: number };
 export type Action = "serve" | "pass" | "set" | "attack" | "block" | "freeball";
+export const editableActions = ["set", "pass", "attack", "freeball", "none"] as const;
+export type ActionEdit = typeof editableActions[number];
 // The viewer's f and side boundaries share one clock. Here both use source seconds.
 type Prediction = { f: number; p: string; a: Action; side: Side };
 export type Contact = Prediction & { id: string; rally: string; predictionIndex: number | null; originalPlayer?: string };
+export type ActionRow = { original: Contact; event: Contact; dismissed: boolean };
 export type Box = Pick<PlayerObservation, "top" | "bottom" | "left" | "right"> & { p: string; side: Side };
 export type Point = { x: number; y: number; filled?: boolean };
 export type Group = ReviewedRally & {
@@ -171,4 +174,18 @@ export function withPlayerOverrides(game: Replay, players: Record<string, string
     return { ...event, originalPlayer: event.p, p, side };
   }
   return { ...game, groups: game.groups.map(group => ({ ...group, events: group.events.map(corrected) })) };
+}
+
+// Keep dismissed rows available for undo, outside the contact stream used
+// by the timeline, overlays, set pairs and outcome calculations.
+export function reviewActions(game: Replay, actions: Record<string, ActionEdit> = {}) {
+  const rows = game.groups.map(group => group.events.map((original): ActionRow => {
+    const edit = actions[original.id];
+    const event = edit && edit !== "none" && editableActions.includes(edit) && edit !== original.a
+      ? { ...original, a: edit } : original;
+    return { original, event, dismissed: edit === "none" };
+  }));
+  const groups = game.groups.map((group, i) => ({ ...group,
+    events: rows[i].filter(row => !row.dismissed).map(row => row.event) }));
+  return { rows, game: { ...game, groups } };
 }

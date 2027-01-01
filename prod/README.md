@@ -82,6 +82,11 @@ Unnamed players and duplicate names within a set stay separate. Give
 different players distinct names. Selecting an action or statistic from
 **All checked** opens its rally and timeline.
 
+Use the arrows beside an action and player to correct either independently.
+**No contact** keeps a row for undo and omits the touch from statistics,
+overlays and timeline markers. These edits stay with the saved insights run
+on this device. They leave the project's serve markers and score unchanged.
+
 Match Insights runs in a dedicated browser worker using TypeScript, the
 shared OpenCV WebAssembly runtime and ONNX Runtime Web. No Python runtime,
 server inference or media upload is required. Replay adds about 14 MB of
@@ -102,11 +107,32 @@ Setup and storage have no video speed. Cached and skipped steps are labeled.
 Match Insights reuses compatible 10 Hz ball peaks from the main pass. It builds
 its roster from Replay's own 10 Hz pose detections and appearance descriptors.
 The 2 Hz serving-side player scan stays separate. Choose a team size to override
-the estimated count. The worker selects a clear lineup, applies the reviewed
-side changes and uses Replay's identity tracker to collect additional unambiguous
-examples. Both automatic and supplied rosters feed the same feature and scoring
-code. Sixes requires another video pass for the roster-dependent far-court crop.
-Older results remain available until **Update player tracking** succeeds.
+the estimated count. The worker checks candidate lineups against other kept
+rallies, accounting for reviewed side changes. A clear view between points
+can win if the players' appearances agree across rallies. If no frame shows
+everyone during play, the worker falls back to the clearest full lineup.
+Replay's identity tracker then collects additional examples.
+When torso landmarks are available, it checks shirt colors against teammates
+in the initial lineup before accepting a new reference. Supplied rosters skip
+this step. Both roster paths feed the same feature and scoring code. For
+automatic sixes the first pass can locate the far court from partial lineups.
+If no rally shows all twelve players clearly, the worker assigns identities
+after the second pass adds the zoomed view.
+For two, four and six players per team, the tracker uses up to five seconds
+of clear motion on either side of a moment to resolve ambiguous assignments.
+It filters weak detections of recurring scenery and learns which clothing
+and body patches distinguish teammates in this match. Each side needs at
+least five matched roster examples per player for that extra appearance cue.
+Shorter or less visible lineups still use the existing appearance gallery.
+The tracker drops brief jumps away from and back to a player's position
+unless they include a roster reference. On a close setter vote, a teammate
+measured throughout the three samples around contact can win over a missing
+player if the teammate also wins the combined vote.
+
+For cross-run comparisons, align player letters once across the recording.
+Letters follow the selected lineup. A different video encode, sampling clock
+or roster can change detections and contacts even with the same tracker.
+To rerun tracking, change **Players per team** and select **Update match insights**.
 Recheck saved names because the new run can assign different letters.
 Match Insights requires WebGPU. Batched pose inference uses eight
 frames with shader-f16 and two with FP32. The worker widens the installed
@@ -149,7 +175,7 @@ are excluded from regular project exports and feedback files.
 For an optional cross-language feature check, activate the local analysis
 environment and run `node scripts/check-replay-features.mjs` from `prod/`.
 This developer test uses the original Python reference on synthetic inputs
-to check all 128 appearance, 88 scene and 199 player channels. The browser
+to check all 128 clothing, 91 pose-aligned appearance, 88 scene and 199 player channels. The browser
 build and its offline inference worker have no Python dependency.
 
 ### Timing local analysis
@@ -195,10 +221,15 @@ measures time the frame producer spent waiting for space in the queue.
 `pose.workerInferenceMs` sums elapsed times for both views, including GPU
 preparation and candidate readback. `ball.workerInferenceMs` measures missing triplets
 within the same pass. `stages.postprocessMs` covers pose decoding, crops and
-grayscale features. Nested times overlap. The repeat benchmark forces
+pose-aligned appearance and grayscale features. `stages.identityMs` measures
+the final identity assignment and track recovery after roster selection.
+Nested times overlap. The repeat benchmark forces
 model inference again to measure its cost, while the editor restores a saved
 result directly.
 
+For one run with the production queue, set `WEB_BENCH_INPUT` and
+`WEB_BENCH_REPLAY_DEPTHS=auto`. Use `WEB_BENCH_REPLAY_TEAM_SIZE` to select
+2, 3, 4 or 6 players per team while keeping roster selection automatic.
 To compare tracking concurrency on a local video, set `WEB_BENCH_INPUT`
 and `WEB_BENCH_REPLAY_DEPTHS=1,2,3,4,6,8,auto`. Optionally set
 `WEB_BENCH_START` and `WEB_BENCH_END` to select the same window. The first run uses
@@ -227,9 +258,9 @@ exact frame and within 200 ms, over both the full stream and the labeled
 half-open intervals. No reference predictions are sent to the inference worker.
 
 Add `WEB_BENCH_REPLAY_AUTOMATIC=1` to withhold player counts, identities and
-anchor boxes. The browser receives the reference clock and side-switch times.
+anchor boxes. The browser receives the clock, rally ranges and side-switch times.
 Set `WEB_BENCH_REPLAY_PROJECT` to a matching full-video feedback file to score
-on its kept rally cores. This only changes scoring boundaries. Use a project
+on its kept rally cores. These ranges also guide automatic roster selection. Use a project
 with the same court switches as the reference. The comparison scores raw
 contacts before editor serve and redo rules.
 

@@ -63,7 +63,8 @@ export async function trackMatches(media: OpenedMedia, plan: ReplayPlan, peaks: 
       : report;
     const teamSize = typeof sizes === "number" ? sizes : sizes?.[match.number] || undefined;
     signal.throwIfAborted();
-    const result = await predict(media, grid, { count, fps, sources, switches, teamSize, sampleStart: start },
+    const rallies = rosterRanges(plan.rallies, grid, fps);
+    const result = await predict(media, grid, { count, fps, sources, switches, rallies, teamSize, sampleStart: start },
       local, signal, progress, stats);
     signal.throwIfAborted();
     const data = modelData(result.roster, fps, origin, local, result, plan.matches ? match.number : undefined);
@@ -81,6 +82,16 @@ export async function trackMatches(media: OpenedMedia, plan: ReplayPlan, peaks: 
     for (const [k, row] of local) combined.peaks.set(k, row);
   }
   return combined;
+}
+
+export function rosterRanges(rallies: AnalysisWindow[], grid: AnalysisWindow, fps: number): [number, number][] {
+  // A reviewed rally may straddle a match boundary. Use the same aligned
+  // origin as the pose samples, including for a trimmed first recording.
+  return rallies.filter(r => r.end > grid.start && r.start < grid.end)
+    .map((r): [number, number] => [
+      Math.round((Math.max(r.start, grid.start) - grid.start) * fps),
+      Math.round((Math.min(r.end, grid.end) - grid.start) * fps),
+    ]).sort((a, b) => a[0] - b[0]);
 }
 
 export async function processReplay(file: File, instance: string | undefined, plan: ReplayPlan,
